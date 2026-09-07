@@ -120,7 +120,12 @@ export class DailyDigestController {
   ) {}
 
   @Get()
-  @ApiOperation({ summary: 'プロジェクトの日次ダイジェスト一覧取得（日付の新しい順）' })
+  @ApiOperation({
+    summary: 'プロジェクトの日次ダイジェスト一覧取得（日付の新しい順）',
+    description:
+      'Chat/メール/Drive更新などの生ログを、その日の要約として1件保存する置き場。' +
+      '要約自体はエージェント（呼び出し側）が作る。brain-proは置き場と横断検索・権限を担う。',
+  })
   @ApiParam({ name: 'projectId', description: 'プロジェクトID' })
   @ApiQuery({ name: 'fromDate', required: false, description: '絞り込み開始日（ISO文字列）' })
   @ApiQuery({ name: 'toDate', required: false, description: '絞り込み終了日（ISO文字列）' })
@@ -142,7 +147,13 @@ export class DailyDigestController {
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
-  @ApiOperation({ summary: '日次ダイジェストの作成' })
+  @ApiOperation({
+    summary: '日次ダイジェストの作成',
+    description:
+      'projectId + date で一意。同じ日の分が既にある場合は409を返すので、' +
+      'daily-digests 一覧で既存分を確認してから更新（PATCH /daily-digests/:id）を使うこと。' +
+      'sourceLinks に元の情報リソースへのリンク（URL）を複数渡せる。',
+  })
   @ApiParam({ name: 'projectId', description: 'プロジェクトID' })
   @ApiResponse({ status: 201, description: '作成成功' })
   @ApiResponse({ status: 403, description: '権限がありません' })
@@ -177,7 +188,10 @@ export class DailyDigestByIdController {
   ) {}
 
   @Patch(':id')
-  @ApiOperation({ summary: '日次ダイジェストの更新' })
+  @ApiOperation({
+    summary: '日次ダイジェストの更新',
+    description: 'sourceLinks を渡すと配列全体を置き換える（差分追加ではない）。',
+  })
   @ApiParam({ name: 'id', description: '日次ダイジェストID' })
   @ApiResponse({ status: 403, description: '権限がありません' })
   @ApiResponse({ status: 404, description: '日次ダイジェストが見つかりません' })

@@ -166,7 +166,14 @@ export class DataSourceLocationController {
   ) {}
 
   @Get()
-  @ApiOperation({ summary: 'プロジェクトの一次データ所在一覧取得' })
+  @ApiOperation({
+    summary: 'プロジェクトの一次データ所在一覧取得',
+    description:
+      'まだ構造化・取り込みされていない生データの置き場（Box・共有ドライブ・個人マイドライブ・' +
+      'Chatスペース等）の登録簿。「実際に取り込む」ことは目的にせず、' +
+      '「どこに何があり、誰が見られるか」を横断的に示す。ファイルを取り込みたい場合は別の ' +
+      'ingestion-batches API（POST /projects/:projectId/ingestion-batches）を使う。',
+  })
   @ApiParam({ name: 'projectId', description: 'プロジェクトID' })
   @ApiResponse({ status: 403, description: '権限がありません' })
   @ApiResponse({ status: 404, description: 'プロジェクトが見つかりません' })
@@ -182,7 +189,11 @@ export class DataSourceLocationController {
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
-  @ApiOperation({ summary: '一次データ所在の登録' })
+  @ApiOperation({
+    summary: '一次データ所在の登録',
+    description:
+      'sourceLinks に元の情報リソースへのリンク（URL）を複数渡せる。渡すたびに配列全体を置き換える。',
+  })
   @ApiParam({ name: 'projectId', description: 'プロジェクトID' })
   @ApiResponse({ status: 201, description: '作成成功' })
   @ApiResponse({ status: 403, description: '権限がありません' })
@@ -220,7 +231,10 @@ export class DataSourceLocationByIdController {
   ) {}
 
   @Patch(':id')
-  @ApiOperation({ summary: '一次データ所在の更新' })
+  @ApiOperation({
+    summary: '一次データ所在の更新',
+    description: 'sourceLinks を渡すと配列全体を置き換える（差分追加ではない）。',
+  })
   @ApiParam({ name: 'id', description: '一次データ所在ID' })
   @ApiResponse({ status: 403, description: '権限がありません' })
   @ApiResponse({ status: 404, description: '一次データ所在が見つかりません' })
