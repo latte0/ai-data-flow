@@ -117,6 +117,128 @@ export const constraintApi = {
   },
 };
 
+// ========== 一次データ所在（DataSourceLocation） ==========
+
+export interface DataSourceLocationMaster {
+  id: string;
+  projectId: string;
+  /** 所属する領域（サブプロジェクト）ID。未指定なら null。 */
+  subProjectId: string | null;
+  name: string;
+  category: string | null;
+  /** パス・URL（例: 共有ドライブのパスやDriveのリンク）。 */
+  path: string | null;
+  description: string | null;
+  /** 誰が見られるか（自由文字列）。 */
+  visibility: string | null;
+  /** 鮮度・注意点（自由文字列）。 */
+  freshnessNote: string | null;
+  /** 元の情報リソースへのリンク（複数可）。 */
+  sourceLinks: string[];
+  order: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const dataSourceLocationApi = {
+  async list(projectId: string): Promise<DataSourceLocationMaster[]> {
+    const res = await fetch(`${API_URL}/api/projects/${projectId}/data-source-locations`, { headers: headers() });
+    if (!res.ok) throw new Error('一次データ所在の取得に失敗しました');
+    return res.json();
+  },
+  async create(
+    projectId: string,
+    body: {
+      name: string;
+      category?: string | null;
+      path?: string | null;
+      description?: string | null;
+      visibility?: string | null;
+      freshnessNote?: string | null;
+      sourceLinks?: string[];
+      subProjectId?: string | null;
+      order?: number;
+    },
+  ): Promise<DataSourceLocationMaster> {
+    const res = await fetch(`${API_URL}/api/projects/${projectId}/data-source-locations`, { method: 'POST', headers: headers(), body: JSON.stringify(body) });
+    if (!res.ok) throw new Error('一次データ所在の作成に失敗しました');
+    return res.json();
+  },
+  async update(
+    id: string,
+    patch: {
+      name?: string;
+      category?: string | null;
+      path?: string | null;
+      description?: string | null;
+      visibility?: string | null;
+      freshnessNote?: string | null;
+      sourceLinks?: string[];
+      subProjectId?: string | null;
+      order?: number;
+    },
+  ): Promise<DataSourceLocationMaster> {
+    const res = await fetch(`${API_URL}/api/data-source-locations/${id}`, { method: 'PATCH', headers: headers(), body: JSON.stringify(patch) });
+    if (!res.ok) throw new Error('一次データ所在の更新に失敗しました');
+    return res.json();
+  },
+  async delete(id: string): Promise<void> {
+    const res = await fetch(`${API_URL}/api/data-source-locations/${id}`, { method: 'DELETE', headers: headers() });
+    if (!res.ok) throw new Error('一次データ所在の削除に失敗しました');
+  },
+};
+
+// ========== 日次ダイジェスト（DailyDigest） ==========
+
+export interface DailyDigestMaster {
+  id: string;
+  projectId: string;
+  /** 対象日（ISO文字列）。 */
+  date: string;
+  title: string | null;
+  content: string;
+  sources: string | null;
+  /** 元の情報リソースへのリンク（複数可）。 */
+  sourceLinks: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const dailyDigestApi = {
+  async list(projectId: string, range?: { fromDate?: string; toDate?: string }): Promise<DailyDigestMaster[]> {
+    const qs = new URLSearchParams();
+    if (range?.fromDate) qs.set('fromDate', range.fromDate);
+    if (range?.toDate) qs.set('toDate', range.toDate);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await fetch(`${API_URL}/api/projects/${projectId}/daily-digests${suffix}`, { headers: headers() });
+    if (!res.ok) throw new Error('日次ダイジェストの取得に失敗しました');
+    return res.json();
+  },
+  async create(
+    projectId: string,
+    body: { date: string; title?: string | null; content: string; sources?: string | null; sourceLinks?: string[] },
+  ): Promise<DailyDigestMaster> {
+    const res = await fetch(`${API_URL}/api/projects/${projectId}/daily-digests`, { method: 'POST', headers: headers(), body: JSON.stringify(body) });
+    if (!res.ok) {
+      if (res.status === 409) throw new Error('その日の分は既に作成済みです（一覧から編集してください）');
+      throw new Error('日次ダイジェストの作成に失敗しました');
+    }
+    return res.json();
+  },
+  async update(
+    id: string,
+    patch: { title?: string | null; content?: string; sources?: string | null; sourceLinks?: string[] },
+  ): Promise<DailyDigestMaster> {
+    const res = await fetch(`${API_URL}/api/daily-digests/${id}`, { method: 'PATCH', headers: headers(), body: JSON.stringify(patch) });
+    if (!res.ok) throw new Error('日次ダイジェストの更新に失敗しました');
+    return res.json();
+  },
+  async delete(id: string): Promise<void> {
+    const res = await fetch(`${API_URL}/api/daily-digests/${id}`, { method: 'DELETE', headers: headers() });
+    if (!res.ok) throw new Error('日次ダイジェストの削除に失敗しました');
+  },
+};
+
 // ========== 領域（SubProject） ==========
 
 export interface SubProjectMaster {

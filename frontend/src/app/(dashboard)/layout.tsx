@@ -56,6 +56,8 @@ import {
   SlidersHorizontal,
   Star,
   Kanban,
+  MapPin,
+  NotebookText,
   type LucideIcon,
 } from 'lucide-react'
 import { useState, useMemo, useEffect, useRef } from 'react'
@@ -1329,6 +1331,7 @@ export default function DashboardLayout({
           { name: 'INPUT/OUTPUT', href: `${base}/io-types`, icon: ArrowLeftRight },
           { name: 'システム', href: `${base}/systems`, icon: Server },
           { name: '制約条件', href: `${base}/constraints`, icon: Lock },
+          { name: '一次データ所在', href: `${base}/data-source-locations`, icon: MapPin },
           { name: '用語集・用語対応表', href: `${base}/glossary`, icon: BookMarked },
           { name: 'ロール', href: `${base}/roles`, icon: UserCog },
           { name: '会議マスタ', href: `${base}/meetings`, icon: CalendarClock },
@@ -1404,6 +1407,7 @@ export default function DashboardLayout({
           { name: 'アジャイル', href: `${base}/tasks/agile`, icon: Layers },
           { name: 'WBS/ガント', href: `${base}/tasks/gantt`, icon: GanttChartSquare },
           { name: '変更履歴', href: `${base}/history`, icon: History },
+          { name: '日次ダイジェスト', href: `${base}/daily-digests`, icon: NotebookText },
         ],
       },
       {
