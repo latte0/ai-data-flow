@@ -294,6 +294,8 @@ model Project {
   subProjects       SubProject[]
   systems           System[]
   constraints       Constraint[]
+  dataSourceLocations DataSourceLocation[]
+  dailyDigests      DailyDigest[]
   glossaryTerms     GlossaryTerm[]
   attachments       Attachment[]
   databaseConnections DatabaseConnection[]
@@ -1850,6 +1852,7 @@ model SubProject {
   roles            Role[]
   systems          System[]
   constraints      Constraint[]
+  dataSourceLocations DataSourceLocation[]
   glossaryTerms    GlossaryTerm[]
   informationTypes InformationType[]
   tobeVisions      TobeVision[]
@@ -1911,6 +1914,44 @@ model Constraint {
   subProject SubProject? @relation(fields: [subProjectId], references: [id], onDelete: SetNull)
 
   @@map("constraints")
+}
+
+model DataSourceLocation {
+  id            String   @id @default(uuid())
+  projectId     String   @map("project_id")
+  subProjectId  String?  @map("sub_project_id")
+  name          String
+  category      String?
+  path          String?  @db.Text
+  description   String?  @db.Text
+  visibility    String?
+  freshnessNote String?  @map("freshness_note") @db.Text
+  sourceLinks   String[] @default([]) @map("source_links")
+  order         Int      @default(0)
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  project    Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  subProject SubProject? @relation(fields: [subProjectId], references: [id], onDelete: SetNull)
+
+  @@map("data_source_locations")
+}
+
+model DailyDigest {
+  id          String   @id @default(uuid())
+  projectId   String   @map("project_id")
+  date        DateTime @map("digest_date")
+  title       String?
+  content     String   @db.Text
+  sources     String?  @db.Text
+  sourceLinks String[] @default([]) @map("source_links")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, date])
+  @@map("daily_digests")
 }
 
 model Attachment {

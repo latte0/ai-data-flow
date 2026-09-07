@@ -29,6 +29,8 @@ import {
   INFORMATION_TYPE_REPOSITORY,
   SYSTEM_REPOSITORY,
   CONSTRAINT_REPOSITORY,
+  DATA_SOURCE_LOCATION_REPOSITORY,
+  DAILY_DIGEST_REPOSITORY,
   GLOSSARY_TERM_REPOSITORY,
   STAKEHOLDER_REPOSITORY,
   MEETING_REPOSITORY,
@@ -177,6 +179,16 @@ import {
   CreateConstraintUseCase,
   UpdateConstraintUseCase,
   DeleteConstraintUseCase,
+  // DataSourceLocation（一次データ所在マップ）
+  GetDataSourceLocationsUseCase,
+  CreateDataSourceLocationUseCase,
+  UpdateDataSourceLocationUseCase,
+  DeleteDataSourceLocationUseCase,
+  // DailyDigest（日次ダイジェスト）
+  GetDailyDigestsUseCase,
+  CreateDailyDigestUseCase,
+  UpdateDailyDigestUseCase,
+  DeleteDailyDigestUseCase,
   // GlossaryTerm（用語集 / 用語対応表）
   GetGlossaryTermsUseCase,
   CreateGlossaryTermUseCase,
@@ -317,6 +329,8 @@ import {
   InformationTypeRepositoryImpl,
   SystemRepositoryImpl,
   ConstraintRepositoryImpl,
+  DataSourceLocationRepositoryImpl,
+  DailyDigestRepositoryImpl,
   GlossaryTermRepositoryImpl,
   StakeholderRepositoryImpl,
   MeetingRepositoryImpl,
@@ -443,6 +457,14 @@ import {
   ConstraintController,
   ConstraintByIdController,
 } from './presentation/controllers/constraint.controller';
+import {
+  DataSourceLocationController,
+  DataSourceLocationByIdController,
+} from './presentation/controllers/data-source-location.controller';
+import {
+  DailyDigestController,
+  DailyDigestByIdController,
+} from './presentation/controllers/daily-digest.controller';
 import {
   GlossaryTermController,
   GlossaryTermByIdController,
@@ -642,6 +664,10 @@ import { PromptService } from './infrastructure/prompts/prompt.service';
     SystemByIdController,
     ConstraintController,
     ConstraintByIdController,
+    DataSourceLocationController,
+    DataSourceLocationByIdController,
+    DailyDigestController,
+    DailyDigestByIdController,
     GlossaryTermController,
     GlossaryTermByIdController,
     GlossaryTermMappingController,
@@ -832,6 +858,14 @@ import { PromptService } from './infrastructure/prompts/prompt.service';
     {
       provide: CONSTRAINT_REPOSITORY,
       useClass: ConstraintRepositoryImpl,
+    },
+    {
+      provide: DATA_SOURCE_LOCATION_REPOSITORY,
+      useClass: DataSourceLocationRepositoryImpl,
+    },
+    {
+      provide: DAILY_DIGEST_REPOSITORY,
+      useClass: DailyDigestRepositoryImpl,
     },
     {
       provide: GLOSSARY_TERM_REPOSITORY,
@@ -1036,6 +1070,16 @@ import { PromptService } from './infrastructure/prompts/prompt.service';
     CreateConstraintUseCase,
     UpdateConstraintUseCase,
     DeleteConstraintUseCase,
+    // DataSourceLocation（一次データ所在マップ）
+    GetDataSourceLocationsUseCase,
+    CreateDataSourceLocationUseCase,
+    UpdateDataSourceLocationUseCase,
+    DeleteDataSourceLocationUseCase,
+    // DailyDigest（日次ダイジェスト）
+    GetDailyDigestsUseCase,
+    CreateDailyDigestUseCase,
+    UpdateDailyDigestUseCase,
+    DeleteDailyDigestUseCase,
     // GlossaryTerm（用語集 / 用語対応表）
     GetGlossaryTermsUseCase,
     CreateGlossaryTermUseCase,

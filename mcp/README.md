@@ -215,8 +215,19 @@ URLをチャットに貼るとOGPで図のプレビューが展開される（PU
 | `system_create` | POST /projects/:projectId/systems |
 | `constraint_list` | GET /projects/:projectId/constraints |
 | `constraint_create` | POST /projects/:projectId/constraints（`title` が必須） |
+| `data_source_location_list` | GET /projects/:projectId/data-source-locations（一次データ所在マップ） |
+| `data_source_location_create` | POST /projects/:projectId/data-source-locations（`sourceLinks` で複数リンク可） |
 | `role_list` | GET /roles/project/:projectId（スイムレーンのレーン定義） |
 | `role_create` | POST /roles（`type`: HUMAN\|SYSTEM\|OTHER 必須） |
+
+### 日次ダイジェスト（tools/daily_digest.mjs）
+
+Chat/メール/Drive更新などの生ログを、その日の要約として1件保存する置き場。要約自体はエージェント側が作る。`projectId`＋`date` で一意。
+
+| ツール | エンドポイント |
+|---|---|
+| `daily_digest_list` | GET /projects/:projectId/daily-digests（日付降順。`fromDate`/`toDate` で絞り込み） |
+| `daily_digest_create` | POST /projects/:projectId/daily-digests（同日分が既にあれば409。`sourceLinks` で複数リンク可） |
 
 ### DFD・データオブジェクト（tools/data_objects_dfd.mjs）
 
@@ -331,7 +342,8 @@ mcp/
     ├── tobe_requirements.mjs  # TOBEビジョン/ロードマップ・要求
     ├── tasks.mjs              # タスク（WBS）
     ├── risks_stakeholders.mjs # リスク（RBS）・ステークホルダー（RACI）
-    ├── masters.mjs            # 領域/情報種別/システム/制約/ロール
+    ├── masters.mjs            # 領域/情報種別/システム/制約/一次データ所在/ロール
+    ├── daily_digest.mjs       # 日次ダイジェスト（projectId+dateで一意。sourceLinksで複数リンク）
     ├── data_objects_dfd.mjs   # DFD・データオブジェクト（領域紐付け/注釈/Mermaidインポート含む）
     ├── catalog.mjs            # テーブル/カラム/CRUD
     ├── pm.mjs                 # 憲章/KPI/導入状況/変更履歴

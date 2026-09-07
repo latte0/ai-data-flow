@@ -40,6 +40,7 @@ import * as knowledge from './tools/knowledge.mjs';
 import * as rag from './tools/rag.mjs';
 import * as meetingDocuments from './tools/meeting_documents.mjs';
 import * as shareLinks from './tools/share_links.mjs';
+import * as dailyDigest from './tools/daily_digest.mjs';
 
 const API_URL = (process.env.AIDATAFLOW_API_URL || 'http://localhost:5021').replace(/\/$/, '');
 const API_KEY = process.env.AIDATAFLOW_API_KEY;
@@ -76,6 +77,7 @@ const modules = [
   rag,
   meetingDocuments,
   shareLinks,
+  dailyDigest,
 ];
 
 for (const mod of modules) {

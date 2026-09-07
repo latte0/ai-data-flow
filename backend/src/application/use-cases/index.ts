@@ -16,6 +16,8 @@ export * from './data-object';
 export * from './information-type';
 export * from './system';
 export * from './constraint';
+export * from './data-source-location';
+export * from './daily-digest';
 export * from './glossary-term';
 export * from './stakeholder';
 export * from './meeting';

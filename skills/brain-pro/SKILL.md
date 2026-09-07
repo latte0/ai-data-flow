@@ -235,8 +235,16 @@ MCP curated ツール（102個）と対応 REST。MCP path は `/api` 無し、R
 | `information_type_list` / `information_type_create` | `GET` / `POST /projects/:projectId/information-types` |
 | `system_list` / `system_create` | `GET` / `POST /projects/:projectId/systems` |
 | `constraint_list` / `constraint_create` | `GET` / `POST /projects/:projectId/constraints`（title 必須） |
+| `data_source_location_list` / `data_source_location_create` | `GET` / `POST /projects/:projectId/data-source-locations`（一次データ所在マップ。まだ取り込んでいない生データの置き場登録簿。sourceLinksで複数リンク可） |
 | `role_list` | `GET /roles/project/:projectId`（スイムレーンのレーン定義） |
 | `role_create` | `POST /roles`（type: HUMAN\|SYSTEM\|OTHER 必須） |
+
+### 日次ダイジェスト（daily_digest）
+Chat/メール/Drive更新などの生ログを、その日の要約として1件保存する置き場。要約自体はエージェント側が作る。`projectId`＋`date`で一意（同日2件目は409。更新は`api_request`でPATCH）。
+| MCP | REST |
+|---|---|
+| `daily_digest_list` | `GET /projects/:projectId/daily-digests`（日付降順。fromDate/toDateで絞り込み） |
+| `daily_digest_create` | `POST /projects/:projectId/daily-digests`（content必須。sourceLinksで複数リンク可） |
 
 ### DFD・データオブジェクト（data_objects_dfd）
 | MCP | REST |

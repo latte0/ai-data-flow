@@ -1,5 +1,5 @@
 /**
- * マスタ（領域/情報種別/システム/制約/ロール/用語集）
+ * マスタ（領域/情報種別/システム/制約/一次データ所在/ロール/用語集）
  */
 
 import { z } from 'zod';
@@ -105,6 +105,49 @@ export function registerTools(server, call) {
       order: z.number().optional().describe('並び順'),
     },
     wrap(({ projectId, ...body }) => call('POST', `/projects/${projectId}/constraints`, { body })),
+  );
+
+  server.tool(
+    'data_source_location_list',
+    '一次データ所在（まだ構造化・取り込みされていない生データの置き場）の一覧を取得する。' +
+      'Box・共有ドライブ・個人マイドライブ・Chatスペース等、「どこに何があり、誰が見られるか」の登録簿。',
+    {
+      projectId: z.string().describe('プロジェクトID'),
+    },
+    wrap(({ projectId }) => call('GET', `/projects/${projectId}/data-source-locations`)),
+  );
+
+  server.tool(
+    'data_source_location_create',
+    '一次データ所在を1件登録する。実際にファイルを取り込む機能ではない ' +
+      '（取り込みは knowledge_ingest_start）。あくまで「どこにあるか」の登録簿。',
+    {
+      projectId: z.string().describe('プロジェクトID'),
+      name: z.string().describe('置き場の名前（例: Box（社外共有）、個人マイドライブ）'),
+      category: z
+        .string()
+        .optional()
+        .describe('カテゴリ（自由文字列。例: 共有ドライブ/個人マイドライブ/Chat/議事録）'),
+      path: z.string().optional().describe('パス・URL（例: G:\\共有ドライブ\\... やDriveのリンク）'),
+      description: z.string().optional().describe('中身の説明'),
+      visibility: z
+        .string()
+        .optional()
+        .describe('誰が見られるか（自由文字列。例: PJメンバー全員 / 永井のみ）'),
+      freshnessNote: z
+        .string()
+        .optional()
+        .describe('鮮度・注意点（自由文字列。例: 週次更新 / 実績ではなく計画値）'),
+      sourceLinks: z
+        .array(z.string())
+        .optional()
+        .describe('元の情報リソースへのリンク（URL文字列。複数可）'),
+      subProjectId: z.string().optional().describe('領域（サブプロジェクト）ID'),
+      order: z.number().optional().describe('並び順'),
+    },
+    wrap(({ projectId, ...body }) =>
+      call('POST', `/projects/${projectId}/data-source-locations`, { body }),
+    ),
   );
 
   server.tool(
