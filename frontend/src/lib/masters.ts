@@ -119,6 +119,13 @@ export const constraintApi = {
 
 // ========== 一次データ所在（DataSourceLocation） ==========
 
+/**
+ * 承認状態。
+ * UNAPPROVED=一度も承認されていない / NEEDS_REAPPROVAL=承認後に編集された（要再承認） /
+ * APPROVED=承認済み（承認後に編集されていない）。
+ */
+export type ApprovalStatus = 'UNAPPROVED' | 'NEEDS_REAPPROVAL' | 'APPROVED';
+
 export interface DataSourceLocationMaster {
   id: string;
   projectId: string;
@@ -136,6 +143,9 @@ export interface DataSourceLocationMaster {
   /** 元の情報リソースへのリンク（複数可）。 */
   sourceLinks: string[];
   order: number;
+  approvedAt: string | null;
+  approvedByEmail: string | null;
+  approvalStatus: ApprovalStatus;
   createdAt: string;
   updatedAt: string;
 }
@@ -186,6 +196,11 @@ export const dataSourceLocationApi = {
     const res = await fetch(`${API_URL}/api/data-source-locations/${id}`, { method: 'DELETE', headers: headers() });
     if (!res.ok) throw new Error('一次データ所在の削除に失敗しました');
   },
+  async approve(id: string): Promise<DataSourceLocationMaster> {
+    const res = await fetch(`${API_URL}/api/data-source-locations/${id}/approve`, { method: 'POST', headers: headers() });
+    if (!res.ok) throw new Error('承認に失敗しました');
+    return res.json();
+  },
 };
 
 // ========== 日次ダイジェスト（DailyDigest） ==========
@@ -200,6 +215,9 @@ export interface DailyDigestMaster {
   sources: string | null;
   /** 元の情報リソースへのリンク（複数可）。 */
   sourceLinks: string[];
+  approvedAt: string | null;
+  approvedByEmail: string | null;
+  approvalStatus: ApprovalStatus;
   createdAt: string;
   updatedAt: string;
 }
@@ -236,6 +254,11 @@ export const dailyDigestApi = {
   async delete(id: string): Promise<void> {
     const res = await fetch(`${API_URL}/api/daily-digests/${id}`, { method: 'DELETE', headers: headers() });
     if (!res.ok) throw new Error('日次ダイジェストの削除に失敗しました');
+  },
+  async approve(id: string): Promise<DailyDigestMaster> {
+    const res = await fetch(`${API_URL}/api/daily-digests/${id}/approve`, { method: 'POST', headers: headers() });
+    if (!res.ok) throw new Error('承認に失敗しました');
+    return res.json();
   },
 };
 

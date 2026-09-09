@@ -20,6 +20,8 @@ import { Button } from '@/components/ui/button';
 import { EditGate } from '@/components/edit-gate';
 import { useReadOnly } from '@/components/read-only-context';
 import { dailyDigestApi, type DailyDigestMaster } from '@/lib/masters';
+import { ApprovalStatusView } from '@/components/ui/approval-status';
+import { Badge } from '@/components/ui/badge';
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
@@ -204,6 +206,7 @@ function DigestCard({
   const [sources, setSources] = useState(digest.sources ?? '');
   const [linksText, setLinksText] = useState(linksToText(digest.sourceLinks));
   const [busy, setBusy] = useState(false);
+  const [approving, setApproving] = useState(false);
 
   useEffect(() => {
     setTitle(digest.title ?? '');
@@ -227,6 +230,19 @@ function DigestCard({
     },
     [digest.id, onChanged, onError],
   );
+
+  const handleApprove = useCallback(async () => {
+    setApproving(true);
+    onError(null);
+    try {
+      await dailyDigestApi.approve(digest.id);
+      await onChanged();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : '承認に失敗しました');
+    } finally {
+      setApproving(false);
+    }
+  }, [digest.id, onChanged, onError]);
 
   const handleDelete = useCallback(
     async (e: React.MouseEvent) => {
@@ -267,6 +283,15 @@ function DigestCard({
           <NotebookText className="h-4 w-4 flex-none text-gray-300" />
           <span className="font-mono text-sm font-semibold text-[#050f3e]">{digest.date.slice(0, 10)}</span>
           {digest.title && <span className="truncate text-sm text-gray-600">{digest.title}</span>}
+          {digest.approvalStatus === 'APPROVED' ? (
+            <Badge variant="secondary" className="flex-none border-emerald-200 bg-emerald-50 text-emerald-700">
+              承認済み
+            </Badge>
+          ) : (
+            <Badge variant="muted" className="flex-none">
+              未承認
+            </Badge>
+          )}
           <span className="ml-auto flex-none text-xs text-gray-400">
             {digest.content.length > 40 ? `${digest.content.slice(0, 40)}…` : digest.content}
           </span>
@@ -287,6 +312,15 @@ function DigestCard({
         {expanded && (
           <EditGate dim={false}>
             <div className="space-y-3 border-t border-gray-100 px-4 py-3">
+              <ApprovalStatusView
+                status={digest.approvalStatus}
+                approvedAt={digest.approvedAt}
+                approvedByEmail={digest.approvedByEmail}
+                updatedAt={digest.updatedAt}
+                onApprove={() => void handleApprove()}
+                busy={approving}
+                canEdit={canEdit}
+              />
               <div className="space-y-1">
                 <label className="block text-[11px] font-medium text-gray-500">タイトル</label>
                 <input

@@ -28,6 +28,7 @@ import {
   type SubProjectMaster,
 } from '@/lib/masters';
 import { SubProjectPicker } from '@/components/ui/sub-project-picker';
+import { ApprovalStatusView } from '@/components/ui/approval-status';
 
 const CATEGORY_EXAMPLES = ['共有ドライブ', '個人マイドライブ', 'Chat', '議事録', 'Box'];
 
@@ -112,6 +113,7 @@ export default function DataSourceLocationsPage() {
       visibility: (l: DataSourceLocationMaster) => l.visibility,
       subProject: (l: DataSourceLocationMaster) =>
         l.subProjectId ? (subProjectNameById.get(l.subProjectId) ?? '') : '',
+      approval: (l: DataSourceLocationMaster) => (l.approvalStatus === 'APPROVED' ? 1 : 0),
     };
   }, [subProjects]);
   const { sorted: sortedLocations, sortKey, sortDir, toggleSort } = useTableSort(
@@ -209,6 +211,7 @@ export default function DataSourceLocationsPage() {
                       <th className="w-40 px-3 py-2 text-left text-xs font-semibold text-gray-600">鮮度・注意点</th>
                       <th className="min-w-[180px] px-3 py-2 text-left text-xs font-semibold text-gray-600">元の情報リソース（リンク）</th>
                       <SortableTh label="領域" sortKey="subProject" current={sortKey} dir={sortDir} onToggle={toggleSort} className="w-44 text-left text-xs font-semibold text-gray-600" />
+                      <SortableTh label="承認状態" sortKey="approval" current={sortKey} dir={sortDir} onToggle={toggleSort} className="w-52 text-left text-xs font-semibold text-gray-600" />
                       <th className="w-12 px-2 py-2" aria-label="操作" />
                     </tr>
                   </thead>
@@ -225,7 +228,7 @@ export default function DataSourceLocationsPage() {
                     ))}
                     {locations.length === 0 && (
                       <tr>
-                        <td colSpan={10} className="px-4 py-10 text-center text-sm text-gray-400">
+                        <td colSpan={11} className="px-4 py-10 text-center text-sm text-gray-400">
                           まだ一次データ所在がありません。上のフォームから追加してください。
                         </td>
                       </tr>
@@ -266,6 +269,8 @@ function LocationRow({
   const [freshnessNote, setFreshnessNote] = useState(location.freshnessNote ?? '');
   const [linksText, setLinksText] = useState(linksToText(location.sourceLinks));
   const [busy, setBusy] = useState(false);
+  const [approving, setApproving] = useState(false);
+  const { canEdit } = useReadOnly();
 
   useEffect(() => {
     setName(location.name);
@@ -342,6 +347,19 @@ function LocationRow({
       setBusy(false);
     }
   }, [location.id, location.name, onChanged, onError]);
+
+  const handleApprove = useCallback(async () => {
+    setApproving(true);
+    onError(null);
+    try {
+      await dataSourceLocationApi.approve(location.id);
+      await onChanged();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : '承認に失敗しました');
+    } finally {
+      setApproving(false);
+    }
+  }, [location.id, onChanged, onError]);
 
   const cellInput =
     'w-full rounded-md border border-transparent bg-transparent px-2 py-1 text-sm text-gray-800 hover:border-gray-200 focus:border-primary focus:bg-white focus:outline-none focus:ring-1 focus:ring-primary';
@@ -426,6 +444,17 @@ function LocationRow({
           value={location.subProjectId ?? ''}
           onChange={(v) => saveSubProject(v)}
           placeholder="領域を選択"
+        />
+      </td>
+      <td className="px-3 py-2">
+        <ApprovalStatusView
+          status={location.approvalStatus}
+          approvedAt={location.approvedAt}
+          approvedByEmail={location.approvedByEmail}
+          updatedAt={location.updatedAt}
+          onApprove={() => void handleApprove()}
+          busy={approving}
+          canEdit={canEdit}
         />
       </td>
       <td className="px-2 py-2 text-center">
