@@ -1,6 +1,10 @@
 import { BaseEntity } from './base.entity';
 import { ValidationError } from '../errors';
 import { normalizeSourceLinks } from '../value-objects/source-links.vo';
+import {
+  ApprovalStatus,
+  computeApprovalStatus,
+} from '../value-objects/approval.vo';
 
 export interface CreateDataSourceLocationProps {
   projectId: string;
@@ -27,6 +31,8 @@ export interface ReconstructDataSourceLocationProps {
   sourceLinks: string[];
   order: number;
   subProjectId: string | null;
+  approvedAt: Date | null;
+  approvedByEmail: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -48,6 +54,8 @@ export class DataSourceLocation extends BaseEntity {
   private _sourceLinks: string[];
   private _order: number;
   private _subProjectId: string | null;
+  private _approvedAt: Date | null;
+  private _approvedByEmail: string | null;
 
   private constructor(
     id: string,
@@ -61,6 +69,8 @@ export class DataSourceLocation extends BaseEntity {
     sourceLinks: string[],
     order: number,
     subProjectId: string | null,
+    approvedAt: Date | null,
+    approvedByEmail: string | null,
     createdAt: Date,
     updatedAt: Date,
   ) {
@@ -75,6 +85,8 @@ export class DataSourceLocation extends BaseEntity {
     this._sourceLinks = sourceLinks;
     this._order = order;
     this._subProjectId = subProjectId;
+    this._approvedAt = approvedAt;
+    this._approvedByEmail = approvedByEmail;
   }
 
   static create(
@@ -106,6 +118,8 @@ export class DataSourceLocation extends BaseEntity {
       normalizeSourceLinks(props.sourceLinks),
       props.order ?? 0,
       props.subProjectId ?? null,
+      null,
+      null,
       now,
       now,
     );
@@ -126,6 +140,8 @@ export class DataSourceLocation extends BaseEntity {
       props.sourceLinks,
       props.order,
       props.subProjectId,
+      props.approvedAt,
+      props.approvedByEmail,
       props.createdAt,
       props.updatedAt,
     );
@@ -183,6 +199,18 @@ export class DataSourceLocation extends BaseEntity {
     this.touch();
   }
 
+  /**
+   * 人が現在の内容を確認・承認したことを記録する。
+   * approvedAt と updatedAt を同一時刻にセットすることで、以降 update() が呼ばれ
+   * updatedAt だけが進むと自動的に「承認後に書き換えられた」状態になる。
+   */
+  approve(approvedByEmail: string): void {
+    const now = new Date();
+    this._approvedAt = now;
+    this._approvedByEmail = approvedByEmail;
+    this._updatedAt = now;
+  }
+
   // ========== Getter ==========
 
   get projectId(): string {
@@ -223,5 +251,17 @@ export class DataSourceLocation extends BaseEntity {
 
   get subProjectId(): string | null {
     return this._subProjectId;
+  }
+
+  get approvedAt(): Date | null {
+    return this._approvedAt;
+  }
+
+  get approvedByEmail(): string | null {
+    return this._approvedByEmail;
+  }
+
+  get approvalStatus(): ApprovalStatus {
+    return computeApprovalStatus(this._approvedAt, this._updatedAt);
   }
 }

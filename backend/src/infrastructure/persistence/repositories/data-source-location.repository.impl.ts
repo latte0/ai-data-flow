@@ -22,6 +22,8 @@ export class DataSourceLocationRepositoryImpl
     sourceLinks: string[];
     order: number;
     subProjectId: string | null;
+    approvedAt: Date | null;
+    approvedByEmail: string | null;
     createdAt: Date;
     updatedAt: Date;
   }): DataSourceLocation {
@@ -37,6 +39,8 @@ export class DataSourceLocationRepositoryImpl
       sourceLinks: record.sourceLinks,
       order: record.order,
       subProjectId: record.subProjectId,
+      approvedAt: record.approvedAt,
+      approvedByEmail: record.approvedByEmail,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
     });
@@ -91,6 +95,8 @@ export class DataSourceLocationRepositoryImpl
         freshnessNote: location.freshnessNote,
         sourceLinks: location.sourceLinks,
         order: location.order,
+        approvedAt: location.approvedAt,
+        approvedByEmail: location.approvedByEmail,
         updatedAt: location.updatedAt,
       },
     });

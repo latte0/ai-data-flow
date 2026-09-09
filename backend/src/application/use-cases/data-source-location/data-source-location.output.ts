@@ -1,4 +1,4 @@
-import { DataSourceLocation } from '../../../domain';
+import { DataSourceLocation, ApprovalStatus } from '../../../domain';
 
 export interface DataSourceLocationOutput {
   id: string;
@@ -12,6 +12,9 @@ export interface DataSourceLocationOutput {
   sourceLinks: string[];
   order: number;
   subProjectId: string | null;
+  approvedAt: Date | null;
+  approvedByEmail: string | null;
+  approvalStatus: ApprovalStatus;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -31,6 +34,9 @@ export function toDataSourceLocationOutput(
     sourceLinks: location.sourceLinks,
     order: location.order,
     subProjectId: location.subProjectId,
+    approvedAt: location.approvedAt,
+    approvedByEmail: location.approvedByEmail,
+    approvalStatus: location.approvalStatus,
     createdAt: location.createdAt,
     updatedAt: location.updatedAt,
   };

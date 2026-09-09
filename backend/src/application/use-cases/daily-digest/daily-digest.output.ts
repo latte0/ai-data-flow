@@ -1,4 +1,4 @@
-import { DailyDigest } from '../../../domain';
+import { DailyDigest, ApprovalStatus } from '../../../domain';
 
 export interface DailyDigestOutput {
   id: string;
@@ -8,6 +8,9 @@ export interface DailyDigestOutput {
   content: string;
   sources: string | null;
   sourceLinks: string[];
+  approvedAt: Date | null;
+  approvedByEmail: string | null;
+  approvalStatus: ApprovalStatus;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -21,6 +24,9 @@ export function toDailyDigestOutput(digest: DailyDigest): DailyDigestOutput {
     content: digest.content,
     sources: digest.sources,
     sourceLinks: digest.sourceLinks,
+    approvedAt: digest.approvedAt,
+    approvedByEmail: digest.approvedByEmail,
+    approvalStatus: digest.approvalStatus,
     createdAt: digest.createdAt,
     updatedAt: digest.updatedAt,
   };

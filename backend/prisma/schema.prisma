@@ -1928,6 +1928,8 @@ model DataSourceLocation {
   freshnessNote String?  @map("freshness_note") @db.Text
   sourceLinks   String[] @default([]) @map("source_links")
   order         Int      @default(0)
+  approvedAt      DateTime? @map("approved_at")
+  approvedByEmail String?   @map("approved_by_email")
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
 
@@ -1945,6 +1947,8 @@ model DailyDigest {
   content     String   @db.Text
   sources     String?  @db.Text
   sourceLinks String[] @default([]) @map("source_links")
+  approvedAt      DateTime? @map("approved_at")
+  approvedByEmail String?   @map("approved_by_email")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 

@@ -24,6 +24,7 @@ import {
   GetDataSourceLocationsUseCase,
   UpdateDataSourceLocationUseCase,
   DeleteDataSourceLocationUseCase,
+  ApproveDataSourceLocationUseCase,
   DataSourceLocationOutput,
 } from '../../application';
 import {
@@ -228,6 +229,7 @@ export class DataSourceLocationByIdController {
   constructor(
     private readonly updateDataSourceLocationUseCase: UpdateDataSourceLocationUseCase,
     private readonly deleteDataSourceLocationUseCase: DeleteDataSourceLocationUseCase,
+    private readonly approveDataSourceLocationUseCase: ApproveDataSourceLocationUseCase,
   ) {}
 
   @Patch(':id')
@@ -275,5 +277,29 @@ export class DataSourceLocationByIdController {
       dataSourceLocationId: id,
     });
     return { success: true };
+  }
+
+  @Post(':id/approve')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: '一次データ所在を承認する（人が内容を確認した記録を残す）',
+    description:
+      '承認日時と更新日時を同時刻にする。以後、内容が編集されると更新日時だけが進み、' +
+      'approvalStatus が自動的に NEEDS_REAPPROVAL に変わる。人による操作を想定しており、' +
+      'MCPツールとしては公開していない。',
+  })
+  @ApiParam({ name: 'id', description: '一次データ所在ID' })
+  @ApiResponse({ status: 403, description: '権限がありません' })
+  @ApiResponse({ status: 404, description: '一次データ所在が見つかりません' })
+  async approve(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('id') id: string,
+  ): Promise<DataSourceLocationOutput> {
+    return this.approveDataSourceLocationUseCase.execute({
+      userId: user.id,
+      principal: user,
+      dataSourceLocationId: id,
+      approvedByEmail: user.email,
+    });
   }
 }

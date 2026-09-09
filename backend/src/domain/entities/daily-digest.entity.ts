@@ -1,6 +1,10 @@
 import { BaseEntity } from './base.entity';
 import { ValidationError } from '../errors';
 import { normalizeSourceLinks } from '../value-objects/source-links.vo';
+import {
+  ApprovalStatus,
+  computeApprovalStatus,
+} from '../value-objects/approval.vo';
 
 export interface CreateDailyDigestProps {
   projectId: string;
@@ -19,6 +23,8 @@ export interface ReconstructDailyDigestProps {
   content: string;
   sources: string | null;
   sourceLinks: string[];
+  approvedAt: Date | null;
+  approvedByEmail: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -36,6 +42,8 @@ export class DailyDigest extends BaseEntity {
   private _content: string;
   private _sources: string | null;
   private _sourceLinks: string[];
+  private _approvedAt: Date | null;
+  private _approvedByEmail: string | null;
 
   private constructor(
     id: string,
@@ -45,6 +53,8 @@ export class DailyDigest extends BaseEntity {
     content: string,
     sources: string | null,
     sourceLinks: string[],
+    approvedAt: Date | null,
+    approvedByEmail: string | null,
     createdAt: Date,
     updatedAt: Date,
   ) {
@@ -55,6 +65,8 @@ export class DailyDigest extends BaseEntity {
     this._content = content;
     this._sources = sources;
     this._sourceLinks = sourceLinks;
+    this._approvedAt = approvedAt;
+    this._approvedByEmail = approvedByEmail;
   }
 
   static create(props: CreateDailyDigestProps, id: string): DailyDigest {
@@ -77,6 +89,8 @@ export class DailyDigest extends BaseEntity {
       content,
       props.sources ?? null,
       normalizeSourceLinks(props.sourceLinks),
+      null,
+      null,
       now,
       now,
     );
@@ -91,6 +105,8 @@ export class DailyDigest extends BaseEntity {
       props.content,
       props.sources,
       props.sourceLinks,
+      props.approvedAt,
+      props.approvedByEmail,
       props.createdAt,
       props.updatedAt,
     );
@@ -123,6 +139,18 @@ export class DailyDigest extends BaseEntity {
     this.touch();
   }
 
+  /**
+   * 人が現在の内容を確認・承認したことを記録する。
+   * approvedAt と updatedAt を同一時刻にセットすることで、以降 update() が呼ばれ
+   * updatedAt だけが進むと自動的に「承認後に書き換えられた」状態になる。
+   */
+  approve(approvedByEmail: string): void {
+    const now = new Date();
+    this._approvedAt = now;
+    this._approvedByEmail = approvedByEmail;
+    this._updatedAt = now;
+  }
+
   // ========== Getter ==========
 
   get projectId(): string {
@@ -147,5 +175,17 @@ export class DailyDigest extends BaseEntity {
 
   get sourceLinks(): string[] {
     return this._sourceLinks;
+  }
+
+  get approvedAt(): Date | null {
+    return this._approvedAt;
+  }
+
+  get approvedByEmail(): string | null {
+    return this._approvedByEmail;
+  }
+
+  get approvalStatus(): ApprovalStatus {
+    return computeApprovalStatus(this._approvedAt, this._updatedAt);
   }
 }

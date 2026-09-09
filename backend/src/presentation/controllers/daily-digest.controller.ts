@@ -26,6 +26,7 @@ import {
   GetDailyDigestsUseCase,
   UpdateDailyDigestUseCase,
   DeleteDailyDigestUseCase,
+  ApproveDailyDigestUseCase,
   DailyDigestOutput,
 } from '../../application';
 import {
@@ -185,6 +186,7 @@ export class DailyDigestByIdController {
   constructor(
     private readonly updateDailyDigestUseCase: UpdateDailyDigestUseCase,
     private readonly deleteDailyDigestUseCase: DeleteDailyDigestUseCase,
+    private readonly approveDailyDigestUseCase: ApproveDailyDigestUseCase,
   ) {}
 
   @Patch(':id')
@@ -227,5 +229,29 @@ export class DailyDigestByIdController {
       dailyDigestId: id,
     });
     return { success: true };
+  }
+
+  @Post(':id/approve')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: '日次ダイジェストを承認する（人が内容を確認した記録を残す）',
+    description:
+      '承認日時と更新日時を同時刻にする。以後、内容が編集されると更新日時だけが進み、' +
+      'approvalStatus が自動的に NEEDS_REAPPROVAL に変わる。人による操作を想定しており、' +
+      'MCPツールとしては公開していない。',
+  })
+  @ApiParam({ name: 'id', description: '日次ダイジェストID' })
+  @ApiResponse({ status: 403, description: '権限がありません' })
+  @ApiResponse({ status: 404, description: '日次ダイジェストが見つかりません' })
+  async approve(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('id') id: string,
+  ): Promise<DailyDigestOutput> {
+    return this.approveDailyDigestUseCase.execute({
+      userId: user.id,
+      principal: user,
+      dailyDigestId: id,
+      approvedByEmail: user.email,
+    });
   }
 }

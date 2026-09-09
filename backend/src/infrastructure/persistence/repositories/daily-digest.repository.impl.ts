@@ -16,6 +16,8 @@ export class DailyDigestRepositoryImpl implements IDailyDigestRepository {
     content: string;
     sources: string | null;
     sourceLinks: string[];
+    approvedAt: Date | null;
+    approvedByEmail: string | null;
     createdAt: Date;
     updatedAt: Date;
   }): DailyDigest {
@@ -27,6 +29,8 @@ export class DailyDigestRepositoryImpl implements IDailyDigestRepository {
       content: record.content,
       sources: record.sources,
       sourceLinks: record.sourceLinks,
+      approvedAt: record.approvedAt,
+      approvedByEmail: record.approvedByEmail,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
     });
@@ -96,6 +100,8 @@ export class DailyDigestRepositoryImpl implements IDailyDigestRepository {
         content: digest.content,
         sources: digest.sources,
         sourceLinks: digest.sourceLinks,
+        approvedAt: digest.approvedAt,
+        approvedByEmail: digest.approvedByEmail,
         updatedAt: digest.updatedAt,
       },
     });

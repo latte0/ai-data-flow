@@ -184,11 +184,13 @@ import {
   CreateDataSourceLocationUseCase,
   UpdateDataSourceLocationUseCase,
   DeleteDataSourceLocationUseCase,
+  ApproveDataSourceLocationUseCase,
   // DailyDigest（日次ダイジェスト）
   GetDailyDigestsUseCase,
   CreateDailyDigestUseCase,
   UpdateDailyDigestUseCase,
   DeleteDailyDigestUseCase,
+  ApproveDailyDigestUseCase,
   // GlossaryTerm（用語集 / 用語対応表）
   GetGlossaryTermsUseCase,
   CreateGlossaryTermUseCase,
@@ -1075,11 +1077,13 @@ import { PromptService } from './infrastructure/prompts/prompt.service';
     CreateDataSourceLocationUseCase,
     UpdateDataSourceLocationUseCase,
     DeleteDataSourceLocationUseCase,
+    ApproveDataSourceLocationUseCase,
     // DailyDigest（日次ダイジェスト）
     GetDailyDigestsUseCase,
     CreateDailyDigestUseCase,
     UpdateDailyDigestUseCase,
     DeleteDailyDigestUseCase,
+    ApproveDailyDigestUseCase,
     // GlossaryTerm（用語集 / 用語対応表）
     GetGlossaryTermsUseCase,
     CreateGlossaryTermUseCase,
