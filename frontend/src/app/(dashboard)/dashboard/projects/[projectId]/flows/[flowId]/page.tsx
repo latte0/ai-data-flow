@@ -71,6 +71,11 @@ import type {
 import { applyEdgePatch } from '@/components/flow-editor/flow-types';
 import { computeFlowLayout } from '@/components/flow-editor/flow-layout';
 import {
+  layoutToPositionPatches,
+  planInsertOrder,
+} from '@/components/flow-editor/flow-edit-helpers';
+import { useToast } from '@/components/ui/use-toast';
+import {
   deriveDefinitionFromFlow,
   hasDerivableContent,
 } from '@/lib/derive-flow-definition';
@@ -1120,6 +1125,24 @@ export default function ProjectFlowDetailPage() {
     return headers;
   }, []);
 
+  // 編集操作の保存失敗をユーザーへ知らせる（以前は console.error だけで、画面は黙って
+  // 元に戻る/戻らないままだった）。ページ全体の error（エディタごと差し替え）には触れない。
+  const { toast } = useToast();
+  const notifySaveError = useCallback(
+    (title: string) => {
+      toast({
+        variant: 'destructive',
+        title,
+        description: 'サーバーの状態に戻しました。もう一度お試しください。',
+      });
+    },
+    [toast],
+  );
+
+  // fetchFlowData の世代番号。応答が届いた時点で自分が最新の呼び出しでなければ結果を捨てる
+  // （遅れて届いた古い応答が新しい状態や別フローの表示を上書きするのを防ぐ）。
+  const fetchSeqRef = useRef(0);
+
   // ロール一覧取得（フロー途中でのロール追加後の再取得でも再利用する）
   const fetchRoles = useCallback(async (): Promise<Role[] | undefined> => {
     const headers = getHeaders();
@@ -1134,12 +1157,14 @@ export default function ProjectFlowDetailPage() {
 
   // 注釈（付箋・コメント）一覧を取得（GET /business-flows/:flowId/annotations）。
   // flowData.nodes/edges とは別系統。フローデータ取得・フロー切替時に併せて読む。
-  const fetchAnnotations = useCallback(async (id: string) => {
+  const fetchAnnotations = useCallback(async (id: string, isCurrent?: () => boolean) => {
     try {
       const headers = getHeaders();
       const res = await fetch(`${API_URL}/api/business-flows/${id}/annotations`, { headers });
       if (!res.ok) return;
       const data = (await res.json()) as FlowAnnotation[];
+      // 古い呼び出し（別フロー/前世代）の応答なら捨てる。
+      if (isCurrent && !isCurrent()) return;
       setAnnotations(Array.isArray(data) ? data : []);
     } catch (err) {
       // 注釈の取得失敗はフロー描画の致命ではない（付箋が出ないだけ）
@@ -1151,6 +1176,8 @@ export default function ProjectFlowDetailPage() {
   // silent=true（Undo/Redo の restore 直後の再取得）では全画面ローディングを出さず、
   // 図がちらつかないようにする（キャンバスは前回状態を保ったまま差し替わる）。
   const fetchFlowData = useCallback(async (id: string, silent = false) => {
+    const seq = ++fetchSeqRef.current;
+    const isCurrent = () => seq === fetchSeqRef.current;
     if (!silent) setLoading(true);
     setError(null);
 
@@ -1161,15 +1188,18 @@ export default function ProjectFlowDetailPage() {
       const flowRes = await fetch(`${API_URL}/api/business-flows/${id}`, { headers });
       if (!flowRes.ok) throw new Error('Failed to fetch flow data');
       const flow = await flowRes.json();
+      // より新しい fetchFlowData が始まっていれば、この（古い）応答は反映しない。
+      if (!isCurrent()) return;
 
       // ロール取得（関数化した fetchRoles を再利用）
       await fetchRoles();
       // 注釈（付箋・コメント）も併せて取得（別系統）
-      await fetchAnnotations(id);
+      await fetchAnnotations(id, isCurrent);
 
+      if (!isCurrent()) return;
       setFlowData(flow);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unknown error');
+      if (isCurrent()) setError(err instanceof Error ? err.message : 'Unknown error');
     } finally {
       if (!silent) setLoading(false);
     }
@@ -1425,6 +1455,22 @@ export default function ProjectFlowDetailPage() {
       }
     ) => {
       if (!flowData) return;
+      // 情報種別を実値で設定する場合以外（pathStyle / labelT・infoT のドラッグ / label /
+      // 情報種別クリア）は、PUT の前にローカルへ楽観反映する（全体再取得を避けつつ、
+      // ラベル位置ドラッグの確定値が即座に props へ届くようにする）。失敗時は再取得で巻き戻す。
+      const optimistic = !patch.informationTypeId;
+      if (optimistic) {
+        setFlowData((prev) =>
+          prev
+            ? {
+                ...prev,
+                edges: prev.edges.map((e) =>
+                  e.id === edgeId ? applyEdgePatch(e, patch) : e
+                ),
+              }
+            : prev
+        );
+      }
       try {
         const headers = getHeaders();
         const res = await fetch(`${API_URL}/api/business-flows/${flowData.id}/edges/${edgeId}`, {
@@ -1481,24 +1527,14 @@ export default function ProjectFlowDetailPage() {
           return;
         }
 
-        // それ以外（pathStyle 曲線↔直線 / labelT・infoT のドラッグ / label / 情報種別クリア）は
-        // ローカル楽観更新で軽くする（全体再取得＝キャンバス全再描画を避ける）。
-        setFlowData((prev) =>
-          prev
-            ? {
-                ...prev,
-                edges: prev.edges.map((e) =>
-                  e.id === edgeId ? applyEdgePatch(e, patch) : e
-                ),
-              }
-            : prev
-        );
+        // それ以外は冒頭で楽観反映済み。
       } catch (err) {
         console.error('Failed to update edge:', err);
-        if (flowData) fetchFlowData(flowData.id, true);
+        notifySaveError('矢印の保存に失敗しました');
+        if (flowData) await fetchFlowData(flowData.id, true);
       }
     },
-    [flowData, fetchFlowData, getHeaders]
+    [flowData, fetchFlowData, getHeaders, notifySaveError]
   );
 
   // 矢印×API 紐づけの全置換保存（PUT /flow-edges/:id/api-links）。
@@ -1569,21 +1605,15 @@ export default function ProjectFlowDetailPage() {
       }
     ) => {
       if (!flowData) return;
-      try {
-        const headers = getHeaders();
-        const res = await fetch(`${API_URL}/api/business-flows/${flowData.id}/nodes/${nodeId}`, {
-          method: 'PUT',
-          headers,
-          body: JSON.stringify(patch),
-        });
-
-        if (!res.ok) throw new Error('Failed to update node');
-        // 移動/リサイズ/レーン変更だけのパッチは、サーバ再取得せずローカルへ楽観反映する。
-        // （毎回フル再取得するとキャンバスが丸ごと再構築されて一瞬チラつく。
-        //   複数選択ドラッグではノード数ぶん再取得が走っていた）
-        const MOVE_KEYS = new Set(['positionX', 'positionY', 'roleId', 'width', 'height']);
-        const isMoveOnly = Object.keys(patch).every((k) => MOVE_KEYS.has(k));
-        if (isMoveOnly) {
+      const flowId = flowData.id;
+      // 移動/リサイズ/レーン変更だけのパッチは、サーバ再取得せずローカルへ楽観反映する。
+      // （毎回フル再取得するとキャンバスが丸ごと再構築されて一瞬チラつく。
+      //   複数選択ドラッグではノード数ぶん再取得が走っていた）
+      // 反映は PUT の「前」に行う: 応答待ちの間に別ノードの保存応答などで再同期が走ると、
+      // まだ flowData に入っていないこのノードが元の位置へ一瞬（失敗時は恒久的に）戻っていた。
+      const MOVE_KEYS = new Set(['positionX', 'positionY', 'roleId', 'width', 'height']);
+      const isMoveOnly = Object.keys(patch).every((k) => MOVE_KEYS.has(k));
+      if (isMoveOnly) {
           setFlowData((prev) =>
             prev
               ? {
@@ -1608,15 +1638,28 @@ export default function ProjectFlowDetailPage() {
                 }
               : prev
           );
-        } else {
+      }
+      try {
+        const headers = getHeaders();
+        const res = await fetch(`${API_URL}/api/business-flows/${flowId}/nodes/${nodeId}`, {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify(patch),
+        });
+
+        if (!res.ok) throw new Error('Failed to update node');
+        if (!isMoveOnly) {
           // ラベル/種別/メタデータ等の構造変更は従来どおり再取得で整合させる
-          fetchFlowData(flowData.id);
+          fetchFlowData(flowId);
         }
       } catch (err) {
+        // 失敗時はサーバの真実へ巻き戻し、ユーザーへ知らせる。
         console.error('Failed to update node:', err);
+        notifySaveError('ノードの保存に失敗しました');
+        await fetchFlowData(flowId, true);
       }
     },
-    [flowData, fetchFlowData, getHeaders, roles]
+    [flowData, fetchFlowData, getHeaders, roles, notifySaveError]
   );
 
   // 「整形」: 全ノードの位置/ロール/順序を一括保存（PUT /:flowId/nodes/positions）。
@@ -1695,17 +1738,24 @@ export default function ProjectFlowDetailPage() {
       } catch (err) {
         // 失敗時のみサーバの真実へ巻き戻す（静かに再取得）。
         console.error('Failed to tidy node positions:', err);
+        notifySaveError('レイアウトの保存に失敗しました');
         await fetchFlowData(flowId, true);
       }
     },
-    [flowData, fetchFlowData, getHeaders, roles]
+    [flowData, fetchFlowData, getHeaders, roles, notifySaveError]
   );
 
   // ノード作成（構造ベース：位置はサーバ側0固定、描画は自動レイアウト）
   const handleNodeCreate = useCallback(
-    async (input: { type: string; roleId?: string; afterNodeId?: string }) => {
+    async (input: {
+      type: string;
+      roleId?: string;
+      afterNodeId?: string;
+      /** 右クリックした場所（flow 座標・左上基準）。指定時はそこへ生成する。 */
+      position?: { x: number; y: number };
+    }) => {
       if (!flowData) return;
-      const { type, roleId } = input;
+      const { type, roleId, position } = input;
       try {
         const headers = getHeaders();
         const res = await fetch(`${API_URL}/api/business-flows/${flowData.id}/nodes`, {
@@ -1714,8 +1764,9 @@ export default function ProjectFlowDetailPage() {
           body: JSON.stringify({
             type,
             label: type === 'DECISION' ? '条件分岐' : type === 'SYSTEM_INTEGRATION' ? 'システム連携' : '新規処理',
-            positionX: 0,
-            positionY: 0,
+            // 位置未指定（0,0）は「未配置」扱いで整形シード位置に表示される。
+            positionX: position?.x ?? 0,
+            positionY: position?.y ?? 0,
             ...(roleId ? { roleId } : {}),
           }),
         });
@@ -1757,10 +1808,11 @@ export default function ProjectFlowDetailPage() {
       } catch (err) {
         // 失敗時のみサーバの真実へ巻き戻す（静かに再取得）。
         console.error('Failed to delete node:', err);
+        notifySaveError('ノードの削除に失敗しました');
         await fetchFlowData(flowId, true);
       }
     },
-    [flowData, fetchFlowData, getHeaders]
+    [flowData, fetchFlowData, getHeaders, notifySaveError]
   );
 
   // エッジ作成（ドラッグで使った接続側ハンドル sourceHandle/targetHandle も保存）
@@ -1928,114 +1980,122 @@ export default function ProjectFlowDetailPage() {
         if (!res.ok) throw new Error('Failed to reconnect edge');
       } catch (err) {
         console.error('Failed to reconnect edge:', err);
+        notifySaveError('矢印の付け替えに失敗しました');
         await fetchFlowData(flowId, true);
       }
     },
-    [flowData, fetchFlowData, getHeaders]
+    [flowData, fetchFlowData, getHeaders, notifySaveError]
   );
 
   // エッジ削除（ノード位置を維持するためローカルで更新）
   const handleEdgeDelete = useCallback(
     async (edgeId: string) => {
       if (!flowData) return;
+      const flowId = flowData.id;
+      // 楽観反映: ノード位置を維持するためローカルでエッジを削除（再取得しない）。
+      setFlowData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          edges: prev.edges.filter((e) => e.id !== edgeId),
+        };
+      });
       try {
         const headers = getHeaders();
-        const res = await fetch(`${API_URL}/api/business-flows/${flowData.id}/edges/${edgeId}`, {
+        const res = await fetch(`${API_URL}/api/business-flows/${flowId}/edges/${edgeId}`, {
           method: 'DELETE',
           headers,
         });
 
         if (!res.ok) throw new Error('Failed to delete edge');
-        
-        // ノード位置を維持するためローカルでエッジを削除
-        setFlowData((prev) => {
-          if (!prev) return prev;
-          return {
-            ...prev,
-            edges: prev.edges.filter((e) => e.id !== edgeId),
-          };
-        });
       } catch (err) {
+        // 失敗時はサーバの真実へ巻き戻し（矢印を復活させ）、ユーザーへ知らせる。
         console.error('Failed to delete edge:', err);
+        notifySaveError('矢印の削除に失敗しました');
+        await fetchFlowData(flowId, true);
       }
     },
-    [flowData, getHeaders]
+    [flowData, getHeaders, fetchFlowData, notifySaveError]
   );
 
   // 接続線（エッジ）の途中に PROCESS ノードを挿入する。
   // source→target の既存エッジを、source→新ノード→target に繋ぎ替える。
   // - 新ノードの roleId は source ノードのロールを引き継ぐ
-  // - order は source.order と target.order の中点（既存の order スキームに従う）
   // - 位置は source/target の中点（自由配置）
-  // 既存の node-create(POST /nodes) / connect(POST /edges) / delete-edge(DELETE /edges/:id)
-  // をそのまま再利用し、新ノードの order/position は updateNode(PUT /nodes/:id) で保存する。
+  // - 元エッジは削除せず「source→新ノード」へ付け替え（ラベル/条件/情報種別/API 紐づけを保持）、
+  //   「新ノード→target」を新規作成する
+  // - order は整数（source.order + 1。必要なら後続を 1 ずつ後ろへ振り直す）
+  // - 途中で失敗したら付け替えを戻して新ノードを削除する（孤立ノードを残さない）
   const handleInsertNodeOnEdge = useCallback(
     async (edgeId: string) => {
       if (!flowData) return;
+      const flowId = flowData.id;
       const edge = flowData.edges.find((e) => e.id === edgeId);
       if (!edge) return;
       const source = flowData.nodes.find((n) => n.id === edge.sourceNodeId);
       const target = flowData.nodes.find((n) => n.id === edge.targetNodeId);
       if (!source || !target) return;
 
+      const headers = getHeaders();
+
+      // 各ノードの中心座標（左上座標 + 半サイズ）。リサイズ済みノードは実サイズで求める。
+      // 既定サイズは SwimlaneCanvas の描画サイズと揃える（156×52）。
+      const NODE_W = 156;
+      const NODE_H = 52;
+      const centerOf = (n: FlowDataNode) => {
+        const w = typeof n.width === 'number' && n.width > 0 ? n.width : NODE_W;
+        const h = typeof n.height === 'number' && n.height > 0 ? n.height : NODE_H;
+        return { x: (n.positionX ?? 0) + w / 2, y: (n.positionY ?? 0) + h / 2 };
+      };
+      const sCenter = centerOf(source);
+      const tCenter = centerOf(target);
+      // 新ノード N の中心は A,B 中心の中間（同じレーン/行に収まるよう中点に置く）。
+      const nCenter = {
+        x: (sCenter.x + tCenter.x) / 2,
+        y: (sCenter.y + tCenter.y) / 2,
+      };
+      // 新ノードの保存座標（左上基準）。
+      const midX = nCenter.x - NODE_W / 2;
+      const midY = nCenter.y - NODE_H / 2;
+
+      // 2 ノード中心から最近接サイドのハンドルを決める（computeFlowLayout と同等）。
+      const opposite: Record<string, string> = {
+        top: 'bottom',
+        bottom: 'top',
+        left: 'right',
+        right: 'left',
+      };
+      const nearestHandles = (
+        a: { x: number; y: number },
+        b: { x: number; y: number },
+      ): { sourceHandle: string; targetHandle: string } => {
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const sourceHandle =
+          Math.abs(dx) >= Math.abs(dy)
+            ? dx > 0
+              ? 'right'
+              : 'left'
+            : dy > 0
+            ? 'bottom'
+            : 'top';
+        return { sourceHandle, targetHandle: opposite[sourceHandle] };
+      };
+      const h1 = nearestHandles(sCenter, nCenter); // A → N
+      const h2 = nearestHandles(nCenter, tCenter); // N → B
+
+      // order は Int。以前は (source+target)/2 を送っており、隣接 order（0 と 1。Mermaid/AI
+      // 取り込みのフローは連番）で 0.5 になって保存が 500 → 新ノードだけ残る孤立状態になった。
+      // 整数の新 order と、空きを作るための後続ノードの振り直しを求める。
+      const orderPlan = planInsertOrder(flowData.nodes, source.id, target.id);
+
+      // 途中で失敗したときに巻き戻すための進捗。
+      let newNodeId: string | undefined;
+      let retargeted = false;
       try {
-        const headers = getHeaders();
-
-        // order の中点（既存スキーム: order 昇順がタイムライン軸）
-        const sourceOrder = source.order ?? 0;
-        const targetOrder = target.order ?? sourceOrder + 2;
-        const midOrder = (sourceOrder + targetOrder) / 2;
-
-        // 各ノードの中心座標（左上座標 + 半サイズ）。最近接サイド判定に使う。
-        // NODE_W/NODE_H は SwimlaneCanvas の描画サイズと揃える（156×52）。
-        const NODE_W = 156;
-        const NODE_H = 52;
-        const centerOf = (n: { positionX?: number; positionY?: number }) => ({
-          x: (n.positionX ?? 0) + NODE_W / 2,
-          y: (n.positionY ?? 0) + NODE_H / 2,
-        });
-        const sCenter = centerOf(source);
-        const tCenter = centerOf(target);
-        // 新ノード N の中心は A,B 中心の中間（同じレーン/行に収まるよう中点に置く）。
-        const nCenter = {
-          x: (sCenter.x + tCenter.x) / 2,
-          y: (sCenter.y + tCenter.y) / 2,
-        };
-        // 新ノードの保存座標（左上基準）。
-        const midX = nCenter.x - NODE_W / 2;
-        const midY = nCenter.y - NODE_H / 2;
-
-        // 2 ノード中心から最近接サイドのハンドルを決める（computeFlowLayout と同等）。
-        // |dx|>=|dy| なら横優先 source=右(dx>0)/左、target はその逆。
-        // それ以外は縦優先 source=下(dy>0)/上、target は逆。
-        const opposite: Record<string, string> = {
-          top: 'bottom',
-          bottom: 'top',
-          left: 'right',
-          right: 'left',
-        };
-        const nearestHandles = (
-          a: { x: number; y: number },
-          b: { x: number; y: number },
-        ): { sourceHandle: string; targetHandle: string } => {
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const sourceHandle =
-            Math.abs(dx) >= Math.abs(dy)
-              ? dx > 0
-                ? 'right'
-                : 'left'
-              : dy > 0
-              ? 'bottom'
-              : 'top';
-          return { sourceHandle, targetHandle: opposite[sourceHandle] };
-        };
-        const h1 = nearestHandles(sCenter, nCenter); // A → N
-        const h2 = nearestHandles(nCenter, tCenter); // N → B
-
         // 1) 新しい PROCESS ノードを作成（roleId は source を引き継ぐ）
         const roleId = source.roleId ?? source.role?.id;
-        const createRes = await fetch(`${API_URL}/api/business-flows/${flowData.id}/nodes`, {
+        const createRes = await fetch(`${API_URL}/api/business-flows/${flowId}/nodes`, {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -2048,23 +2108,14 @@ export default function ProjectFlowDetailPage() {
         });
         if (!createRes.ok) throw new Error('Failed to create node');
         const created = await createRes.json();
-        const newNodeId: string | undefined = created?.id;
+        newNodeId = created?.id;
         if (!newNodeId) throw new Error('Created node has no id');
 
-        // 2) 新ノードの order を中点に設定（位置は作成時に保存済み）
-        const orderRes = await fetch(
-          `${API_URL}/api/business-flows/${flowData.id}/nodes/${newNodeId}`,
-          {
-            method: 'PUT',
-            headers,
-            body: JSON.stringify({ order: midOrder }),
-          },
-        );
-        if (!orderRes.ok) throw new Error('Failed to set new node order');
-
-        // 3) source → 新ノード を接続（最近接サイドのハンドル付き）
-        const e1 = await fetch(`${API_URL}/api/business-flows/${flowData.id}/edges`, {
-          method: 'POST',
+        // 2) 元のエッジを「source → 新ノード」へ付け替える（削除して作り直さない）。
+        //    エッジ id を保つので、前半の矢印にラベル・条件・運ぶ情報種別・線の形・
+        //    紐づく API・添付がそのまま残る（以前は元エッジを削除して全て失っていた）。
+        const patchRes = await fetch(`${API_URL}/api/business-flows/${flowId}/edges/${edgeId}`, {
+          method: 'PATCH',
           headers,
           body: JSON.stringify({
             sourceNodeId: source.id,
@@ -2073,10 +2124,11 @@ export default function ProjectFlowDetailPage() {
             targetHandle: h1.targetHandle,
           }),
         });
-        if (!e1.ok) throw new Error('Failed to connect source to new node');
+        if (!patchRes.ok) throw new Error('Failed to retarget original edge');
+        retargeted = true;
 
-        // 4) 新ノード → target を接続（最近接サイドのハンドル付き）
-        const e2 = await fetch(`${API_URL}/api/business-flows/${flowData.id}/edges`, {
+        // 3) 新ノード → target を接続（最近接サイドのハンドル付き）
+        const e2 = await fetch(`${API_URL}/api/business-flows/${flowId}/edges`, {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -2087,21 +2139,63 @@ export default function ProjectFlowDetailPage() {
           }),
         });
         if (!e2.ok) throw new Error('Failed to connect new node to target');
-
-        // 5) 元の source → target エッジを削除
-        const del = await fetch(
-          `${API_URL}/api/business-flows/${flowData.id}/edges/${edgeId}`,
-          { method: 'DELETE', headers },
-        );
-        if (!del.ok) throw new Error('Failed to delete original edge');
-
-        // 再取得（新ノード・繋ぎ替え後のエッジを反映）
-        fetchFlowData(flowData.id);
       } catch (err) {
         console.error('Failed to insert node on edge:', err);
+        // 巻き戻し: 付け替え済みなら元の接続へ戻し、作成済みの新ノードを消す
+        // （孤立した「新規処理」ノードを残さない）。巻き戻し自体の失敗は握りつぶす。
+        try {
+          if (retargeted) {
+            await fetch(`${API_URL}/api/business-flows/${flowId}/edges/${edgeId}`, {
+              method: 'PATCH',
+              headers,
+              body: JSON.stringify({
+                sourceNodeId: edge.sourceNodeId,
+                targetNodeId: edge.targetNodeId,
+                sourceHandle: edge.sourceHandle ?? null,
+                targetHandle: edge.targetHandle ?? null,
+              }),
+            });
+          }
+          if (newNodeId) {
+            await fetch(`${API_URL}/api/business-flows/${flowId}/nodes/${newNodeId}`, {
+              method: 'DELETE',
+              headers,
+            });
+          }
+        } catch (rollbackErr) {
+          console.error('Failed to roll back node insertion:', rollbackErr);
+        }
+        notifySaveError('ノードの挿入に失敗しました');
+        await fetchFlowData(flowId, true);
+        return;
       }
+
+      // 4) order の振り直し（整数）。位置一括更新 API で 1 リクエストにまとめる。
+      //    order は整形時のタイブレークにしか使わないため、失敗しても挿入自体は成立させる。
+      try {
+        const positions = [
+          { id: newNodeId, positionX: midX, positionY: midY, order: orderPlan.newOrder },
+          ...orderPlan.shifts.flatMap((sh) => {
+            const n = flowData.nodes.find((x) => x.id === sh.id);
+            return n
+              ? [{ id: n.id, positionX: n.positionX ?? 0, positionY: n.positionY ?? 0, order: sh.order }]
+              : [];
+          }),
+        ];
+        const orderRes = await fetch(`${API_URL}/api/business-flows/${flowId}/nodes/positions`, {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify({ positions }),
+        });
+        if (!orderRes.ok) throw new Error('Failed to renumber node order');
+      } catch (err) {
+        console.error('Failed to renumber node order after insert:', err);
+      }
+
+      // 再取得（新ノード・繋ぎ替え後のエッジを反映）
+      fetchFlowData(flowId);
     },
-    [flowData, fetchFlowData, getHeaders],
+    [flowData, fetchFlowData, getHeaders, notifySaveError],
   );
 
   // スイムレーン（ロール）の手動リサイズ後の高さを永続化する。
@@ -2123,9 +2217,11 @@ export default function ProjectFlowDetailPage() {
         if (!res.ok) throw new Error('Failed to update lane height');
       } catch (err) {
         console.error('Failed to update lane height:', err);
+        notifySaveError('レーン幅の保存に失敗しました');
+        await fetchFlowData(flowData.id, true);
       }
     },
-    [flowData, getHeaders],
+    [flowData, getHeaders, fetchFlowData, notifySaveError],
   );
 
   // 子フロー作成
@@ -2522,8 +2618,12 @@ export default function ProjectFlowDetailPage() {
       });
       if (!res.ok) throw new Error('Failed to delete role');
       await fetchRoles();
+      // サーバ側は FlowNode.role を SetNull する。ローカルの flowData も読み直して、
+      // ノードが削除済み roleId を持ち続けないようにする（以後の Undo スナップショットに
+      // 存在しないロール参照が入り、restore が FK 違反で失敗するのを防ぐ）。
+      if (flowData) await fetchFlowData(flowData.id, true);
     },
-    [fetchRoles, getHeaders, roles, flowData]
+    [fetchRoles, fetchFlowData, getHeaders, roles, flowData]
   );
 
   // ロールのチェック切替
@@ -2651,6 +2751,15 @@ export default function ProjectFlowDetailPage() {
     setImgCanRedo(s.canRedo);
   }, []);
 
+  // Undo/Redo の復元失敗を知らせる（履歴位置は進めないので、もう一度押せば同じ 1 手を再試行できる）。
+  const handleRestoreError = useCallback(() => {
+    toast({
+      variant: 'destructive',
+      title: '元に戻す／やり直しに失敗しました',
+      description: '図は変更されていません。もう一度お試しください。',
+    });
+  }, [toast]);
+
   const {
     canUndo: flowCanUndo,
     canRedo: flowCanRedo,
@@ -2663,6 +2772,7 @@ export default function ProjectFlowDetailPage() {
     flowData,
     getHeaders,
     refetch: refetchSilent,
+    onRestoreError: handleRestoreError,
   });
 
   // ⌘Z ルーター: フロー履歴と画像 op-log のうち「直近の操作」を seq で選んで取り消す/やり直す。
@@ -3287,14 +3397,8 @@ export default function ProjectFlowDetailPage() {
               orientation,
               laneHeightOverrides: flowData.laneHeights ?? {},
             });
-            const roleIdSet = new Set(newRoles.map((r) => r.id));
-            const positions = layout.nodes.map((pn) => ({
-              id: pn.id,
-              positionX: pn.x - pn.width / 2,
-              positionY: pn.y - pn.height / 2,
-              roleId: roleIdSet.has(pn.roleId) ? pn.roleId : null,
-              order: typeof pn.order === 'number' ? pn.order : undefined,
-            }));
+            // roleId は送らない（並び替えはノードのロールを変えない。整形と同じ規約）。
+            const positions = layoutToPositionPatches(layout.nodes, flowData.nodes);
             const edges = layout.edges.map((e) => ({
               id: e.id,
               sourceHandle: e.sourceHandle,
