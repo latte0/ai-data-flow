@@ -1233,3 +1233,56 @@ describe('整形: ノード矩形は互いに重ならない（disjoint）', () 
     expectNoPairwiseOverlap(nodes, [], 'vertical');
   });
 });
+
+// ===========================================
+// computeLaneBands: 負座標（原点より上/左）へ置かれたノード
+// ===========================================
+describe('computeLaneBands (負座標)', () => {
+  it('horizontal: 先頭レーンのノードが y<0 にあっても帯がノードを内包する', () => {
+    const nodes: BandInputNode[] = [
+      { id: 'a', roleId: 'r-customer', x: 100, y: -200, width: 156, height: 52 },
+      { id: 'b', roleId: 'r-approver', x: 100, y: 220, width: 156, height: 52 },
+    ];
+    const res = computeLaneBands(nodes, roles, 'horizontal');
+    const lane0 = res.lanes[0];
+    expect(lane0.top).toBeLessThanOrEqual(-200 - 26);
+    expect(lane0.top + lane0.height).toBeGreaterThanOrEqual(-200 + 26);
+    // レーンは連続（重ならない）
+    expect(res.lanes[1].top).toBe(lane0.top + lane0.height);
+    // 全体高さ = 先頭レーン上端〜最終レーン下端
+    const last = res.lanes[res.lanes.length - 1];
+    expect(res.height).toBe(last.top + last.height - lane0.top);
+  });
+
+  it('vertical: 先頭レーンのノードが x<0 にあっても列がノードを内包する', () => {
+    const nodes: BandInputNode[] = [
+      { id: 'a', roleId: 'r-customer', x: -300, y: 100, width: 156, height: 52 },
+    ];
+    const res = computeLaneBands(nodes, roles, 'vertical');
+    const lane0 = res.lanes[0];
+    expect(lane0.left).toBeLessThanOrEqual(-300 - 78);
+    expect(lane0.left + lane0.width).toBeGreaterThanOrEqual(-300 + 78);
+  });
+
+  it('horizontal: 時間軸方向に x<0 のノードがあると mainStart が負になり帯長がノードを覆う', () => {
+    const nodes: BandInputNode[] = [
+      { id: 'a', roleId: 'r-customer', x: -400, y: 60, width: 156, height: 52 },
+      { id: 'b', roleId: 'r-customer', x: 500, y: 60, width: 156, height: 52 },
+    ];
+    const res = computeLaneBands(nodes, roles, 'horizontal');
+    expect(res.mainStart).toBeLessThanOrEqual(-400 - 78);
+    expect(res.mainStart + res.width).toBeGreaterThanOrEqual(500 + 78);
+  });
+
+  it('負座標が無ければ mainStart=0・先頭レーンは 0 始まり（従来どおり）', () => {
+    const nodes: BandInputNode[] = [
+      { id: 'a', roleId: 'r-customer', x: 100, y: 60, width: 156, height: 52 },
+    ];
+    const res = computeLaneBands(nodes, roles, 'horizontal');
+    expect(res.mainStart).toBe(0);
+    expect(res.lanes[0].top).toBe(0);
+    expect(res.width).toBe(
+      Math.max(100 + 78 + DEFAULT_LANE_BANDS_OPTIONS.contentMargin, DEFAULT_LANE_BANDS_OPTIONS.minLaneHeight * 3),
+    );
+  });
+});

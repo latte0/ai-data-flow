@@ -773,6 +773,12 @@ export interface LaneBandsResult {
   /** 全ノードを包むキャンバス高さ。 */
   height: number;
   orientation: FlowOrientation;
+  /**
+   * 時間軸方向の帯の始点（horizontal: 左端X / vertical: 上端Y）。
+   * 原点より手前（負座標）にノードが無ければ 0。あればそのノードを覆う負値。
+   * 帯は [mainStart, mainStart + width(horizontal)/height(vertical)] に伸びる。
+   */
+  mainStart: number;
 }
 
 /**
@@ -821,15 +827,19 @@ export function computeLaneBands(
   // horizontal: 帯は全幅 → 全ノードの右端の最大値で決める。
   // vertical:   列は全高 → 全ノードの下端の最大値で決める。
   let contentExtent = 0; // 時間軸方向の最大到達点
+  // 時間軸方向の始点。原点より手前（負座標）へドラッグされたノードがあれば、その手前端
+  // + パディングまで帯を伸ばす（無ければ 0 のまま＝従来どおり）。
+  let mainStart = 0;
   for (const n of inputNodes) {
-    const along = isHorizontal ? n.x + n.width / 2 : n.y + n.height / 2;
-    contentExtent = Math.max(contentExtent, along);
+    const center = isHorizontal ? n.x : n.y;
+    const half = (isHorizontal ? n.width : n.height) / 2;
+    contentExtent = Math.max(contentExtent, center + half);
+    // ノード手前端が実際に負のときだけ伸ばす（原点付近のノードで帯全体がずれないように）。
+    if (center - half < 0) mainStart = Math.min(mainStart, center - half - opt.lanePadding);
   }
-  // 時間軸方向の全長（ノードが無くても最低限の帯長を確保）
-  const bandLength = Math.max(
-    contentExtent + opt.contentMargin,
-    opt.minLaneHeight * 3,
-  );
+  // 時間軸方向の全長（ノードが無くても最低限の帯長を確保）。mainStart からの長さ。
+  const bandLength =
+    Math.max(contentExtent + opt.contentMargin, opt.minLaneHeight * 3) - mainStart;
 
   // --- 各レーンを contiguous（前レーンの下端から連続）に積み、所属ノードを内包 ---
   //
@@ -846,7 +856,18 @@ export function computeLaneBands(
   // 必ず延長する。これにより override で前レーンが押し下がっても、後続レーンの
   // ノードが帯の外（上/下）へはみ出すことが構造的に起きない（band ⊇ content を保証）。
   const lanes: Lane[] = [];
-  let cursor = 0;
+  // 先頭レーンは通常 0 から始まるが、先頭レーンのノードが原点より手前（負のクロス座標）に
+  // 置かれている場合は、そのノード上端 - パディングまで始点を引き上げる（帯の外へ出さない）。
+  // 2 本目以降は前レーン下端から連続させる規約のため、上方向へは伸ばせない（前レーンと重なる）。
+  let crossOrigin = 0;
+  if (roleOrder.length > 0) {
+    for (const n of byRole.get(roleOrder[0].id)!) {
+      const half = (isHorizontal ? n.height : n.width) / 2;
+      const center = isHorizontal ? n.y : n.x;
+      if (center - half < 0) crossOrigin = Math.min(crossOrigin, center - half - opt.lanePadding);
+    }
+  }
+  let cursor = crossOrigin;
   roleOrder.forEach((r, i) => {
     const members = byRole.get(r.id)!;
     const override = opt.laneHeightOverrides[r.id];
@@ -857,12 +878,10 @@ export function computeLaneBands(
     let laneEnd: number;
 
     if (members.length > 0) {
-      let minCross = Infinity;
       let maxCross = -Infinity;
       for (const n of members) {
         const half = (isHorizontal ? n.height : n.width) / 2;
         const center = isHorizontal ? n.y : n.x;
-        minCross = Math.min(minCross, center - half);
         maxCross = Math.max(maxCross, center + half);
       }
       const naturalEnd = maxCross + opt.lanePadding;
@@ -911,12 +930,13 @@ export function computeLaneBands(
     );
     cursor = laneEnd;
   });
-  const crossTotal = cursor;
+  const crossTotal = cursor - crossOrigin;
 
   return {
     lanes,
     width: isHorizontal ? bandLength : crossTotal,
     height: isHorizontal ? crossTotal : bandLength,
     orientation,
+    mainStart,
   };
 }
