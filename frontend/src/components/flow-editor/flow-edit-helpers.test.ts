@@ -1,0 +1,174 @@
+import { describe, it, expect } from 'vitest';
+import {
+  layoutToPositionPatches,
+  positionInLane,
+  planInsertOrder,
+  mergeResyncedNodes,
+  isEditableTagName,
+} from './flow-edit-helpers';
+
+describe('layoutToPositionPatches（整形の保存ペイロード）', () => {
+  const layoutNodes = [
+    { id: 'a', x: 178, y: 60, width: 156, height: 52, roleId: 'r1', order: 0 },
+    // 表示フィルタで隠れたロールのノードは整形上「未割当」レーンに置かれる
+    { id: 'b', x: 178, y: 180, width: 156, height: 52, roleId: '__unassigned__', order: 1 },
+  ];
+
+  it('roleId は一切送らない（非表示ロールのノードを null 上書きしない）', () => {
+    const patches = layoutToPositionPatches(layoutNodes, [
+      { id: 'a', positionX: 0, positionY: 0, order: 0 },
+      { id: 'b', positionX: 0, positionY: 0, order: 1 },
+    ]);
+    expect(patches).toHaveLength(2);
+    for (const p of patches) expect('roleId' in p).toBe(false);
+  });
+
+  it('中心座標を左上基準へ変換する', () => {
+    const [p] = layoutToPositionPatches(layoutNodes, []);
+    expect(p).toEqual({ id: 'a', positionX: 100, positionY: 34, order: 0 });
+  });
+
+  it('現在値と同じ（0.5px 未満の差）行は送らない', () => {
+    const patches = layoutToPositionPatches(layoutNodes, [
+      { id: 'a', positionX: 100.2, positionY: 34, order: 0 },
+      { id: 'b', positionX: 0, positionY: 0, order: 1 },
+    ]);
+    expect(patches.map((p) => p.id)).toEqual(['b']);
+  });
+});
+
+describe('positionInLane（ロール変更時にノードを対象レーン帯へ移す）', () => {
+  it('horizontal: x は維持し、y をレーン帯の中央へ', () => {
+    const p = positionInLane(
+      { x: 300, y: 34, width: 156, height: 52 },
+      { start: 110, thickness: 120 },
+      'horizontal',
+    );
+    expect(p).toEqual({ positionX: 300, positionY: 110 + 60 - 26 });
+  });
+
+  it('vertical: y は維持し、x をレーン列の中央へ', () => {
+    const p = positionInLane(
+      { x: 20, y: 400, width: 156, height: 52 },
+      { start: 200, thickness: 200 },
+      'vertical',
+    );
+    expect(p).toEqual({ positionX: 200 + 100 - 78, positionY: 400 });
+  });
+
+  it('既に帯の内側に収まっているなら動かさない', () => {
+    const p = positionInLane(
+      { x: 300, y: 150, width: 156, height: 52 },
+      { start: 110, thickness: 120 },
+      'horizontal',
+    );
+    expect(p).toEqual({ positionX: 300, positionY: 150 });
+  });
+});
+
+describe('planInsertOrder（接続線の途中にノード挿入する際の order）', () => {
+  it('隣接 order(0,1) でも整数になる（後続を 1 ずつ後ろへずらす）', () => {
+    const plan = planInsertOrder(
+      [
+        { id: 's', order: 0 },
+        { id: 't', order: 1 },
+        { id: 'u', order: 2 },
+      ],
+      's',
+      't',
+    );
+    expect(Number.isInteger(plan.newOrder)).toBe(true);
+    expect(plan.newOrder).toBe(1);
+    expect(plan.shifts).toEqual([
+      { id: 't', order: 2 },
+      { id: 'u', order: 3 },
+    ]);
+  });
+
+  it('間に空きがあればずらさない', () => {
+    const plan = planInsertOrder(
+      [
+        { id: 's', order: 0 },
+        { id: 't', order: 5 },
+      ],
+      's',
+      't',
+    );
+    expect(plan.newOrder).toBe(1);
+    expect(plan.shifts).toEqual([]);
+  });
+
+  it('全ノード order=0（UI で作ったフロー）でも整数・source より後ろ', () => {
+    const plan = planInsertOrder(
+      [
+        { id: 's', order: 0 },
+        { id: 't', order: 0 },
+        { id: 'x' },
+      ],
+      's',
+      't',
+    );
+    expect(plan.newOrder).toBe(1);
+    // order 0 の他ノードは source と同値なので動かさない
+    expect(plan.shifts).toEqual([]);
+  });
+
+  it('逆向きエッジ（target の order が小さい）でも整数を返す', () => {
+    const plan = planInsertOrder(
+      [
+        { id: 's', order: 3 },
+        { id: 't', order: 1 },
+        { id: 'u', order: 4 },
+      ],
+      's',
+      't',
+    );
+    expect(plan.newOrder).toBe(4);
+    expect(plan.shifts).toEqual([{ id: 'u', order: 5 }]);
+  });
+});
+
+type RfLike = { id: string; position: { x: number; y: number }; selected?: boolean; dragging?: boolean };
+
+describe('mergeResyncedNodes（再同期で選択・ドラッグ中の位置を失わない）', () => {
+  it('選択状態を引き継ぐ', () => {
+    const prev: RfLike[] = [
+      { id: 'a', position: { x: 0, y: 0 }, selected: true },
+      { id: 'b', position: { x: 0, y: 0 } },
+    ];
+    const next: RfLike[] = [
+      { id: 'a', position: { x: 5, y: 5 } },
+      { id: 'b', position: { x: 9, y: 9 } },
+    ];
+    const out = mergeResyncedNodes(prev, next);
+    expect(out[0].selected).toBe(true);
+    expect(out[0].position).toEqual({ x: 5, y: 5 });
+    expect(out[1].selected).toBeUndefined();
+  });
+
+  it('ドラッグ中のノードは位置を巻き戻さない', () => {
+    const prev: RfLike[] = [{ id: 'a', position: { x: 50, y: 60 }, dragging: true, selected: true }];
+    const next: RfLike[] = [{ id: 'a', position: { x: 0, y: 0 } }];
+    const out = mergeResyncedNodes(prev, next);
+    expect(out[0].position).toEqual({ x: 50, y: 60 });
+    expect(out[0].dragging).toBe(true);
+  });
+
+  it('消えたノードの選択は持ち越さない', () => {
+    const out = mergeResyncedNodes<RfLike>(
+      [{ id: 'gone', position: { x: 0, y: 0 }, selected: true }],
+      [{ id: 'a', position: { x: 1, y: 1 } }],
+    );
+    expect(out).toEqual([{ id: 'a', position: { x: 1, y: 1 } }]);
+  });
+});
+
+describe('isEditableTagName', () => {
+  it('INPUT / TEXTAREA / SELECT は入力中扱い', () => {
+    expect(isEditableTagName('INPUT')).toBe(true);
+    expect(isEditableTagName('textarea')).toBe(true);
+    expect(isEditableTagName('SELECT')).toBe(true);
+    expect(isEditableTagName('DIV')).toBe(false);
+    expect(isEditableTagName(undefined)).toBe(false);
+  });
+});
