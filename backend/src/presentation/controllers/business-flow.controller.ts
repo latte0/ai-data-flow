@@ -65,6 +65,7 @@ import { ShareLinkService } from '../../infrastructure/services/share-link.servi
 import { ProjectScopedAccess } from '../decorators/project-scoped-access.decorator';
 import { ProjectAccessGuard } from '../guards/project-access.guard';
 import { ProjectAccessService } from '../../infrastructure/services/project-access.service';
+import { liveRoleIdResolver } from './flow-restore.util';
 
 // DTOs
 class CreateBusinessFlowDto {
@@ -515,6 +516,18 @@ class RestoreNodeDto {
   @IsOptional()
   @IsNumber()
   positionY?: number;
+
+  // 手動リサイズ後の描画サイズ（null=既定サイズへ戻す / 未指定=現値維持）。
+  // リサイズを Undo/Redo で戻せるようスナップショットに含める。
+  @ApiProperty({ description: 'ノード幅', required: false, nullable: true })
+  @IsOptional()
+  @IsNumber()
+  width?: number | null;
+
+  @ApiProperty({ description: 'ノード高さ', required: false, nullable: true })
+  @IsOptional()
+  @IsNumber()
+  height?: number | null;
 
   @IsOptional()
   @IsNumber()
@@ -1740,11 +1753,27 @@ export class BusinessFlowController {
     @Body() dto: RestoreFlowDto,
   ) {
     // 認可: flow -> project -> organization メンバーシップ + edit 強制
-    await this.assertFlowMembership(flowId, user, 'edit');
+    const restoreFlow = await this.assertFlowMembership(flowId, user, 'edit');
 
     const nodes = dto.nodes ?? [];
     const edges = dto.edges ?? [];
     const keepNodeIds = nodes.map((n) => n.id);
+
+    // スナップショットが指すロールのうち、今もこのプロジェクトに存在するものだけを残す。
+    // スナップショット取得後にロールが削除されていると role_id の FK 違反で restore 全体が
+    // 失敗し Undo が効かなくなるため、消えたロール（および他プロジェクトのロール）への参照は
+    // 未割当（null）として復元する。
+    const snapshotRoleIds = nodes
+      .map((n) => n.roleId)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    const liveRoles =
+      snapshotRoleIds.length > 0
+        ? await this.prisma.role.findMany({
+            where: { id: { in: snapshotRoleIds }, projectId: restoreFlow.projectId },
+            select: { id: true },
+          })
+        : [];
+    const resolveRoleId = liveRoleIdResolver(liveRoles.map((r) => r.id));
     const keepEdgeIds = edges.map((e) => e.id);
 
     // 越境防止(IDOR): body の node/edge id が他フローの既存行を指す場合は拒否する。
@@ -1794,8 +1823,12 @@ export class BusinessFlowController {
           label: n.label,
           positionX: n.positionX ?? 0,
           positionY: n.positionY ?? 0,
-          order: n.order ?? 0,
-          roleId: n.roleId ?? null,
+          // order は Int カラム。小数が来ても落ちないよう丸める。
+          order: Math.round(n.order ?? 0),
+          roleId: resolveRoleId(n.roleId),
+          // width/height は指定時のみ書く（旧スナップショットは未保持＝現値維持）。
+          ...(n.width !== undefined ? { width: n.width } : {}),
+          ...(n.height !== undefined ? { height: n.height } : {}),
           processingTime: n.processingTime ?? null,
           handledCount: n.handledCount ?? null,
           supplement: n.supplement ?? null,

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { serializeSnapshot, snapshotsEqual } from './use-flow-undo-redo';
+import { serializeSnapshot, snapshotsEqual, findSnapshotIndex } from './use-flow-undo-redo';
 import type { FlowData } from '@/components/flow-editor/flow-types';
 
 const baseFlow: FlowData = {
@@ -50,6 +50,8 @@ describe('serializeSnapshot', () => {
       label: '受注',
       positionX: 10,
       positionY: 20,
+      width: null,
+      height: null,
       order: 0,
       roleId: 'r1',
       processingTime: '5分',
@@ -173,5 +175,56 @@ describe('serializeSnapshot', () => {
     expect(JSON.stringify(serializeSnapshot(flow))).toBe(
       JSON.stringify(serializeSnapshot(flow)),
     );
+  });
+
+  it('ノードの width/height を履歴に含める（リサイズが「変化あり」と判定される）', () => {
+    const before: FlowData = {
+      ...baseFlow,
+      nodes: [{ id: 'n1', type: 'PROCESS', label: 'A', positionX: 1, positionY: 2 }],
+    };
+    const after: FlowData = {
+      ...baseFlow,
+      nodes: [
+        { id: 'n1', type: 'PROCESS', label: 'A', positionX: 1, positionY: 2, width: 240, height: 90 },
+      ],
+    };
+    expect(serializeSnapshot(after).nodes[0].width).toBe(240);
+    expect(serializeSnapshot(after).nodes[0].height).toBe(90);
+    // 未リサイズは null を明示（Undo で「未設定」へ戻せる）。
+    expect(serializeSnapshot(before).nodes[0].width).toBeNull();
+    expect(snapshotsEqual(serializeSnapshot(before), serializeSnapshot(after))).toBe(false);
+  });
+
+  it('snapshotsEqual: null / undefined / キー無し を同値とみなす（旧スナップとの互換）', () => {
+    // width/height を持たない旧スナップ と、null を明示する新スナップ。
+    const oldSnap = { nodes: [{ id: 'n1', label: 'A', roleId: null }], edges: [] } as any;
+    const newSnap = {
+      nodes: [{ id: 'n1', label: 'A', roleId: undefined, width: null, height: null }],
+      edges: [],
+    } as any;
+    expect(snapshotsEqual(oldSnap, newSnap)).toBe(true);
+    const resized = { nodes: [{ id: 'n1', label: 'A', width: 200 }], edges: [] } as any;
+    expect(snapshotsEqual(oldSnap, resized)).toBe(false);
+  });
+});
+
+describe('findSnapshotIndex（読み直した履歴の中の現在位置を探す）', () => {
+  const snapOf = (label: string) => ({ nodes: [{ id: 'n1', label }], edges: [] });
+  const stack = [snapOf('A'), snapOf('B'), snapOf('C'), snapOf('B')];
+
+  it('等価なエントリのうち末尾側（新しい方）を返す', () => {
+    expect(findSnapshotIndex(stack, snapOf('B'))).toBe(3);
+    expect(findSnapshotIndex(stack, snapOf('A'))).toBe(0);
+  });
+
+  it('preferIndex のエントリが等価ならそれを優先する', () => {
+    expect(findSnapshotIndex(stack, snapOf('B'), 1)).toBe(1);
+    // preferIndex が不一致なら通常探索。
+    expect(findSnapshotIndex(stack, snapOf('C'), 1)).toBe(2);
+  });
+
+  it('見つからなければ -1', () => {
+    expect(findSnapshotIndex(stack, snapOf('Z'))).toBe(-1);
+    expect(findSnapshotIndex([], snapOf('A'))).toBe(-1);
   });
 });

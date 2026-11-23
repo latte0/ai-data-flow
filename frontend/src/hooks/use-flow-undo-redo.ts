@@ -27,6 +27,9 @@ export type SnapshotNode = {
   label: string;
   positionX?: number;
   positionY?: number;
+  /** 手動リサイズ後の描画サイズ（null=既定サイズ）。旧スナップは未保持（undefined）。 */
+  width?: number | null;
+  height?: number | null;
   order?: number;
   roleId?: string | null;
   processingTime?: string | null;
@@ -84,6 +87,11 @@ export function serializeSnapshot(flowData: FlowData): FlowSnapshotData {
     label: n.label,
     positionX: n.positionX,
     positionY: n.positionY,
+    // リサイズも履歴に含める。以前は width/height を持たなかったため、リサイズは「変化なし」と
+    // 判定されて捕捉されず、直後の ⌘Z がリサイズではなく 1 つ前の別操作を取り消していた。
+    // null（既定サイズ）も明示して送る＝リサイズ前の「未設定」へも戻せる。
+    width: n.width ?? null,
+    height: n.height ?? null,
     order: n.order,
     roleId: n.roleId ?? n.role?.id ?? null,
     processingTime: n.processingTime ?? null,
@@ -124,13 +132,41 @@ function stableStringify(v: unknown): string {
   if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
   if (Array.isArray(v)) return '[' + v.map(stableStringify).join(',') + ']';
   const obj = v as Record<string, unknown>;
-  const keys = Object.keys(obj).sort();
+  // 値が null / undefined のキーは「無い」のと同値として扱う（キーごと落とす）。
+  // 項目を後から足したスナップ（例: width/height）と、それを持たない旧スナップ・DB 往復で
+  // undefined キーが消えたスナップが、同じ状態なのに不一致と判定されるのを防ぐ。
+  const keys = Object.keys(obj)
+    .filter((k) => obj[k] !== null && obj[k] !== undefined)
+    .sort();
   return '{' + keys.map((k) => JSON.stringify(k) + ':' + stableStringify(obj[k])).join(',') + '}';
 }
 
 // 2 スナップショットが等価か（捕捉ループ・無変化 push の抑止用）。キー順非依存で比較する。
 export function snapshotsEqual(a: FlowSnapshotData, b: FlowSnapshotData): boolean {
   return stableStringify(a) === stableStringify(b);
+}
+
+/**
+ * 現在状態 snap と等価なエントリの位置を返す（無ければ -1）。
+ * preferIndex のエントリが等価ならそれを優先し、そうでなければ末尾側（新しい方）から探す。
+ * 履歴を読み直した直後に「今の実状態は履歴のどこか」を突き合わせるのに使う。
+ */
+export function findSnapshotIndex(
+  stack: FlowSnapshotData[],
+  snap: FlowSnapshotData,
+  preferIndex?: number,
+): number {
+  if (
+    preferIndex !== undefined &&
+    stack[preferIndex] &&
+    snapshotsEqual(stack[preferIndex], snap)
+  ) {
+    return preferIndex;
+  }
+  for (let i = stack.length - 1; i >= 0; i--) {
+    if (snapshotsEqual(stack[i], snap)) return i;
+  }
+  return -1;
 }
 
 export interface UseFlowUndoRedoOptions {
@@ -164,6 +200,8 @@ export interface UseFlowUndoRedoOptions {
    * 未指定（undefined）は従来どおり即 baseline 化する（extra を使わない呼び出し用）。
    */
   extraReady?: boolean;
+  /** undo/redo の復元（PUT /restore）が失敗したときに呼ばれる（ユーザーへの通知用）。 */
+  onRestoreError?: () => void;
 }
 
 export interface UseFlowUndoRedoResult {
@@ -191,7 +229,10 @@ export interface UseFlowUndoRedoResult {
 export function useFlowUndoRedo(
   options: UseFlowUndoRedoOptions,
 ): UseFlowUndoRedoResult {
-  const { flowId, flowData, getHeaders, refetch, extraState, restoreExtra, extraReady } = options;
+  const { flowId, flowData, getHeaders, refetch, extraState, restoreExtra, extraReady, onRestoreError } =
+    options;
+  const onRestoreErrorRef = useRef(onRestoreError);
+  onRestoreErrorRef.current = onRestoreError;
   // 付随状態(extra)と復元関数は最新参照を ref に保持（依存配列を増やさない）。
   const extraStateRef = useRef<unknown>(extraState);
   extraStateRef.current = extraState;
@@ -228,6 +269,12 @@ export function useFlowUndoRedo(
   // 採番してここに置き、満了時にこれを使う。満了時に採番すると debounce 窓(400ms)の間に同期採番される
   // 画像 op より新しい seq になり、⌘Z が直近の画像操作でなくフローを取り消してしまう（誤チャンネル）。
   const pendingCaptureSeqRef = useRef<number | null>(null);
+  // debounce 待ちの捕捉スナップ（undo/redo 直前に flush して 1 エントリとして確定させる）。
+  const pendingSnapRef = useRef<FlowSnapshotData | null>(null);
+  // 履歴（localStorage / DB）を読み直した直後に「現在の実状態は履歴のどこか」を 1 回だけ
+  // 突き合わせるためのフラグと、その突き合わせを走らせるための再実行トリガ。
+  const reconcileRef = useRef(false);
+  const [hydrateTick, setHydrateTick] = useState(0);
 
   const storageKey = useMemo(
     () => (flowId ? `flow-undo-${flowId}` : null),
@@ -274,7 +321,7 @@ export function useFlowUndoRedo(
 
   // ---- restore（PUT /restore）→ refetch（isRestoring 中は capture 抑止） ----
   const applyRestore = useCallback(
-    async (snap: FlowSnapshotData) => {
+    async (snap: FlowSnapshotData, nextIndex: number) => {
       if (!flowId) return;
       isRestoringRef.current = true;
       setIsRestoring(true);
@@ -288,6 +335,11 @@ export function useFlowUndoRedo(
           },
         );
         if (!res.ok) throw new Error('Failed to restore flow');
+        // 復元が成功してから履歴位置を動かす。以前は PUT の前に index を進めていたため、
+        // 復元が失敗すると画面もサーバも変わらないまま 1 手ぶん黙って消費されていた。
+        indexRef.current = nextIndex;
+        setIndex(nextIndex);
+        persist(stackRef.current, nextIndex);
         // スイムレーン幅(laneHeights)もスナップショットへ戻す。snapshot に含まれる場合のみ
         // 復元する（旧スナップは未保持＝undefined なので現状のレーン幅を維持し、誤ってクリアしない）。
         if (snap.laneHeights !== undefined) {
@@ -319,6 +371,7 @@ export function useFlowUndoRedo(
         await refetch(flowId);
       } catch (err) {
         console.error('Failed to restore flow snapshot:', err);
+        onRestoreErrorRef.current?.();
       } finally {
         // refetch による flowData 更新で走る capture useEffect を一度通してから解除する。
         // microtask ではなく次フレームで落とすことで、その変化を確実に無視させる。
@@ -349,6 +402,8 @@ export function useFlowUndoRedo(
     indexRef.current = 0;
     seqStackRef.current = [];
     pendingCaptureSeqRef.current = null;
+    pendingSnapRef.current = null;
+    reconcileRef.current = false;
   }, [flowId]);
 
   // ===========================================
@@ -423,6 +478,13 @@ export function useFlowUndoRedo(
       if (!cancelled) {
         // どちらも無ければ baseline は capture useEffect が最初の flowData で確立する。
         hydratedFlowIdRef.current = restored ? flowId : null;
+        if (restored) {
+          // 読み直した履歴の「現在位置」は末尾とは限らない（Undo した後にリロードした場合、
+          // 実状態は履歴の途中にある。DB 履歴は位置を持たない）。次の捕捉 effect で実状態と
+          // 突き合わせて位置を合わせる。flowData が先に届いていても走るよう再実行を促す。
+          reconcileRef.current = true;
+          setHydrateTick((t) => t + 1);
+        }
       }
     };
 
@@ -432,6 +494,34 @@ export function useFlowUndoRedo(
     };
     // storageKey は flowId に従属。getHeaders/persist は安定。
   }, [flowId, storageKey, getHeaders, persist]);
+
+  // 捕捉スナップを現在位置の直後へ積む（redo 分は破棄）。stack/index の ref も同期更新するので、
+  // 直後に undo() が ref を読んでも新しい位置が見える。
+  const commitCapture = useCallback(
+    (snap: FlowSnapshotData) => {
+      const base = stackRef.current.slice(0, indexRef.current + 1);
+      const last = base[base.length - 1];
+      if (last && snapshotsEqual(last, snap)) {
+        pendingCaptureSeqRef.current = null;
+        return; // 二重抑止
+      }
+
+      const next = [...base, snap].slice(-MAX_STACK);
+      const nextIndex = next.length - 1;
+      // seqStack も stack と同じ加工（index+1 で truncate → 予約 seq 追記 → 同じ -MAX_STACK）。
+      const capturedSeq = pendingCaptureSeqRef.current ?? nextUndoSeq();
+      pendingCaptureSeqRef.current = null;
+      const seqBase = seqStackRef.current.slice(0, indexRef.current + 1);
+      seqStackRef.current = [...seqBase, capturedSeq].slice(-MAX_STACK);
+      stackRef.current = next;
+      indexRef.current = nextIndex;
+      setStack(next);
+      setIndex(nextIndex);
+      persist(next, nextIndex);
+      void postSnapshot(snap);
+    },
+    [persist, postSnapshot],
+  );
 
   // ===========================================
   // 捕捉: flowData の変化を監視して新スナップを push
@@ -465,6 +555,26 @@ export function useFlowUndoRedo(
       return;
     }
 
+    // 履歴を読み直した直後の 1 回だけ: 実状態と等価なエントリを探して現在位置を合わせる。
+    // 以前は常に「末尾＝現在」とみなしていたため、Undo 後にリロードすると次の ⌘Z が
+    // 取り消し済みの変更を再適用していた。等価なエントリが無ければ（別端末/API での変更など）
+    // 末尾を現在位置として、下の通常捕捉で実状態を新エントリとして積む。
+    if (reconcileRef.current) {
+      if (extraReadyRef.current === false) return; // extra 未ロードでは比較できない
+      reconcileRef.current = false;
+      const found = findSnapshotIndex(stackRef.current, snap, indexRef.current);
+      const target = found >= 0 ? found : stackRef.current.length - 1;
+      if (target !== indexRef.current) {
+        indexRef.current = target;
+        setIndex(target);
+        persist(stackRef.current, target);
+      }
+      if (found >= 0) {
+        pendingCaptureSeqRef.current = null;
+        return;
+      }
+    }
+
     // 現在位置のスナップと同値なら何もしない（refetch ループ・冪等操作の抑止）。
     const current = stackRef.current[indexRef.current];
     if (current && snapshotsEqual(current, snap)) {
@@ -479,59 +589,63 @@ export function useFlowUndoRedo(
 
     // debounce で集約（連続ドラッグ等を 1 スナップに）。
     if (captureTimerRef.current) clearTimeout(captureTimerRef.current);
+    pendingSnapRef.current = snap;
     captureTimerRef.current = setTimeout(() => {
+      captureTimerRef.current = null;
+      pendingSnapRef.current = null;
       if (isRestoringRef.current) {
         pendingCaptureSeqRef.current = null; // 復元由来でキャンセル：予約 seq を持ち越さない
         return;
       }
-      const base = stackRef.current.slice(0, indexRef.current + 1);
-      const last = base[base.length - 1];
-      if (last && snapshotsEqual(last, snap)) {
-        pendingCaptureSeqRef.current = null;
-        return; // 二重抑止
-      }
-
-      const next = [...base, snap].slice(-MAX_STACK);
-      const nextIndex = next.length - 1;
-      // seqStack も stack と同じ加工（index+1 で truncate → 予約 seq 追記 → 同じ -MAX_STACK）。
-      const capturedSeq = pendingCaptureSeqRef.current ?? nextUndoSeq();
-      pendingCaptureSeqRef.current = null;
-      const seqBase = seqStackRef.current.slice(0, indexRef.current + 1);
-      seqStackRef.current = [...seqBase, capturedSeq].slice(-MAX_STACK);
-      setStack(next);
-      setIndex(nextIndex);
-      persist(next, nextIndex);
-      void postSnapshot(snap);
+      commitCapture(snap);
     }, CAPTURE_DEBOUNCE_MS);
 
     return () => {
-      if (captureTimerRef.current) clearTimeout(captureTimerRef.current);
+      // 依存が変わる（次の変化 / 同値の再取得）かアンマウントで、待機中の捕捉は破棄する。
+      // 続く effect 本体が現在状態で「同値なら何もしない / 変化ありなら張り直す」を判断する。
+      if (captureTimerRef.current) {
+        clearTimeout(captureTimerRef.current);
+        captureTimerRef.current = null;
+      }
+      pendingSnapRef.current = null;
     };
     // extraState（画像要素など）が変わったときも capture を走らせる。
-  }, [flowId, flowData, extraState, persist, postSnapshot]);
+  }, [flowId, flowData, extraState, persist, commitCapture, hydrateTick]);
+
+  // debounce 待ちの捕捉があれば今すぐ確定させる。undo/redo の直前に呼ぶ。
+  // 以前は編集から 400ms 以内に ⌘Z を押すと、待機中の捕捉が復元でキャンセルされたうえで
+  // 「1 つ前のエントリ」へ戻っていたため、直前の編集とその前の編集の 2 手が一度に消え、
+  // 直前の編集は Redo でも戻せなかった。先に確定させれば ⌘Z は直前の 1 手だけを取り消す。
+  const flushPendingCapture = useCallback(() => {
+    if (!captureTimerRef.current) return;
+    clearTimeout(captureTimerRef.current);
+    captureTimerRef.current = null;
+    const snap = pendingSnapRef.current;
+    pendingSnapRef.current = null;
+    if (snap) commitCapture(snap);
+  }, [commitCapture]);
 
   // ---- Undo / Redo ----
+  // index は applyRestore が「復元成功後」に進める（失敗時は据え置き）。
   const undo = useCallback(() => {
     if (isRestoringRef.current) return;
+    flushPendingCapture(); // 直前の編集を 1 エントリとして確定してから戻る
     if (indexRef.current <= 0) return; // 端は no-op
     const nextIndex = indexRef.current - 1;
     const snap = stackRef.current[nextIndex];
     if (!snap) return;
-    setIndex(nextIndex);
-    persist(stackRef.current, nextIndex);
-    void applyRestore(snap);
-  }, [persist, applyRestore]);
+    void applyRestore(snap, nextIndex);
+  }, [applyRestore, flushPendingCapture]);
 
   const redo = useCallback(() => {
     if (isRestoringRef.current) return;
+    flushPendingCapture(); // 待機中の編集があれば確定（＝redo 分は破棄され no-op になる）
     if (indexRef.current >= stackRef.current.length - 1) return; // 端は no-op
     const nextIndex = indexRef.current + 1;
     const snap = stackRef.current[nextIndex];
     if (!snap) return;
-    setIndex(nextIndex);
-    persist(stackRef.current, nextIndex);
-    void applyRestore(snap);
-  }, [persist, applyRestore]);
+    void applyRestore(snap, nextIndex);
+  }, [applyRestore, flushPendingCapture]);
 
   const canUndo = index > 0;
   const canRedo = index < stack.length - 1;
