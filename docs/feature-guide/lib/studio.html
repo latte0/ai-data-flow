@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>studio</title>
+<style>
+  * { margin: 0; box-sizing: border-box; }
+  body { width: 1600px; height: 900px; overflow: hidden; background: #050f3e; font-family: "Noto Sans JP", "Hiragino Sans", sans-serif; }
+  #app { position: absolute; inset: 0 0 60px 0; width: 1600px; height: 840px; border: 0; background: #fff; }
+  #caption { position: absolute; left: 0; right: 0; bottom: 0; height: 60px; display: flex; align-items: center; justify-content: center; padding: 0 60px; background: #050f3e; color: #fff; font-size: 24px; font-weight: 500; letter-spacing: .02em; }
+  #title { position: absolute; inset: 0 0 60px 0; background: #f6f5f1 url("SILK") center / cover; transition: opacity .5s; display: flex; flex-direction: column; justify-content: center; padding: 0 130px; color: #050f3e; }
+  #title.hidden { opacity: 0; pointer-events: none; }
+  #title .group { font-size: 22px; color: #5a7a8c; font-weight: 600; letter-spacing: .08em; }
+  #title h1 { margin-top: 18px; font: 700 68px/1.35 "Shippori Mincho B1", "Hiragino Mincho ProN", serif; }
+  #title p { margin-top: 30px; max-width: 1180px; font-size: 28px; line-height: 1.75; color: #20242f; }
+  #title .brand { position: absolute; right: 60px; bottom: 40px; font-size: 18px; color: #7a818f; }
+  #ring { position: absolute; border: 4px solid #e0572f; border-radius: 10px; opacity: 0; transition: opacity .25s, left .3s, top .3s, width .3s, height .3s; pointer-events: none; box-shadow: 0 0 0 4px rgba(224, 87, 47, .18); }
+  #cursor { position: absolute; left: 0; top: 0; width: 30px; height: 30px; pointer-events: none; opacity: 0; filter: drop-shadow(0 2px 3px rgba(0,0,0,.35)); z-index: 9; }
+  .ripple { position: absolute; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; border: 3px solid #e0572f; pointer-events: none; animation: ripple .55s ease-out forwards; z-index: 8; }
+  @keyframes ripple { to { transform: scale(3.4); opacity: 0; } }
+</style>
+<iframe id="app"></iframe>
+<div id="ring"></div>
+<div id="title"><div class="group"></div><h1></h1><p></p><div class="brand">Brain Pro 操作ガイド</div></div>
+<div id="caption"></div>
+<svg id="cursor" viewBox="0 0 24 24"><path d="M5 2l14 11-6.2.9 3.7 6.9-2.9 1.5-3.6-7L5 19.5z" fill="#111" stroke="#fff" stroke-width="1.5"/></svg>
+<script>
+  const el = (id) => document.getElementById(id)
+  window.studio = {
+    caption(text) { el('caption').textContent = text },
+    title(group, name, purpose) {
+      el('title').querySelector('.group').textContent = group
+      el('title').querySelector('h1').textContent = name
+      el('title').querySelector('p').textContent = purpose
+      el('title').classList.remove('hidden')
+    },
+    hideTitle() { el('title').classList.add('hidden') },
+    cursor(x, y) { el('cursor').style.opacity = 1; el('cursor').style.transform = `translate(${x - 5}px, ${y - 2}px)` },
+    ripple(x, y) {
+      const dot = document.createElement('div')
+      dot.className = 'ripple'; dot.style.left = x + 'px'; dot.style.top = y + 'px'
+      document.body.append(dot); setTimeout(() => dot.remove(), 600)
+    },
+    ring(box) {
+      const ring = el('ring')
+      if (!box) { ring.style.opacity = 0; return }
+      Object.assign(ring.style, { left: box.x - 6 + 'px', top: box.y - 6 + 'px', width: box.width + 12 + 'px', height: box.height + 12 + 'px', opacity: 1 })
+    },
+    open(url) { el('app').src = url },
+  }
+</script>
+</html>

@@ -11,6 +11,8 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog'
 import { getManualEntry } from '@/components/manual/manual-content'
+import { guideMediaOf } from '@/components/manual/guide-media'
+import { GuideVideoList } from '@/components/manual/guide-media-view'
 
 export interface ManualButtonProps {
   /** 表示する機能のキー（MANUAL_ENTRIES のキー）。未登録なら何も描画しません。 */
@@ -23,7 +25,7 @@ export interface ManualButtonProps {
 
 /**
  * 「マニュアルを見る」アウトラインボタン。
- * クリックで該当機能のマニュアル(目的・簡易図解・手順)をモーダル表示します。
+ * クリックで該当機能のマニュアル(目的・操作動画・簡易図解・手順)をモーダル表示します。
  * feature が未登録の場合は何も描画しません。
  */
 export function ManualButton({
@@ -35,6 +37,7 @@ export function ManualButton({
   if (!entry) return null
 
   const { title, purpose, steps, Illustration } = entry
+  const media = guideMediaOf(feature)
 
   return (
     <Dialog>
@@ -44,7 +47,7 @@ export function ManualButton({
           {label}
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-w-lg bg-white text-slate-900">
+      <DialogContent className="max-w-2xl bg-white text-slate-900">
         <DialogHeader>
           <DialogTitle style={{ color: '#050f3e' }}>{title}</DialogTitle>
         </DialogHeader>
@@ -52,6 +55,16 @@ export function ManualButton({
         <div className="space-y-5">
           {/* 目的 */}
           <p className="text-sm leading-relaxed text-slate-600">{purpose}</p>
+
+          {/* 操作動画 */}
+          {media.length > 0 && (
+            <section>
+              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
+                操作動画
+              </h3>
+              <GuideVideoList items={media} />
+            </section>
+          )}
 
           {/* 簡易図解 */}
           <section>

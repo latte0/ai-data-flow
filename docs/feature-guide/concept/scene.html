@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>Brain Pro コンセプト動画</title>
+<link rel="stylesheet" href="scene.css">
+<body>
+<div class="stage">
+  <canvas id="net" width="1920" height="1080"></canvas>
+  <div class="vignette"></div>
+
+  <!-- 1 散らばった情報 -->
+  <section class="scene space" data-t="s1-s2" id="fragments"></section>
+  <section class="scene" data-t="s1"><h1 class="big center low"><span class="a">業務の情報は、</span><span class="a" style="--at:1.1s">散らばっています</span></h1></section>
+  <section class="scene" data-t="s2"><h1 class="big center low"><span class="a">担当者が替わると、</span><span class="a" style="--at:1.5s">理由が分からなくなります</span></h1></section>
+
+  <!-- 3 つながる -->
+  <section class="scene" data-t="s3">
+    <div class="left-copy">
+      <div class="logo a" style="--at:.2s">Brain Pro</div>
+      <h1 class="big"><span class="a" style="--at:1.4s">情報を、つながった形で</span><br><span class="a" style="--at:2.4s">1か所に残します</span></h1>
+    </div>
+  </section>
+
+  <!-- 4 現状 -->
+  <section class="scene" data-t="s4">
+    <div class="head"><b class="step a">1</b><h2 class="a" style="--at:.1s">今の業務を図にする</h2></div>
+    <div class="persp"><div class="plane tilt-r a glide" style="--at:.35s;left:170px;top:310px;width:1580px"><div class="shot"><img src="SHOTS/flow-asis.png"></div></div></div>
+    <div class="tags"><span class="a pop" style="--at:3.1s;left:70px;top:470px">誰が</span><span class="a pop" style="--at:3.7s;left:560px;top:250px">何を</span><span class="a pop" style="--at:4.5s;left:1130px;top:800px">どの順番で</span></div>
+  </section>
+
+  <!-- 5 差が課題 -->
+  <section class="scene" data-t="s5">
+    <div class="head"><b class="step a">2</b><h2 class="a" style="--at:.1s">あるべき姿との差を、課題にする</h2></div>
+    <div class="persp iso">
+      <div class="plane iso-a a fade" style="--at:.2s"><em>現状</em><div class="shot"><img src="SHOTS/flow-asis.png"></div></div>
+      <div class="plane iso-b a drop" style="--at:.9s"><em class="mint">あるべき姿</em><div class="shot"><img src="SHOTS/flow-tobe.png"></div></div>
+    </div>
+    <ul class="gaps">
+      <li class="a right" style="--at:3.6s"><i></i>在庫の数を、Excelに書き写している</li>
+      <li class="a right" style="--at:4.2s"><i></i>発注書をFAXで送り、台帳にも入力する</li>
+      <li class="a right" style="--at:4.8s"><i></i>発注する量は、担当者の経験で決めている</li>
+    </ul>
+  </section>
+
+  <!-- 6 原因と打ち手 -->
+  <section class="scene" data-t="s6">
+    <div class="head"><b class="step a">3</b><h2 class="a" style="--at:.1s">原因まで掘り下げて、打ち手にする</h2></div>
+    <svg class="tree" viewBox="0 0 1920 800">
+      <g class="wires" fill="none">
+        <path class="a draw" style="--at:.7s;--len:420" d="M560 400 C660 400 660 190 760 190"/>
+        <path class="a draw" style="--at:.8s;--len:420" d="M560 400 L760 400"/>
+        <path class="a draw" style="--at:.9s;--len:420" d="M560 400 C660 400 660 610 760 610"/>
+        <path class="a draw mint" style="--at:2.2s;--len:420" d="M1180 190 L1360 190"/>
+        <path class="a draw mint" style="--at:2.35s;--len:420" d="M1180 400 L1360 400"/>
+        <path class="a draw mint" style="--at:2.5s;--len:420" d="M1180 610 L1360 610"/>
+      </g>
+    </svg>
+    <div class="nodes">
+      <div class="node root a pop" style="--at:.35s;left:120px;top:575px;width:440px">なぜ発注ミスが<br>多いのか</div>
+      <div class="node a pop" style="--at:1.1s;left:760px;top:385px;width:420px"><small>原因</small>在庫の数を手で書き写す</div>
+      <div class="node a pop" style="--at:1.25s;left:760px;top:595px;width:420px"><small>原因</small>発注量の決め方が残らない</div>
+      <div class="node a pop" style="--at:1.4s;left:760px;top:805px;width:420px"><small>原因</small>FAXと台帳に二重入力</div>
+      <div class="node mint a pop" style="--at:2.5s;left:1360px;top:385px;width:440px"><small>打ち手</small>在庫データを毎晩取り込む</div>
+      <div class="node mint a pop" style="--at:2.65s;left:1360px;top:595px;width:440px"><small>打ち手</small>発注の案をシステムが作る</div>
+      <div class="node mint a pop" style="--at:2.8s;left:1360px;top:805px;width:440px"><small>打ち手</small>発注書をデータで送る</div>
+    </div>
+  </section>
+
+  <!-- 7 実行と効果 -->
+  <section class="scene" data-t="s7">
+    <div class="head"><b class="step a">4</b><h2 class="a" style="--at:.1s">担当と日程を決めて、数字で確かめる</h2></div>
+    <div class="gantt" id="gantt"></div>
+    <div class="kpi a right" style="--at:3.4s">
+      <p>発注ミスの件数</p>
+      <div class="num"><b id="kpi">10</b><span>件／月</span></div>
+      <div class="meter"><i id="meter"></i></div>
+      <p class="sub">目標は月2件（見本データ）</p>
+    </div>
+  </section>
+
+  <!-- 8 つながり -->
+  <section class="scene" data-t="s8">
+    <h1 class="mid center top"><span class="a">業務も、システムも、課題も、つながっています</span></h1>
+    <svg class="links" viewBox="0 0 1920 1080" id="links"></svg>
+    <div class="hubs" id="hubs"></div>
+  </section>
+
+  <!-- 9 AI -->
+  <section class="scene" data-t="s9">
+    <div class="term a left" style="--at:.3s">
+      <div class="term-bar"><i></i><i></i><i></i><span>AI</span></div>
+      <p class="ask">発注業務の課題を、優先度の高い順に教えて</p>
+      <p class="ans a" style="--at:2.0s">3件見つかりました。</p>
+      <p class="ans row a" style="--at:2.35s"><b>高</b>在庫の転記ミスが月3〜5件ある</p>
+      <p class="ans row a" style="--at:2.65s"><b>高</b>FAXと台帳への二重入力に週5時間</p>
+      <p class="ans row a" style="--at:2.95s"><b class="m">中</b>担当者がいないと発注の精度が下がる</p>
+    </div>
+    <svg class="beam" viewBox="0 0 1920 1080"><path class="a draw" style="--at:1.1s;--len:420" d="M860 560 L1090 560"/><circle r="7" cx="860" cy="560" id="b1"/><circle r="7" cx="1090" cy="560" id="b2"/></svg>
+    <div class="mcp a pop" style="--at:1.4s">MCP</div>
+    <div class="persp"><div class="plane tilt-l a glide" style="--at:.5s;left:1080px;top:270px;width:860px"><div class="shot tall"><img src="SHOTS/gap.png"></div></div></div>
+    <h1 class="mid center top"><span class="a">AIも、同じ情報を読み書きします</span></h1>
+  </section>
+
+  <!-- 10 次の案件 -->
+  <section class="scene" data-t="s10">
+    <h1 class="mid center top"><span class="a">進め方が残り、次の案件で使えます</span></h1>
+    <div class="cases" id="cases"></div>
+  </section>
+
+  <!-- 11 締め -->
+  <section class="scene last" data-t="s11">
+    <h1 class="big center end"><span class="a" style="--at:.6s">業務の情報を、</span><span class="a" style="--at:1.5s">つながった形で残す</span></h1>
+    <div class="end-logo a" style="--at:3.3s">Brain Pro</div>
+    <div class="end-by a fade" style="--at:4.0s"><img src="../assets/logo.png">IPLoT</div>
+  </section>
+  <div class="grain"></div>
+</div>
+<script src="WORKDIR/timings.js"></script>
+<script src="scene.js"></script>
+</body>
+</html>

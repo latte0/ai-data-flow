@@ -6,6 +6,12 @@ import {
   getManualEntry,
   type ManualEntry,
 } from '@/components/manual/manual-content'
+import { guideMediaOf } from '@/components/manual/guide-media'
+import {
+  GuideIntroMedia,
+  GuideMediaGrid,
+  GuideMediaLibrary,
+} from '@/components/manual/guide-media-view'
 import {
   Compass,
   BookOpen,
@@ -439,7 +445,7 @@ const SECTIONS: GuideSection[] = [
 
 // ===== 操作マニュアルの埋め込み（manual-content の内容をアコーディオンで表示） =====
 
-// マニュアル1件分の本文（目的 → 簡易図解 → すぐ下に操作手順）
+// マニュアル1件分の本文（目的 → 操作動画 → 簡易図解 → すぐ下に操作手順）
 function ManualEntryBlock({
   entry,
   showTitle = true,
@@ -451,6 +457,7 @@ function ManualEntryBlock({
     <div className="space-y-3">
       {showTitle && <h4 className="text-sm font-semibold text-foreground">{entry.title}</h4>}
       <p className="text-xs leading-relaxed text-muted-foreground">{entry.purpose}</p>
+      <GuideMediaGrid items={guideMediaOf(entry.key)} />
       <div className="overflow-hidden rounded-md border border-slate-200 bg-slate-50 p-2">
         <entry.Illustration />
       </div>
@@ -557,6 +564,9 @@ export default function GuidePage() {
         description="このツールの全体の流れ（ASIS → TOBE → GAP → 課題ツリー → タスク）と、各ステップで使う機能を案内します。各機能の操作はプロジェクトを開いてサイドバーから行います。"
       />
 
+      {/* まず見る動画と配布用 PDF */}
+      <GuideIntroMedia />
+
       {/* 全体の流れ（SVG フロー図） */}
       <div className="blueprint-card p-5">
         <h2 className="text-sm font-semibold text-foreground">全体の流れ</h2>
@@ -606,6 +616,9 @@ export default function GuidePage() {
           <ManualAccordion entryKeys={section.manualKeys} />
         </section>
       ))}
+
+      {/* 機能ごとの操作動画とスライド */}
+      <GuideMediaLibrary />
 
       {/* 全画面の操作マニュアル一覧（全セクション） */}
       <AllManualsAccordion />

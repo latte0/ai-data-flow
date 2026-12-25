@@ -1,0 +1,81 @@
+@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&display=swap');
+* { margin: 0; padding: 0; box-sizing: border-box; list-style: none; font-style: normal; }
+:root { --navy: #050f3e; --blue: #1c62ff; --cyan: #37bdf6; --ink: #1c2338; --sub: #5a6580; --line: #d6deec; }
+body { width: 794px; font-family: "Noto Sans JP", "Hiragino Sans", sans-serif; color: var(--ink); background: #888; font-feature-settings: "palt"; }
+.page { position: relative; width: 794px; height: 1123px; overflow: hidden; background: #fff; }
+h2 { font-size: 37px; line-height: 1.45; font-weight: 900; color: var(--navy); letter-spacing: .01em; }
+p { line-height: 1.85; font-size: 14.5px; word-break: auto-phrase; text-wrap: pretty; }
+.pad { position: absolute; inset: 62px 58px 58px; }
+.no { position: absolute; bottom: 26px; font: 500 11px/1 "Helvetica Neue", sans-serif; color: var(--sub); }
+.even .no { left: 58px; } .odd .no { right: 58px; }
+.dark { color: #fff; background: var(--navy); } .dark h2 { color: #fff; } .dark .no { color: rgba(255,255,255,.6); }
+.full { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.shot { border-radius: 9px; overflow: hidden; background: #fff; border: 1px solid var(--line); box-shadow: 0 22px 46px -14px rgba(5, 15, 62, .3); }
+.shot img { display: block; width: 100%; }
+.note { font-size: 10.5px; line-height: 1.6; color: var(--sub); }
+
+/* 1 表紙 */
+.cover .t { position: absolute; left: 58px; right: 58px; bottom: 116px; }
+.cover h1 { font: 700 112px/1 "Helvetica Neue", sans-serif; letter-spacing: -.025em; margin-left: -6px; text-shadow: 0 0 50px rgba(55, 189, 246, .55); }
+.cover .lead { font-size: 33px; line-height: 1.5; font-weight: 700; margin-top: 34px; }
+.cover .what { font-size: 16px; margin-top: 14px; color: #bfe6ff; }
+.brand { display: flex; align-items: center; gap: 9px; font: 700 17px/1 "Helvetica Neue", sans-serif; letter-spacing: .03em; }
+.brand img { height: 23px; filter: brightness(0) invert(1); }
+.cover .brand { position: absolute; left: 58px; top: 58px; }
+.shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(3, 8, 36, .1) 40%, rgba(3, 8, 36, .82) 80%); }
+
+/* 2 困りごと */
+.frags { position: absolute; left: 0; right: 0; top: 0; height: 640px; overflow: hidden; background: var(--navy); }
+.frags div { position: absolute; padding: 12px 17px; border-radius: 9px; font-size: 15.5px; line-height: 1.5; color: #fff; background: rgba(30, 62, 150, .62); border: 1px solid rgba(150, 215, 255, .55); white-space: nowrap; box-shadow: 0 12px 30px rgba(0, 0, 0, .35); }
+.frags small { display: block; font-size: 11.5px; color: #a8e4ff; }
+.p2 .txt { position: absolute; left: 58px; right: 58px; top: 688px; }
+.probs { margin-top: 26px; border-top: 1px solid var(--line); }
+.probs li { display: grid; grid-template-columns: 196px 1fr; gap: 16px; align-items: center; padding: 15px 0; border-bottom: 1px solid var(--line); }
+.probs b { font-size: 18px; color: var(--navy); } .probs p { font-size: 14px; line-height: 1.75; }
+
+/* 3 つながり */
+.p3 .pad > p { margin-top: 18px; }
+.graph { position: absolute; left: 0; right: 0; top: 232px; width: 678px; height: 560px; overflow: visible; }
+.trace { position: absolute; left: 0; right: 0; bottom: 34px; padding: 22px 26px; border-radius: 12px; background: var(--navy); color: #fff; }
+.trace b { font-size: 16.5px; } .trace p { margin-top: 6px; font-size: 14px; color: #dbe9ff; }
+
+/* 4-5 進め方 */
+.steps { background: linear-gradient(180deg, #eef4ff, #fff 46%); }
+.step { position: absolute; left: 0; right: 0; }
+.step .n { position: absolute; left: -10px; top: -40px; font: 800 132px/1 "Helvetica Neue", sans-serif; letter-spacing: -.04em; color: transparent; background: linear-gradient(160deg, var(--blue), var(--cyan)); -webkit-background-clip: text; background-clip: text; }
+.step .h { margin-left: 104px; min-height: 92px; }
+.step h3 { font-size: 23px; line-height: 1.45; color: var(--navy); font-weight: 900; }
+.step .h p { margin-top: 4px; font-size: 14px; line-height: 1.8; }
+.step .shot { margin-top: 16px; height: 300px; }
+
+/* 6 機能一覧 */
+.p6 { background: #fff; }
+.groups { margin-top: 30px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px 34px; }
+.g { padding: 16px 0 18px; border-top: 2px solid var(--navy); }
+.g h3 { font-size: 16.5px; color: var(--navy); font-weight: 900; }
+.g p { margin-top: 2px; font-size: 12px; line-height: 1.6; color: var(--sub); }
+.g ul { margin-top: 9px; display: flex; flex-wrap: wrap; gap: 5px; }
+.g li { font-size: 12.4px; line-height: 1; padding: 7px 10px; border-radius: 5px; background: #edf3ff; color: #12306e; font-weight: 500; }
+
+/* 7 AI */
+.p7 .pad > p { margin-top: 16px; color: #dbe9ff; }
+.link { position: absolute; left: 0; right: 0; top: 236px; display: grid; grid-template-columns: 1fr 104px 1fr; align-items: center; }
+.box { border-radius: 14px; border: 1px solid rgba(150, 215, 255, .6); background: rgba(6, 20, 84, .82); padding: 22px 24px; height: 232px; box-shadow: 0 0 44px rgba(55, 189, 246, .22); }
+.box b { font-size: 17px; } .box .say { margin-top: 12px; padding: 11px 14px; border-radius: 9px; background: rgba(55, 189, 246, .2); font-size: 13.5px; line-height: 1.7; }
+.box li { font-size: 13.5px; line-height: 1.55; margin-top: 9px; padding-left: 14px; position: relative; } .box li::before { content: ""; position: absolute; left: 0; top: 8px; width: 6px; height: 6px; border-radius: 50%; background: var(--cyan); }
+.mid { text-align: center; } .mid span { display: inline-block; font: 700 17px/36px "Helvetica Neue", sans-serif; padding: 0 16px; border-radius: 20px; background: var(--cyan); color: #04103f; box-shadow: 0 0 26px rgba(55, 189, 246, .8); }
+.mid svg { display: block; width: 104px; height: 26px; }
+.ai { position: absolute; left: 0; right: 0; top: 506px; border-top: 1px solid rgba(150, 215, 255, .4); }
+.ai li { display: grid; grid-template-columns: 208px 1fr; gap: 18px; padding: 19px 0; border-bottom: 1px solid rgba(150, 215, 255, .4); align-items: center; }
+.ai b { font-size: 17.5px; line-height: 1.55; } .ai p { font-size: 14px; color: #dbe9ff; }
+
+/* 8 裏表紙 */
+.back .start { position: absolute; left: 0; right: 0; top: 152px; }
+.back .start li { display: flex; gap: 22px; align-items: flex-start; padding: 19px 0; border-bottom: 1px solid rgba(150, 215, 255, .4); }
+.back .start li > b { font: 800 46px/1 "Helvetica Neue", sans-serif; color: #7cd8ff; width: 40px; }
+.back h3 { font-size: 19px; line-height: 1.5; } .back .start p { font-size: 14px; color: #dbe9ff; }
+.movie { position: absolute; left: 0; right: 0; top: 520px; } .movie p { font-size: 14px; color: #dbe9ff; margin-top: 6px; }
+.contact { position: absolute; left: 0; right: 0; bottom: 74px; padding: 26px 28px; border-radius: 14px; background: #fff; color: var(--ink); display: flex; gap: 28px; align-items: center; }
+.contact img.qr { width: 126px; height: 126px; flex: none; }
+.contact h3 { color: var(--navy); } .contact dl { margin-top: 8px; display: grid; grid-template-columns: 82px 1fr; gap: 4px 10px; font-size: 13.5px; line-height: 1.6; } .contact dt { color: var(--sub); } .contact dd { font-weight: 700; }
+.addr { position: absolute; left: 0; right: 0; bottom: 14px; display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; color: #cfe3ff; }
