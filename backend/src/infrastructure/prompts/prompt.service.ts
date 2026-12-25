@@ -14,10 +14,14 @@ import {
   PromptDefinition,
 } from './prompt-registry';
 
+/** 省略した項目は、いまの有効な版の値を引き継ぐ。 */
 export interface UpdatePromptInput {
-  model: string;
-  systemPrompt: string;
+  model?: string;
+  systemPrompt?: string;
 }
+
+/** ナレッジ設定の旧「既定モデル」が効いていたプロンプト。 */
+const KNOWLEDGE_PROMPT_KEYS = ['knowledge-extract', 'page-transcribe'];
 
 /** ClaudeService などの実行側へ渡す解決済みプロンプト。 */
 export interface ResolvedPrompt {
@@ -64,6 +68,9 @@ export class PromptService {
     createdById?: string | null,
   ): Promise<any> {
     const def = this.definition(key);
+    if (KNOWLEDGE_PROMPT_KEYS.includes(key)) {
+      await this.adoptKnowledgeDefaultModel(projectId);
+    }
     const current = await this.prisma.promptVersion.findFirst({
       where: { projectId, key, isActive: true },
     });
@@ -102,8 +109,56 @@ export class PromptService {
     }
   }
 
+  /**
+   * ナレッジ設定の旧「既定モデル」を、抽出・全文転記プロンプトのモデルへ移す（1回だけ）。
+   * 以前はこちらがプロンプト設定より優先され、プロンプト側でモデルを変えても効かなかった。
+   * 値を消せた実行だけが版を作るので、並列の取り込みから同時に呼ばれても二重に移さない。
+   */
+  private async adoptKnowledgeDefaultModel(projectId: string): Promise<void> {
+    const settings = await this.prisma.projectKnowledgeSettings.findUnique({
+      where: { projectId },
+      select: { defaultModel: true },
+    });
+    const model = settings?.defaultModel;
+    if (!model) return;
+    await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.projectKnowledgeSettings.updateMany({
+        where: { projectId, defaultModel: model },
+        data: { defaultModel: null },
+      });
+      if (claimed.count === 0) return;
+      for (const key of KNOWLEDGE_PROMPT_KEYS) {
+        const latest = await tx.promptVersion.findFirst({
+          where: { projectId, key },
+          orderBy: { version: 'desc' },
+        });
+        const active = await tx.promptVersion.findFirst({
+          where: { projectId, key, isActive: true },
+        });
+        if (active?.model === model) continue;
+        await tx.promptVersion.updateMany({
+          where: { projectId, key, isActive: true },
+          data: { isActive: false },
+        });
+        await tx.promptVersion.create({
+          data: {
+            projectId,
+            key,
+            version: (latest?.version ?? 0) + 1,
+            model,
+            systemPrompt:
+              active?.systemPrompt ?? this.definition(key).defaultSystemPrompt,
+            isActive: true,
+            createdById: null,
+          },
+        });
+      }
+    });
+  }
+
   /** 全プロンプト定義と、その有効設定（未作成なら既定値）のサマリを返す。 */
   async list(projectId: string) {
+    await this.adoptKnowledgeDefaultModel(projectId);
     const actives = await this.prisma.promptVersion.findMany({
       where: { projectId, isActive: true },
     });
@@ -170,7 +225,23 @@ export class PromptService {
     createdById?: string | null,
   ): Promise<any> {
     const def = this.definition(key);
-    const data = this.validate(def, input);
+    const partial = input.model === undefined || input.systemPrompt === undefined;
+    const current = partial ? await this.getActive(projectId, key, createdById) : null;
+    const data = this.validate(
+      def,
+      {
+        model: input.model ?? current.model,
+        systemPrompt: input.systemPrompt ?? current.systemPrompt,
+      },
+      current?.model,
+    );
+    if (
+      current &&
+      current.model === data.model &&
+      current.systemPrompt === data.systemPrompt
+    ) {
+      return current;
+    }
     try {
       return await this.prisma.$transaction(async (tx) => {
         const latest = await tx.promptVersion.findFirst({
@@ -227,12 +298,15 @@ export class PromptService {
 
   private validate(
     def: PromptDefinition,
-    input: UpdatePromptInput,
-  ): UpdatePromptInput {
-    // 環境変数で既定モデルを差し替えている運用（許可リスト外）でも保存できるようにする
+    input: Required<UpdatePromptInput>,
+    currentModel?: string,
+  ): Required<UpdatePromptInput> {
+    // 環境変数で既定モデルを差し替えている運用（許可リスト外）や、
+    // いま使っているモデルのまま本文だけ直す場合も保存できるようにする
     const allowed =
-      (PROMPT_ALLOWED_MODELS as readonly string[]).includes(input.model) ||
-      input.model === defaultModelFor(def);
+      PROMPT_ALLOWED_MODELS.includes(input.model) ||
+      input.model === defaultModelFor(def) ||
+      input.model === currentModel;
     if (!allowed) {
       throw new BadRequestException(`許可されていないモデルです: ${input.model}`);
     }

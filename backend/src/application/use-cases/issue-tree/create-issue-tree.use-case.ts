@@ -22,9 +22,9 @@ import {
 export interface CreateIssueTreeInput {
   userId: string;
   projectId: string;
-  // 旧 type は任意（既定 WHY）。互換のため残置。
+  // 旧 type（互換用）。省略時は pattern から決まる
   type?: IssueTreeType;
-  // 新 pattern（既定 ISSUE_POINT）
+  // 省略時は type から決まる（どちらも無ければ ISSUE_POINT）
   pattern?: IssueTreePattern;
   name: string;
   rootQuestion?: string;
@@ -87,21 +87,29 @@ export class CreateIssueTreeUseCase {
     const id = this.issueTreeRepository.generateId();
 
     // 4. エンティティ生成（ドメインロジック）
-    //    pattern 既定 ISSUE_POINT / type 既定 WHY（エンティティ側で解決）
-    const pattern: IssueTreePattern = input.pattern ?? 'ISSUE_POINT';
+    //    type / pattern は片方だけでも、エンティティ側でもう片方を決める
     const tree = IssueTree.create(
       {
         projectId: input.projectId,
-        type: input.type ?? 'WHY',
-        pattern,
+        type: input.type,
+        pattern: input.pattern,
         name: input.name,
         rootQuestion: input.rootQuestion,
       },
       id,
     );
 
-    // 5. 永続化
-    await this.issueTreeRepository.save(tree);
+    // 5. リンクする GAP の確認（同一プロジェクトのみ）。
+    //    ツリーを保存する前に調べ、不正なら何も残さない
+    const gapItem = input.gapItemId
+      ? await this.gapItemRepository.findById(input.gapItemId)
+      : null;
+    if (input.gapItemId && !gapItem) {
+      throw new EntityNotFoundError('GapItem', input.gapItemId);
+    }
+    if (gapItem && gapItem.projectId !== input.projectId) {
+      throw new ForbiddenError('GapItem does not belong to the specified project');
+    }
 
     // 6. ルートノードを自動生成（現状ルート未生成が作成失敗/空表示の原因）
     //    ルート kind = パターン対応: KPI→METRIC、それ以外→ISSUE
@@ -114,23 +122,14 @@ export class CreateIssueTreeUseCase {
         depth: 0,
         order: 0,
         label: rootLabel,
-        kind: rootKindForPattern(pattern),
+        kind: rootKindForPattern(tree.pattern),
       },
       this.issueNodeRepository.generateId(),
     );
-    await this.issueNodeRepository.save(rootNode);
 
-    // 7. GAPリンク（指定時のみ。同一プロジェクトのGAPのみ許可）
-    if (input.gapItemId) {
-      const gapItem = await this.gapItemRepository.findById(input.gapItemId);
-      if (!gapItem) {
-        throw new EntityNotFoundError('GapItem', input.gapItemId);
-      }
-      if (gapItem.projectId !== input.projectId) {
-        throw new ForbiddenError(
-          'GapItem does not belong to the specified project',
-        );
-      }
+    // 7. 永続化（ツリーとルートは一緒に。GAP は確認済みなので最後に紐付ける）
+    await this.issueTreeRepository.saveWithNodes(tree, [rootNode]);
+    if (gapItem) {
       gapItem.linkIssueTree(tree.id);
       await this.gapItemRepository.save(gapItem);
     }

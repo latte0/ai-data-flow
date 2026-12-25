@@ -99,6 +99,8 @@ export class KnowledgeIngestionService {
     if (!file) {
       throw new Error(`IngestionFile ${fileId} not found`);
     }
+    // 待機中にキャンセル/スキップされたファイルは処理しない（再試行時は PENDING に戻してから起票される）。
+    if (file.status === 'SKIPPED') return { skipped: true };
 
     // この試行ぶんの attempts を積む（業務的な可視化。Job 側の attempts とは別系統）。
     file.incrementAttempts();
@@ -434,6 +436,11 @@ export class KnowledgeIngestionService {
       return this.continueAfterPageSuccess(page, child.parentJobId);
     }
 
+    const owner = await this.fileRepository.findById(page.ingestionFileId);
+    if (owner?.projectId === page.projectId && owner.status === 'SKIPPED') {
+      return this.stopSkippedPage(page, childJobId, child.parentJobId);
+    }
+
     const claimed = await this.pageRepository.markProcessing({
       id: page.id,
       projectId: page.projectId,
@@ -531,6 +538,35 @@ export class KnowledgeIngestionService {
     // ここから先は課金済み結果のorchestrationだけ。失敗してもpageをFAILEDへ戻さず、
     // 同じ子jobの再試行がSUCCEEDED fast-pathから安全に再開する。
     return this.continueAfterPageSuccess(page, child.parentJobId, file, batch);
+  }
+
+  /**
+   * ファイルがキャンセル/スキップされたあとに届いたページは、AI を呼ばずに止める。
+   * ページを未割り当ての PENDING に戻し、親を FAILED にしておくことで、あとから残りだけ再開できる。
+   */
+  private async stopSkippedPage(
+    page: KnowledgeDocumentPage,
+    childJobId: string,
+    parentJobId: string,
+  ): Promise<{ mergeQueued: false; obsolete: true }> {
+    await this.prisma.knowledgeDocumentPage.updateMany({
+      where: {
+        id: page.id,
+        projectId: page.projectId,
+        jobId: childJobId,
+        status: { in: ['PENDING', 'FAILED'] },
+      },
+      data: { status: 'PENDING', jobId: null, error: null },
+    });
+    await this.prisma.backgroundJob.updateMany({
+      where: { id: parentJobId, projectId: page.projectId, status: 'RUNNING' },
+      data: {
+        status: 'FAILED',
+        error: 'キャンセルまたはスキップされたため、残りのページを処理せずに止めました',
+        finishedAt: new Date(),
+      },
+    });
+    return { mergeQueued: false, obsolete: true };
   }
 
   private async continueAfterPageSuccess(
@@ -634,6 +670,24 @@ export class KnowledgeIngestionService {
     await this.setParentState(child.parentJobId, page.projectId, 'FAILED');
     await this.fillPageWorkerWindow(file, child.parentJobId);
     await this.settleFailedPagedFileIfIdle(file, child.parentJobId);
+  }
+
+  /**
+   * 途中で止まったジョブを JobService が諦めたときに、ファイル（と親ジョブ）を失敗で確定する。
+   * 完了・スキップ済みのファイルは変えない。
+   */
+  async failStalledFile(
+    fileId: string,
+    parentJobId: string | null,
+    reason: string,
+  ): Promise<void> {
+    const file = await this.fileRepository.findById(fileId);
+    if (!file) return;
+    if (parentJobId) await this.setParentState(parentJobId, file.projectId, 'FAILED');
+    if (file.status === 'SUCCEEDED' || file.status === 'SKIPPED') return;
+    file.update({ status: 'FAILED', step: '中断', error: reason, finishedAt: new Date() });
+    await this.fileRepository.save(file);
+    await this.refreshBatch(file.batchId);
   }
 
   /** RUNNING parentのcrash復旧: 予約済みQUEUED子を再publishし、空きslotも同じrootへ補充する。 */
@@ -1128,7 +1182,9 @@ export class KnowledgeIngestionService {
     if (!file) {
       throw new Error(`IngestionFile ${fileId} not found`);
     }
+    if (file.status === 'SKIPPED') return { children: 0, truncated: false };
 
+    const runStartedAt = new Date();
     file.incrementAttempts();
     file.update({ startedAt: file.startedAt ?? new Date(), finishedAt: null });
     await this.fileRepository.save(file);
@@ -1200,6 +1256,18 @@ export class KnowledgeIngestionService {
       // refreshBatch は findByBatchId を全スキャンして total/pending/succeeded/failed を再集計するため冪等。
       await this.refreshBatch(file.batchId);
       const batch = await this.batchRepository.findById(file.batchId);
+
+      // 展開している間にバッチがキャンセルされていたら、子は起票せずスキップにする。
+      if (
+        batch?.status === 'CANCELLED' &&
+        batch.finishedAt &&
+        batch.finishedAt >= runStartedAt &&
+        children.length > 0
+      ) {
+        for (const child of children) child.skip('バッチキャンセルによりスキップ');
+        await this.fileRepository.saveMany(children);
+        children.length = 0;
+      }
 
       // 各子に KG_INGEST_FILE / KG_EXPAND_ARCHIVE を起票（payload=fileId）。
       for (const child of children) {
@@ -1395,12 +1463,11 @@ export class KnowledgeIngestionService {
   ): Promise<{ aiExtractionEnabled: boolean; ocrEnabled: boolean; model: string | null }> {
     const settings = await this.prisma.projectKnowledgeSettings.findUnique({
       where: { projectId },
-      select: { aiExtractionEnabled: true, ocrEnabled: true, defaultModel: true },
+      select: { aiExtractionEnabled: true, ocrEnabled: true },
     });
     // 未作成プロジェクトは既定値（全 ON）として扱う。
     const baseAi = settings?.aiExtractionEnabled ?? true;
     const baseOcr = settings?.ocrEnabled ?? true;
-    const baseModel = settings?.defaultModel ?? null;
 
     const opts = (batch?.options ?? {}) as Record<string, unknown>;
     const optAi = typeof opts.aiExtractionEnabled === 'boolean' ? opts.aiExtractionEnabled : true;
@@ -1410,7 +1477,8 @@ export class KnowledgeIngestionService {
     return {
       aiExtractionEnabled: baseAi && optAi,
       ocrEnabled: baseOcr && optOcr,
-      model: optModel ?? baseModel,
+      // バッチで指定が無ければ、プロンプト設定のモデルを使う（ClaudeService 側で解決）
+      model: optModel,
     };
   }
 
@@ -1642,7 +1710,7 @@ export class KnowledgeIngestionService {
    * 親バッチのカウンタ（succeeded/failed/pending/total）と status を、子ファイルの実状態から再計算する。
    * ファイル完了/失敗のたびに呼ぶ。冪等（毎回フルスキャン）。
    */
-  private async refreshBatch(batchId: string): Promise<void> {
+  async refreshBatch(batchId: string): Promise<void> {
     const files = await this.fileRepository.findByBatchId(batchId);
     const batch = await this.batchRepository.findById(batchId);
     if (!batch) return;

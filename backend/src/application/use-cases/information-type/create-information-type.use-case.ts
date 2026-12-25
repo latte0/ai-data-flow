@@ -11,6 +11,8 @@ import {
   EntityNotFoundError,
   ForbiddenError,
 } from '../../../domain';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
 import {
   InformationTypeOutput,
   toInformationTypeOutput,
@@ -39,6 +41,7 @@ export class CreateInformationTypeUseCase {
     private readonly projectRepository: ProjectRepository,
     @Inject(ORGANIZATION_REPOSITORY)
     private readonly organizationRepository: OrganizationRepository,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: CreateInformationTypeInput): Promise<InformationTypeOutput> {
@@ -54,6 +57,10 @@ export class CreateInformationTypeUseCase {
     if (!isMember) {
       throw new ForbiddenError('You are not a member of this organization');
     }
+
+    await assertProjectReferences(this.prisma, input.projectId, [
+      { subProjectId: input.subProjectId },
+    ]);
 
     const id = this.informationTypeRepository.generateId();
     const informationType = InformationType.create(

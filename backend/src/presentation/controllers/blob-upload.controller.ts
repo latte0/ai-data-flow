@@ -1,14 +1,25 @@
 import { Body, Controller, Param, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { IsInt, IsNotEmpty, IsOptional, IsString, Min } from 'class-validator';
 import type { Request } from 'express';
 import { CurrentUser, CurrentUserPayload } from '../decorators';
 import { ProjectScopedAccess } from '../decorators/project-scoped-access.decorator';
 import { ProjectAccessGuard } from '../guards/project-access.guard';
 import { ProjectAccessService } from '../../infrastructure/services/project-access.service';
-import {
-  AttachmentRegisterService,
-  RegisterBlobInput,
-} from '../../infrastructure/services/attachment-register.service';
+import { AttachmentRegisterService } from '../../infrastructure/services/attachment-register.service';
+
+class RegisterBlobDto {
+  @IsString() @IsNotEmpty() blobUrl!: string;
+  @IsString() @IsNotEmpty() filename!: string;
+  @IsString() @IsNotEmpty() mimeType!: string;
+  @IsInt() @Min(0) size!: number;
+  @IsOptional() @IsString() displayName?: string | null;
+  @IsOptional() @IsString() folder?: string | null;
+  @IsOptional() @IsString() phaseId?: string | null;
+  @IsOptional() @IsString() taskId?: string | null;
+  @IsOptional() @IsString() flowId?: string | null;
+  @IsOptional() @IsString() informationTypeId?: string | null;
+}
 
 /**
  * client 直アップロード（@vercel/blob/client）用のエンドポイント群。
@@ -67,7 +78,7 @@ export class BlobUploadController {
   async registerBlob(
     @CurrentUser() user: CurrentUserPayload,
     @Param('projectId') projectId: string,
-    @Body() body: Omit<RegisterBlobInput, 'projectId'>,
+    @Body() body: RegisterBlobDto,
   ) {
     await this.access.assertPrincipalAccess(user, projectId, 'edit');
     return this.register.register({ ...body, projectId });

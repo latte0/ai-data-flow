@@ -12,6 +12,7 @@ import {
   ORGANIZATION_REPOSITORY,
   EntityNotFoundError,
   ForbiddenError,
+  parseJstDay,
 } from '../../../domain';
 import {
   ProjectAccessService,
@@ -201,7 +202,16 @@ export class ImportJiraTasksUseCase {
     }
 
     // ===== パス2: 親キー解決（Backlog 版と同一の循環ガード）=====
+    // 登録済みの親子関係から始める。ただし、この CSV が親を付け替えるタスクの古い親は数えない。
+    const reparented = new Set(
+      processed.flatMap((entry) =>
+        entry?.parentKey && keyToTaskId.has(entry.parentKey) ? [entry.taskId] : [],
+      ),
+    );
     const appliedParent = new Map<string, string>();
+    for (const task of await this.taskRepository.findByProjectId(input.projectId)) {
+      if (task.parentId && !reparented.has(task.id)) appliedParent.set(task.id, task.parentId);
+    }
     for (const entry of processed) {
       if (!entry || !entry.parentKey) continue;
       const parentId = keyToTaskId.get(entry.parentKey);
@@ -363,7 +373,7 @@ function buildCreateProps(
     storyPoints: parseStoryPoints(cell(fields, col.storyPoints)),
     sprint: optional(cell(fields, col.sprint)),
     assigneeName: optional(cell(fields, col.assigneeName)),
-    dueDate: parseDate(cell(fields, col.dueDate)),
+    dueDate: parseJstDay(cell(fields, col.dueDate)),
     estimatedHours: secondsToHours(cell(fields, col.estimatedHours)),
     actualHours: secondsToHours(cell(fields, col.actualHours)),
   };
@@ -412,7 +422,7 @@ function buildUpdateProps(
   if (hasValue(fields, col.assigneeName))
     props.assigneeName = optional(cell(fields, col.assigneeName));
   if (hasValue(fields, col.dueDate))
-    props.dueDate = parseDate(cell(fields, col.dueDate));
+    props.dueDate = parseJstDay(cell(fields, col.dueDate));
   if (hasValue(fields, col.estimatedHours))
     props.estimatedHours = secondsToHours(cell(fields, col.estimatedHours));
   if (hasValue(fields, col.actualHours))
@@ -443,12 +453,6 @@ function parseStoryPoints(raw: string): number | null {
   const num = Number(v);
   if (!Number.isFinite(num) || num < 0) return null;
   return num;
-}
-function parseDate(raw: string): Date | null {
-  const v = (raw ?? '').trim();
-  if (!v) return null;
-  const d = new Date(v.replace(/\//g, '-'));
-  return Number.isNaN(d.getTime()) ? null : d;
 }
 /** Jira CSV の Original Estimate / Time Spent は秒。時間に換算。空/不正は null。 */
 function secondsToHours(raw: string): number | null {

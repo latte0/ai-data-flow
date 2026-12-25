@@ -33,6 +33,11 @@ import { Public } from '../decorators/public.decorator';
 // ここでは緩く Record<string, unknown> として受ける（version 不一致は service が弾く）。
 type BundleBody = Record<string, unknown>;
 
+/** 取り込めなかった紐づけがあるときだけ、応答の Bundle に warnings を添える（書き込み時は無視される）。 */
+function withWarnings<T extends object>(bundle: T, warnings: string[]): T & { warnings?: string[] } {
+  return warnings.length > 0 ? { ...bundle, warnings } : bundle;
+}
+
 /**
  * 単一エンティティ（業務フロー / DFD / イシューツリー）の「丸ごと自己完結 JSON」I/O。
  *
@@ -90,9 +95,12 @@ export class EntityJsonController {
     });
     if (!flow) throw new EntityNotFoundError('BusinessFlow', id);
     await this.assertProjectAccess(flow.projectId, user, 'edit');
-    await this.entityJson.replaceFlowFromBundle(id, body as unknown as FlowBundle);
+    const { warnings } = await this.entityJson.replaceFlowFromBundle(
+      id,
+      body as unknown as FlowBundle,
+    );
     const result = await this.entityJson.getFlowBundle(id);
-    return result!.bundle;
+    return withWarnings(result!.bundle, warnings);
   }
 
   @Post('projects/:projectId/flows/json')
@@ -104,12 +112,12 @@ export class EntityJsonController {
     @Body() body: BundleBody,
   ): Promise<FlowBundle> {
     await this.assertProjectAccess(projectId, user, 'edit');
-    const { flowId } = await this.entityJson.createFlowFromBundle(
+    const { flowId, warnings } = await this.entityJson.createFlowFromBundle(
       projectId,
       body as unknown as FlowBundle,
     );
     const result = await this.entityJson.getFlowBundle(flowId);
-    return result!.bundle;
+    return withWarnings(result!.bundle, warnings);
   }
 
   // ========================================================================
@@ -147,13 +155,13 @@ export class EntityJsonController {
     });
     if (!flow) throw new EntityNotFoundError('BusinessFlow', flowId);
     await this.assertProjectAccess(flow.projectId, user, 'edit');
-    await this.entityJson.replaceDfdFromBundle(
+    const { warnings } = await this.entityJson.replaceDfdFromBundle(
       flow.projectId,
       flowId,
       body as unknown as DfdBundle,
     );
     const { bundle } = await this.entityJson.getDfdBundle(flow.projectId, flowId);
-    return bundle;
+    return withWarnings(bundle, warnings);
   }
 
   @Get('projects/:projectId/dfd/json')
@@ -177,13 +185,13 @@ export class EntityJsonController {
     @Body() body: BundleBody,
   ): Promise<DfdBundle> {
     await this.assertProjectAccess(projectId, user, 'edit');
-    await this.entityJson.replaceDfdFromBundle(
+    const { warnings } = await this.entityJson.replaceDfdFromBundle(
       projectId,
       null,
       body as unknown as DfdBundle,
     );
     const { bundle } = await this.entityJson.getDfdBundle(projectId, null);
-    return bundle;
+    return withWarnings(bundle, warnings);
   }
 
   // ========================================================================

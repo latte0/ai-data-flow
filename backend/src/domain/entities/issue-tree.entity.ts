@@ -34,6 +34,18 @@ const ISSUE_TREE_PATTERNS: IssueTreePattern[] = [
   'KPI',
 ];
 
+/**
+ * 旧 type は pattern から決まる（打ち手系 = HOW / MECE_ACTION → SOLUTION、他 → WHY）。
+ */
+function typeForPattern(pattern: IssueTreePattern): IssueTreeType {
+  return pattern === 'HOW' || pattern === 'MECE_ACTION' ? 'SOLUTION' : 'WHY';
+}
+
+/** type だけ指定されたときの pattern（SOLUTION → HOW / WHY → WHY）。 */
+function patternForType(type: IssueTreeType): IssueTreePattern {
+  return type === 'SOLUTION' ? 'HOW' : 'WHY';
+}
+
 export interface CreateIssueTreeProps {
   projectId: string;
   type?: IssueTreeType;
@@ -89,16 +101,15 @@ export class IssueTree extends BaseEntity {
       throw new ValidationError('Project ID is required');
     }
 
-    // 旧 type は任意（既定 WHY）。互換のため残置。
-    const type = props.type ?? 'WHY';
-    if (type !== 'WHY' && type !== 'SOLUTION') {
-      throw new ValidationError('Issue tree type must be WHY or SOLUTION');
-    }
-
-    // 新 pattern（既定 ISSUE_POINT）
-    const pattern = props.pattern ?? 'ISSUE_POINT';
+    // 片方だけ指定されたら、もう片方をそこから決める（どちらも無ければ ISSUE_POINT）
+    const pattern =
+      props.pattern ?? (props.type ? patternForType(props.type) : 'ISSUE_POINT');
     if (!ISSUE_TREE_PATTERNS.includes(pattern)) {
       throw new ValidationError('Invalid issue tree pattern');
+    }
+    const type = props.type ?? typeForPattern(pattern);
+    if (type !== 'WHY' && type !== 'SOLUTION') {
+      throw new ValidationError('Issue tree type must be WHY or SOLUTION');
     }
 
     const name = props.name?.trim();
@@ -126,12 +137,14 @@ export class IssueTree extends BaseEntity {
 
   /**
    * DBからの再構築
+   * 旧データには「pattern は打ち手系なのに type は既定の WHY」の行があるため、
+   * 打ち手系の pattern は type も SOLUTION として読む（一覧の type 絞り込みと揃える）。
    */
   static reconstruct(props: ReconstructIssueTreeProps): IssueTree {
     return new IssueTree(
       props.id,
       props.projectId,
-      props.type,
+      typeForPattern(props.pattern) === 'SOLUTION' ? 'SOLUTION' : props.type,
       props.pattern,
       props.name,
       props.rootQuestion,
@@ -164,14 +177,19 @@ export class IssueTree extends BaseEntity {
       throw new ValidationError('Issue tree type must be WHY or SOLUTION');
     }
     this._type = type;
+    // 例: SOLUTION にしたとき、既に MECE_ACTION ならそのまま・WHY なら HOW にする
+    if (typeForPattern(this._pattern) !== type) {
+      this._pattern = patternForType(type);
+    }
     this.touch();
   }
 
-  changePattern(pattern: IssueTreePattern): void {
+  changePattern(pattern: IssueTreePattern, type?: IssueTreeType): void {
     if (!ISSUE_TREE_PATTERNS.includes(pattern)) {
       throw new ValidationError('Invalid issue tree pattern');
     }
     this._pattern = pattern;
+    this._type = type ?? typeForPattern(pattern);
     this.touch();
   }
 

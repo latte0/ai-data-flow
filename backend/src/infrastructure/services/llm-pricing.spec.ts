@@ -31,4 +31,15 @@ describe('llm-pricing', () => {
     expect(p.inputPerMTok).toBe(3);
     expect(p.outputPerMTok).toBe(15);
   });
+
+  it('同じ系列でも世代ごとの単価で概算する', () => {
+    expect(pricingFor('claude-opus-5-6')).toMatchObject({ inputPerMTok: 4, outputPerMTok: 20 });
+    expect(pricingFor('claude-sonnet-5-6')).toMatchObject({ inputPerMTok: 2, outputPerMTok: 10 });
+    expect(pricingFor('claude-fable-5-2')).toMatchObject({ inputPerMTok: 8, outputPerMTok: 40 });
+    expect(pricingFor('claude-fable-5')).toMatchObject({ inputPerMTok: 10, outputPerMTok: 50 });
+    expect(pricingFor('claude-haiku-5-5')).toMatchObject({ inputPerMTok: 0.1, outputPerMTok: 0.5 });
+    // キャッシュ読み取りの割引率も世代で違う
+    expect(estimateCostUsd('claude-opus-5-6', 0, 0, 1_000_000)).toBeCloseTo(0.2, 6);
+    expect(estimateCostUsd('claude-opus-4-8', 0, 0, 1_000_000)).toBeCloseTo(0.5, 6);
+  });
 });

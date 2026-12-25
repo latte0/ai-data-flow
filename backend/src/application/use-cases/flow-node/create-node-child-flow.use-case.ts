@@ -13,6 +13,7 @@ import {
   ORGANIZATION_REPOSITORY,
   EntityNotFoundError,
   ForbiddenError,
+  ValidationError,
 } from '../../../domain';
 import { AccessPrincipal, ProjectAccessService } from '../../../infrastructure/services/project-access.service';
 import { randomUUID } from 'crypto';
@@ -22,6 +23,7 @@ export interface CreateNodeChildFlowInput {
   principal: AccessPrincipal;
   nodeId: string;
   name?: string;
+  description?: string;
 }
 
 export interface ChildFlowOutput {
@@ -127,11 +129,17 @@ export class CreateNodeChildFlowUseCase {
       // 参照が壊れている場合は作り直す（フォールスルー）
     }
 
+    // 紐付けられない種別なら、フローを保存する前に断る（親の無いフローだけが残るのを防ぐ）
+    if (!node.isBusinessBlock) {
+      throw new ValidationError('詳細フローを作れるのは「処理」と「分岐」のノードだけです');
+    }
+
     // 新規子フローを作成（kind は親から継承、depth = 親.depth + 1）
     const childFlow = BusinessFlow.create({
       id: randomUUID(),
       projectId: parentFlow.projectId,
       name: input.name?.trim() || `${node.label} 詳細`,
+      description: input.description,
       kind: parentFlow.kind,
       confidence: parentFlow.confidence,
       parentId: parentFlow.id,

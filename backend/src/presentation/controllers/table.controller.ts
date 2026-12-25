@@ -6,10 +6,11 @@ import {
   Delete,
   Body,
   Param,
+  Query,
   Inject,
   UseGuards,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { IsString, IsOptional, IsBoolean, IsNumber, IsArray, IsIn } from 'class-validator';
 import {
   TABLE_REPOSITORY,
@@ -21,7 +22,16 @@ import {
   Table,
   Column,
   EntityNotFoundError,
+  ValidationError,
 } from '../../domain';
+import { ColumnDataType } from '../../domain/entities/column.entity';
+import { assertProjectReferences } from '../../application/use-cases/assert-project-references';
+import {
+  COLUMN_DATA_TYPES,
+  parseColumnDataType,
+  toColumnDataType,
+} from '../../infrastructure/services/column-data-type';
+import { parseCsv } from '../../infrastructure/services/csv';
 import { v4 as uuid } from 'uuid';
 import { PrismaService } from '../../infrastructure/persistence/prisma/prisma.service';
 import { CurrentUser, CurrentUserPayload } from '../decorators';
@@ -129,6 +139,69 @@ class CreateColumnDto {
   order?: number;
 }
 
+// 渡された項目だけを更新する。null で未設定に戻す
+class UpdateColumnDto {
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @IsOptional()
+  @IsString()
+  displayName?: string | null;
+
+  @IsOptional()
+  @IsString()
+  dataType?: string;
+
+  @IsOptional()
+  @IsString()
+  description?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  isPrimaryKey?: boolean;
+
+  // false を渡すと参照先も外れる。参照先を渡せば自動で true になる
+  @IsOptional()
+  @IsBoolean()
+  isForeignKey?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isNullable?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isUnique?: boolean;
+
+  @IsOptional()
+  @IsString()
+  defaultValue?: string | null;
+
+  @IsOptional()
+  @IsString()
+  foreignKeyTable?: string | null;
+
+  @IsOptional()
+  @IsString()
+  foreignKeyColumn?: string | null;
+
+  @IsOptional()
+  @IsNumber()
+  order?: number;
+}
+
+/** 入力されたデータ型（SQL の型名でもよい）を列挙値にする。分からない型は使える値を示して断る。 */
+function requireDataType(value: string): ColumnDataType {
+  const dataType = parseColumnDataType(value);
+  if (!dataType) {
+    throw new ValidationError(
+      `データ型「${value}」には対応していません（使える値: ${COLUMN_DATA_TYPES.join(' / ')}）`,
+    );
+  }
+  return dataType;
+}
+
 class CreateCrudMappingDto {
   @IsString()
   columnId: string;
@@ -224,14 +297,15 @@ export class TableController {
     await this.assertProjectView(row.projectId, principal);
   }
 
-  /** columnId -> table.projectId を解決して edit 強制 */
-  private async assertColumnEdit(columnId: string, principal: CurrentUserPayload): Promise<void> {
+  /** columnId -> table.projectId を解決して edit 強制。解決した projectId を返す */
+  private async assertColumnEdit(columnId: string, principal: CurrentUserPayload): Promise<string> {
     const row = await this.prisma.column.findUnique({
       where: { id: columnId },
       select: { table: { select: { projectId: true } } },
     });
     if (!row) throw new EntityNotFoundError('Column', columnId);
     await this.assertProjectEdit(row.table.projectId, principal);
+    return row.table.projectId;
   }
 
   /** columnId -> table.projectId を解決して view 強制 */
@@ -256,7 +330,52 @@ export class TableController {
 
   @Get('project/:projectId')
   @ApiOperation({ summary: 'プロジェクトのテーブル一覧を取得' })
-  async getByProjectId(@Param('projectId') projectId: string) {
+  @ApiQuery({
+    name: 'include',
+    required: false,
+    enum: ['columns'],
+    description: 'columns を指定すると、カラムと CRUD の登録も返す（CRUD表用）',
+  })
+  async getByProjectId(
+    @Param('projectId') projectId: string,
+    @Query('include') include?: string,
+  ) {
+    if (include === 'columns') {
+      return this.prisma.table.findMany({
+        where: { projectId },
+        orderBy: { name: 'asc' },
+        select: {
+          id: true,
+          projectId: true,
+          name: true,
+          displayName: true,
+          description: true,
+          tags: true,
+          informationTypeId: true,
+          createdAt: true,
+          updatedAt: true,
+          columns: {
+            orderBy: { order: 'asc' },
+            select: {
+              id: true,
+              name: true,
+              displayName: true,
+              order: true,
+              crudMappings: {
+                select: {
+                  id: true,
+                  operation: true,
+                  roleId: true,
+                  flowId: true,
+                  flowNodeId: true,
+                  how: true,
+                },
+              },
+            },
+          },
+        },
+      });
+    }
     const tables = await this.tableRepository.findByProjectId(projectId);
     return tables.map((t) => this.toResponse(t));
   }
@@ -269,7 +388,7 @@ export class TableController {
   ) {
     const table = await this.tableRepository.findById(id);
     if (!table) {
-      return { error: 'Table not found' };
+      throw new EntityNotFoundError('Table', id);
     }
     await this.assertProjectView(table.projectId, user);
     const columns = await this.columnRepository.findByTableId(id);
@@ -286,6 +405,9 @@ export class TableController {
     @Body() dto: CreateTableDto,
   ) {
     await this.assertProjectEdit(dto.projectId, user);
+    await assertProjectReferences(this.prisma, dto.projectId, [
+      { informationTypeId: dto.informationTypeId },
+    ]);
     const table = Table.create({
       id: uuid(),
       projectId: dto.projectId,
@@ -308,9 +430,12 @@ export class TableController {
   ) {
     const table = await this.tableRepository.findById(id);
     if (!table) {
-      return { error: 'Table not found' };
+      throw new EntityNotFoundError('Table', id);
     }
     await this.assertProjectEdit(table.projectId, user);
+    await assertProjectReferences(this.prisma, table.projectId, [
+      { informationTypeId: dto.informationTypeId },
+    ]);
     if (dto.name) table.updateName(dto.name);
     if (dto.displayName !== undefined) table.updateDisplayName(dto.displayName);
     if (dto.description !== undefined) table.updateDescription(dto.description);
@@ -363,7 +488,7 @@ export class TableController {
       tableId,
       name: dto.name,
       displayName: dto.displayName,
-      dataType: (dto.dataType as any) || 'STRING',
+      dataType: dto.dataType ? requireDataType(dto.dataType) : 'STRING',
       description: dto.description,
       isPrimaryKey: dto.isPrimaryKey,
       isForeignKey: dto.isForeignKey,
@@ -374,6 +499,39 @@ export class TableController {
       foreignKeyColumn: dto.foreignKeyColumn,
       order: dto.order,
     });
+    const saved = await this.columnRepository.save(column);
+    return this.columnToResponse(saved);
+  }
+
+  @Put(':tableId/columns/:columnId')
+  @ApiOperation({ summary: 'カラムを更新（渡した項目のみ）' })
+  async updateColumn(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('tableId') tableId: string,
+    @Param('columnId') columnId: string,
+    @Body() dto: UpdateColumnDto,
+  ) {
+    await this.assertColumnEdit(columnId, user);
+    const column = await this.columnRepository.findById(columnId);
+    if (!column || column.tableId !== tableId) {
+      throw new EntityNotFoundError('Column', columnId);
+    }
+    if (dto.name !== undefined) column.updateName(dto.name);
+    if (dto.displayName !== undefined) column.updateDisplayName(dto.displayName || null);
+    if (dto.dataType) column.updateDataType(requireDataType(dto.dataType));
+    if (dto.description !== undefined) column.updateDescription(dto.description || null);
+    if (dto.isNullable !== undefined) column.updateNullable(dto.isNullable);
+    // 主キーは NULL 不可になるので、NULL 可否より後に反映する
+    if (dto.isPrimaryKey !== undefined) column.setAsPrimaryKey(dto.isPrimaryKey);
+    if (dto.isUnique !== undefined) column.updateUnique(dto.isUnique);
+    if (dto.defaultValue !== undefined) column.updateDefaultValue(dto.defaultValue);
+    if (dto.isForeignKey === false) {
+      column.setForeignKey(null, null);
+    } else if (dto.foreignKeyTable !== undefined || dto.foreignKeyColumn !== undefined) {
+      const { foreignKeyTable = column.foreignKeyTable, foreignKeyColumn = column.foreignKeyColumn } = dto;
+      column.setForeignKey(foreignKeyTable || null, foreignKeyColumn || null);
+    }
+    if (dto.order !== undefined) column.updateOrder(dto.order);
     const saved = await this.columnRepository.save(column);
     return this.columnToResponse(saved);
   }
@@ -418,7 +576,10 @@ export class TableController {
     @CurrentUser() user: CurrentUserPayload,
     @Body() dto: CreateCrudMappingDto,
   ) {
-    await this.assertColumnEdit(dto.columnId, user);
+    const projectId = await this.assertColumnEdit(dto.columnId, user);
+    await assertProjectReferences(this.prisma, projectId, [
+      { assigneeRoleId: dto.roleId, flowId: dto.flowId, flowNodeId: dto.flowNodeId },
+    ]);
     const { CrudMapping } = await import('../../domain/entities/crud-mapping.entity');
     const mapping = CrudMapping.create({
       id: uuid(),
@@ -472,13 +633,13 @@ export class TableController {
 
     try {
       // CSVをパース
-      const lines = dto.csv.trim().split('\n');
-      if (lines.length < 2) {
+      const [header, ...dataRows] = parseCsv(dto.csv);
+      if (dataRows.length === 0) {
         return { success: false, tablesCreated: 0, columnsCreated: 0, errors: ['CSVにデータがありません'] };
       }
 
       // ヘッダー行を取得
-      const headers = this.parseCsvLine(lines[0]);
+      const headers = header.values;
       const requiredHeaders = ['table_name', 'column_name'];
       for (const required of requiredHeaders) {
         if (!headers.includes(required)) {
@@ -487,11 +648,7 @@ export class TableController {
       }
 
       // データ行を処理
-      for (let i = 1; i < lines.length; i++) {
-        const line = lines[i].trim();
-        if (!line) continue;
-
-        const values = this.parseCsvLine(line);
+      for (const { line, values } of dataRows) {
         const row: Record<string, string> = {};
         headers.forEach((h, idx) => {
           row[h] = values[idx] || '';
@@ -501,7 +658,7 @@ export class TableController {
         const columnName = row['column_name'];
 
         if (!tableName || !columnName) {
-          errors.push(`行 ${i + 1}: テーブル名またはカラム名が空です`);
+          errors.push(`行 ${line}: テーブル名またはカラム名が空です`);
           continue;
         }
 
@@ -527,7 +684,7 @@ export class TableController {
               tablesCreated++;
             }
           } catch (err) {
-            errors.push(`行 ${i + 1}: テーブル "${tableName}" の作成に失敗: ${err}`);
+            errors.push(`行 ${line}: テーブル "${tableName}" の作成に失敗: ${err}`);
             continue;
           }
         }
@@ -547,7 +704,7 @@ export class TableController {
               tableId,
               name: columnName,
               displayName: row['display_name'] || columnName,
-              dataType: this.parseDataType(row['data_type']),
+              dataType: toColumnDataType(row['data_type']),
               description: row['description'],
               isPrimaryKey: row['is_primary_key']?.toLowerCase() === 'true',
               isForeignKey: row['is_foreign_key']?.toLowerCase() === 'true',
@@ -562,7 +719,7 @@ export class TableController {
             columnsCreated++;
           }
         } catch (err) {
-          errors.push(`行 ${i + 1}: カラム "${columnName}" の作成に失敗: ${err}`);
+          errors.push(`行 ${line}: カラム "${columnName}" の作成に失敗: ${err}`);
         }
       }
 
@@ -610,41 +767,8 @@ orders,total_amount,合計金額,INTEGER,注文の合計金額,false,false,false
         'foreign_key_table',
         'foreign_key_column',
       ],
-      dataTypes: ['STRING', 'INTEGER', 'FLOAT', 'BOOLEAN', 'DATE', 'DATETIME', 'JSON', 'TEXT', 'UUID'],
+      dataTypes: COLUMN_DATA_TYPES,
     };
-  }
-
-  private parseCsvLine(line: string): string[] {
-    const result: string[] = [];
-    let current = '';
-    let inQuotes = false;
-
-    for (let i = 0; i < line.length; i++) {
-      const char = line[i];
-
-      if (char === '"') {
-        if (inQuotes && line[i + 1] === '"') {
-          current += '"';
-          i++;
-        } else {
-          inQuotes = !inQuotes;
-        }
-      } else if (char === ',' && !inQuotes) {
-        result.push(current.trim());
-        current = '';
-      } else {
-        current += char;
-      }
-    }
-    result.push(current.trim());
-
-    return result;
-  }
-
-  private parseDataType(value?: string): any {
-    const validTypes = ['STRING', 'INTEGER', 'FLOAT', 'BOOLEAN', 'DATE', 'DATETIME', 'JSON', 'TEXT', 'UUID'];
-    const upper = value?.toUpperCase() || 'STRING';
-    return validTypes.includes(upper) ? upper : 'STRING';
   }
 
   private toResponse(table: Table) {

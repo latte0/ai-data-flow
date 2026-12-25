@@ -10,6 +10,8 @@ import {
   EntityNotFoundError,
   ForbiddenError,
 } from '../../../domain';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
 
 export interface CreateProductInput {
   userId: string;
@@ -68,6 +70,7 @@ export class CreateProductUseCase {
     private readonly projectRepository: ProjectRepository,
     @Inject(ORGANIZATION_REPOSITORY)
     private readonly organizationRepository: OrganizationRepository,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: CreateProductInput): Promise<ProductOutput> {
@@ -85,6 +88,10 @@ export class CreateProductUseCase {
     if (!isMember) {
       throw new ForbiddenError('You are not a member of this organization');
     }
+
+    await assertProjectReferences(this.prisma, input.projectId, [
+      { supplierId: input.supplierId },
+    ]);
 
     // 3. ID生成
     const id = this.productRepository.generateId();

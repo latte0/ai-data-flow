@@ -53,6 +53,11 @@ export class CreateDataObjectUseCase {
     const subProjectId = input.subProjectId || null;
     await assertSubProjectInProject(this.repo, input.projectId, subProjectId);
     const order = input.order ?? (await this.repo.nextOrder(input.projectId));
+    // 座標の指定が無ければ、既存のオブジェクトに重ならない場所へ置く
+    const position =
+      input.positionX === undefined && input.positionY === undefined
+        ? await this.repo.nextFreePosition(input.projectId)
+        : { positionX: input.positionX ?? 0, positionY: input.positionY ?? 0 };
     const object = DataObject.create(
       {
         projectId: input.projectId,
@@ -60,8 +65,7 @@ export class CreateDataObjectUseCase {
         description: input.description ?? null,
         color: input.color ?? null,
         subProjectId,
-        positionX: input.positionX ?? 0,
-        positionY: input.positionY ?? 0,
+        ...position,
         order,
       },
       this.repo.generateId(),

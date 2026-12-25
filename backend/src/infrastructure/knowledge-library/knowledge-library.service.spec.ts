@@ -71,27 +71,33 @@ describe('KnowledgeLibraryService', () => {
   });
 
   it('supports type, folder, and unclassified filters', async () => {
-    prisma.ragDocument.findMany.mockResolvedValue([
-      { id: 'r1', title: 'A', summary: '', content: '', sourceUrl: '/a', generatedAt: now, sourceReferences: [] },
-      { id: 'r2', title: 'B', summary: '', content: '', sourceUrl: '/b', generatedAt: now, sourceReferences: [] },
-    ]);
     prisma.knowledgeFolderItem.findMany.mockResolvedValue([
       { itemType: 'RAG', itemId: 'r1', folderId: 'f1' },
     ]);
 
+    // 絞り込みは DB 側で行う（件数を切ってから絞ると、古い項目しか無いフォルダが空に見える）
+    prisma.ragDocument.findMany.mockImplementation(async ({ where }: any) =>
+      [
+        { id: 'r1', title: 'A', summary: '', content: '', sourceUrl: '/a', generatedAt: now, sourceReferences: [] },
+        { id: 'r2', title: 'B', summary: '', content: '', sourceUrl: '/b', generatedAt: now, sourceReferences: [] },
+      ].filter((row) => (where.id?.in ? where.id.in.includes(row.id) : !where.id?.notIn?.includes(row.id))),
+    );
+
     const inFolder = await service.search('p1', { itemTypes: ['RAG'], folderId: 'f1' });
+    expect(prisma.ragDocument.findMany.mock.calls[0][0].where.id).toEqual({ in: ['r1'] });
     expect(inFolder.items.map((item) => item.itemId)).toEqual(['r1']);
     expect(prisma.knowledgeDocument.findMany).not.toHaveBeenCalled();
 
     const unclassified = await service.search('p1', { itemTypes: ['RAG'], unclassified: true });
     expect(unclassified.items.map((item) => item.itemId)).toEqual(['r2']);
+    expect(prisma.ragDocument.findMany.mock.calls[1][0].where.id).toEqual({ notIn: ['r1'] });
   });
 
   it('rejects a folder filter outside the requested project', async () => {
     prisma.knowledgeFolder.count.mockResolvedValue(0);
 
     await expect(service.search('p1', { folderId: 'other-project-folder' }))
-      .rejects.toThrow('folder not found in project');
+      .rejects.toThrow('フォルダが見つかりません');
   });
 
   it('passes RAG feature and scope filters to the RAG source only', async () => {

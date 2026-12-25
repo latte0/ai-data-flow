@@ -1,3 +1,4 @@
+import { LlmRequestError } from '../../../infrastructure/services/llm-error';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import {
   KPI_REPOSITORY,
@@ -177,12 +178,15 @@ export class GenerateKpisUseCase {
     try {
       items = await this.claudeService.generateKpis(context, apiKey, usageCtx);
     } catch (firstError) {
+      // モデルの利用不可・上限超過などは呼び直しても直らないので、理由をそのまま返す
+      if (firstError instanceof LlmRequestError) throw firstError;
       this.logger.warn(
         `KPI生成の1回目が失敗。リトライします: ${(firstError as Error).message}`,
       );
       try {
         items = await this.claudeService.generateKpis(context, apiKey, usageCtx);
-      } catch {
+      } catch (secondError) {
+        if (secondError instanceof LlmRequestError) throw secondError;
         throw new ValidationError('AI応答の解析に失敗しました');
       }
     }

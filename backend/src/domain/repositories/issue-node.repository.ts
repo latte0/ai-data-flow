@@ -10,7 +10,7 @@ export interface IIssueNodeRepository {
   findById(id: string): Promise<IssueNode | null>;
 
   /**
-   * ツリー内のノード一覧（depth, order でソート）
+   * ツリー内のノード一覧（depth, order, 作成日時 でソート）
    */
   findByTreeId(treeId: string): Promise<IssueNode[]>;
 
@@ -18,6 +18,11 @@ export interface IIssueNodeRepository {
    * 保存
    */
   save(node: IssueNode): Promise<void>;
+
+  /**
+   * 複数ノードをまとめて保存（すべて成功するか、何も保存しないか）
+   */
+  saveMany(nodes: IssueNode[]): Promise<void>;
 
   /**
    * 削除

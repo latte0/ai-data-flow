@@ -21,11 +21,14 @@ import {
 } from '../../../domain';
 import { TaskOutput, toTaskOutput } from './task.output';
 import { rollupAncestorDates } from './rollup-parent-dates';
+import { assertEpicInProject, nextSiblingOrder } from './task-graph';
 import {
   ProjectAccessService,
   AccessPrincipal,
 } from '../../../infrastructure/services/project-access.service';
 import { TaskWebhookService } from '../../../infrastructure/services/task-webhook.service';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
 
 export interface CreateTaskInput {
   userId: string;
@@ -85,6 +88,7 @@ export class CreateTaskUseCase {
     private readonly gapItemRepository: IGapItemRepository,
     private readonly projectAccess: ProjectAccessService,
     private readonly taskWebhook: TaskWebhookService,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: CreateTaskInput): Promise<TaskOutput> {
@@ -116,6 +120,13 @@ export class CreateTaskUseCase {
       }
     }
 
+    if (input.epicId) {
+      await assertEpicInProject(this.taskRepository, input.epicId, {
+        id: null,
+        projectId: input.projectId,
+      });
+    }
+
     // 紐付けノードが指定されている場合、同一プロジェクトのツリーに属することを確認
     if (input.issueNodeId) {
       await this.assertIssueNodeInProject(input.issueNodeId, input.projectId);
@@ -125,6 +136,21 @@ export class CreateTaskUseCase {
     if (input.gapItemId) {
       await this.assertGapItemInProject(input.gapItemId, input.projectId);
     }
+
+    await assertProjectReferences(this.prisma, input.projectId, [
+      {
+        riskId: input.riskId,
+        assigneeRoleId: input.assigneeRoleId,
+        subProjectId: input.subProjectId,
+      },
+    ]);
+
+    const order =
+      input.order ??
+      nextSiblingOrder(
+        await this.taskRepository.findByProjectId(input.projectId),
+        input.parentId ?? null,
+      );
 
     const id = this.taskRepository.generateId();
     const task = Task.create(
@@ -153,7 +179,7 @@ export class CreateTaskUseCase {
         actualHours: input.actualHours,
         milestone: input.milestone,
         category: input.category,
-        order: input.order,
+        order,
       },
       id,
     );

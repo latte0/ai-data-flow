@@ -6,7 +6,12 @@ import {
   IsInt,
   IsObject,
   IsArray,
+  ArrayMinSize,
+  ArrayMaxSize,
+  Min,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   NodeVerificationDto,
@@ -102,6 +107,69 @@ export class AddIssueNodeRequestDto {
   @IsOptional()
   @IsObject()
   metadata?: Record<string, unknown>;
+}
+
+/**
+ * 一括取り込みの1件（親は同じ配列内の位置で指定する）
+ */
+export class ImportIssueNodeItemDto {
+  @ApiPropertyOptional({
+    example: 0,
+    description: '親の位置（nodes 配列の添字。自分より前であること）。最上位は null',
+    nullable: true,
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  parentIndex?: number | null;
+
+  @ApiProperty({ example: 'オンボーディングが分かりにくい', description: 'ラベル' })
+  @IsString()
+  @MinLength(1, { message: 'ラベルは必須です' })
+  label: string;
+
+  @ApiPropertyOptional({ enum: IssueNodeKindDto, example: 'CAUSE' })
+  @IsOptional()
+  @IsEnum(IssueNodeKindDto)
+  kind?: IssueNodeKindDto;
+
+  @ApiPropertyOptional({ enum: NodeVerificationDto, example: 'NA' })
+  @IsOptional()
+  @IsEnum(NodeVerificationDto)
+  verification?: NodeVerificationDto;
+
+  @ApiPropertyOptional({ enum: NodeRecommendationDto, example: 'NA' })
+  @IsOptional()
+  @IsEnum(NodeRecommendationDto)
+  recommendation?: NodeRecommendationDto;
+
+  @ApiPropertyOptional({ description: '根拠', nullable: true })
+  @IsOptional()
+  @IsString()
+  evidence?: string | null;
+
+  @ApiPropertyOptional({ example: {}, description: 'メタデータ' })
+  @IsOptional()
+  @IsObject()
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * ノード一括取り込みリクエストDTO
+ */
+export class ImportIssueNodesRequestDto {
+  @ApiProperty({ type: [ImportIssueNodeItemDto], description: '親が子より前に来る並び' })
+  @IsArray()
+  @ArrayMinSize(1, { message: '取り込む項目がありません' })
+  @ArrayMaxSize(1000, { message: '一度に取り込めるのは1000件までです' })
+  @ValidateNested({ each: true })
+  @Type(() => ImportIssueNodeItemDto)
+  nodes: ImportIssueNodeItemDto[];
+
+  @ApiPropertyOptional({ description: 'ルートの問い（指定時のみ更新）' })
+  @IsOptional()
+  @IsString()
+  rootQuestion?: string;
 }
 
 /**

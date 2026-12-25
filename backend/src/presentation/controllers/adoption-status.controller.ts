@@ -44,6 +44,12 @@ const ADOPTION_STAGES = [
   'ESTABLISHED',
 ] as const;
 
+// 一覧の並び順。同じ対象の行が重複しているときは、この順で先頭の行を正とする。
+const ROW_ORDER: Prisma.AdoptionStatusOrderByWithRelationInput[] = [
+  { order: 'asc' },
+  { createdAt: 'asc' },
+];
+
 // ========== DTOs ==========
 
 class UpsertAdoptionStatusDto {
@@ -190,7 +196,7 @@ export class AdoptionStatusController {
 
     return this.prisma.adoptionStatus.findMany({
       where: { projectId },
-      orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
+      orderBy: ROW_ORDER,
     });
   }
 
@@ -233,7 +239,7 @@ export class AdoptionStatusController {
 
     // systemId が null の場合 Prisma の複合ユニーク where が使えないため
     // findFirst → update / create で upsert する。
-    // 重複が存在しても常に同じ行を更新するよう createdAt 昇順で先頭を取る。
+    // 重複が存在しても常に同じ行（一覧で先頭に来る行＝画面に出ている行）を更新する。
     // NOTE: systemId IS NULL の行は Postgres の @@unique では重複を防げない
     // （NULL 同士は distinct 扱い）。後続のマイグレーションフェーズで部分
     // ユニークインデックス (project_id, stakeholder_id) WHERE system_id IS NULL
@@ -241,7 +247,7 @@ export class AdoptionStatusController {
     const findExisting = () =>
       this.prisma.adoptionStatus.findFirst({
         where: { projectId, stakeholderId: dto.stakeholderId, systemId },
-        orderBy: { createdAt: 'asc' },
+        orderBy: ROW_ORDER,
         select: { id: true },
       });
 

@@ -10,6 +10,8 @@ import {
   EntityNotFoundError,
   ForbiddenError,
 } from '../../../domain';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
 import {
   ProjectAccessService,
   AccessPrincipal,
@@ -40,6 +42,7 @@ export class UpdateSystemUseCase {
     @Inject(ORGANIZATION_REPOSITORY)
     private readonly organizationRepository: OrganizationRepository,
     private readonly projectAccess: ProjectAccessService,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: UpdateSystemInput): Promise<SystemOutput> {
@@ -67,6 +70,10 @@ export class UpdateSystemUseCase {
       system.projectId,
       'edit',
     );
+
+    await assertProjectReferences(this.prisma, system.projectId, [
+      { subProjectId: input.subProjectId },
+    ]);
 
     system.update({
       name: input.name,

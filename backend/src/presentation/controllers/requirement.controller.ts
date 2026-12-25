@@ -11,8 +11,20 @@ import {
   HttpStatus,
   UseGuards,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
-import { IsString, IsOptional, IsNumber } from 'class-validator';
+import {
+  ApiTags,
+  ApiOperation,
+  ApiBearerAuth,
+  ApiPropertyOptional,
+  ApiQuery,
+} from '@nestjs/swagger';
+import { IsString, IsOptional, IsNumber, IsEnum } from 'class-validator';
+import {
+  Prisma,
+  RequirementPriority,
+  RequirementStatus,
+  RequirementType,
+} from '@prisma/client';
 import { PrismaService } from '../../infrastructure/persistence/prisma/prisma.service';
 import { ClaudeService, RequirementParseResult } from '../../infrastructure/services/claude.service';
 import { CompanyKeyService } from '../../infrastructure/services/company-key.service';
@@ -21,9 +33,35 @@ import { CurrentUser, CurrentUserPayload } from '../decorators';
 import { ProjectScopedAccess } from '../decorators/project-scoped-access.decorator';
 import { ProjectAccessGuard } from '../guards/project-access.guard';
 import { ProjectAccessService } from '../../infrastructure/services/project-access.service';
+import {
+  buildRequirementTree,
+  formatRequirementCode,
+  nextRequirementNumber,
+} from './requirement-tree.util';
+
+/** 要求に付ける業務フロー・CRUD の紐付け（一覧・詳細で共通） */
+const MAPPINGS_INCLUDE = {
+  flowMappings: {
+    include: {
+      flow: true,
+      flowNode: true,
+    },
+  },
+  crudMappings: {
+    include: {
+      crudMapping: {
+        include: {
+          column: {
+            include: { table: true },
+          },
+        },
+      },
+    },
+  },
+} satisfies Prisma.RequirementInclude;
 
 // DTOs
-class CreateRequirementDto {
+export class CreateRequirementDto {
   @IsString()
   projectId: string;
 
@@ -42,20 +80,23 @@ class CreateRequirementDto {
   @IsString()
   originalText?: string;
 
+  @ApiPropertyOptional({ enum: RequirementType })
   @IsOptional()
-  @IsString()
-  type?: string;
+  @IsEnum(RequirementType)
+  type?: RequirementType;
 
+  @ApiPropertyOptional({ enum: RequirementPriority })
   @IsOptional()
-  @IsString()
-  priority?: string;
+  @IsEnum(RequirementPriority)
+  priority?: RequirementPriority;
 
+  @ApiPropertyOptional({ enum: RequirementStatus })
   @IsOptional()
-  @IsString()
-  status?: string;
+  @IsEnum(RequirementStatus)
+  status?: RequirementStatus;
 }
 
-class UpdateRequirementDto {
+export class UpdateRequirementDto {
   @IsOptional()
   @IsString()
   title?: string;
@@ -64,17 +105,20 @@ class UpdateRequirementDto {
   @IsString()
   description?: string;
 
+  @ApiPropertyOptional({ enum: RequirementType })
   @IsOptional()
-  @IsString()
-  type?: string;
+  @IsEnum(RequirementType)
+  type?: RequirementType;
 
+  @ApiPropertyOptional({ enum: RequirementPriority })
   @IsOptional()
-  @IsString()
-  priority?: string;
+  @IsEnum(RequirementPriority)
+  priority?: RequirementPriority;
 
+  @ApiPropertyOptional({ enum: RequirementStatus })
   @IsOptional()
-  @IsString()
-  status?: string;
+  @IsEnum(RequirementStatus)
+  status?: RequirementStatus;
 
   @IsOptional()
   @IsNumber()
@@ -139,56 +183,37 @@ export class RequirementController {
       select: { projectId: true },
     });
     if (!row) {
-      throw new HttpException('Requirement not found', HttpStatus.NOT_FOUND);
+      throw new HttpException('要求が見つかりません', HttpStatus.NOT_FOUND);
     }
     await this.projectAccess.assertPrincipalAccess(principal, row.projectId, required);
     return { projectId: row.projectId };
   }
 
   @Get('project/:projectId')
+  @ApiQuery({ name: 'parentId', required: false })
   @ApiOperation({ summary: 'プロジェクトの要求一覧を取得' })
   async getByProjectId(
     @Param('projectId') projectId: string,
     @Query('parentId') parentId?: string,
   ) {
-    const where: any = { projectId };
-    if (parentId === 'null' || parentId === undefined) {
-      where.parentId = null;
-    } else if (parentId) {
-      where.parentId = parentId;
-    }
+    const tree = await this.loadTree(projectId);
+    const parent =
+      parentId === 'null' || parentId === undefined || parentId === ''
+        ? null
+        : parentId;
+    return [...tree.values()]
+      .filter((r) => r.parentId === parent)
+      .map((r) => this.toResponse(r));
+  }
 
-    const requirements = await this.prisma.requirement.findMany({
-      where,
-      include: {
-        children: {
-          include: {
-            children: true,
-          },
-          orderBy: { order: 'asc' },
-        },
-        flowMappings: {
-          include: {
-            flow: true,
-            flowNode: true,
-          },
-        },
-        crudMappings: {
-          include: {
-            crudMapping: {
-              include: {
-                column: {
-                  include: { table: true },
-                },
-              },
-            },
-          },
-        },
-      },
-      orderBy: { order: 'asc' },
+  /** プロジェクトの全要求を、深さの制限なく入れ子にして id で引けるようにする。 */
+  private async loadTree(projectId: string) {
+    const rows = await this.prisma.requirement.findMany({
+      where: { projectId },
+      include: MAPPINGS_INCLUDE,
+      orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
     });
-
-    return requirements.map((r) => this.toResponse(r));
+    return buildRequirementTree(rows);
   }
 
   @Get(':id')
@@ -197,42 +222,20 @@ export class RequirementController {
     @CurrentUser() user: CurrentUserPayload,
     @Param('id') id: string,
   ) {
-    await this.assertRequirementAccess(id, user, 'view');
-    const requirement = await this.prisma.requirement.findUnique({
-      where: { id },
-      include: {
-        parent: true,
-        children: {
-          include: {
-            children: true,
-          },
-          orderBy: { order: 'asc' },
-        },
-        flowMappings: {
-          include: {
-            flow: true,
-            flowNode: true,
-          },
-        },
-        crudMappings: {
-          include: {
-            crudMapping: {
-              include: {
-                column: {
-                  include: { table: true },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
+    const { projectId } = await this.assertRequirementAccess(id, user, 'view');
+    const requirement = (await this.loadTree(projectId)).get(id);
 
     if (!requirement) {
-      throw new HttpException('Requirement not found', HttpStatus.NOT_FOUND);
+      throw new HttpException('要求が見つかりません', HttpStatus.NOT_FOUND);
     }
 
-    return this.toResponse(requirement);
+    const parent = requirement.parentId
+      ? await this.prisma.requirement.findUnique({
+          where: { id: requirement.parentId },
+        })
+      : null;
+
+    return this.toResponse({ ...requirement, parent });
   }
 
   @Post()
@@ -242,52 +245,34 @@ export class RequirementController {
     @Body() dto: CreateRequirementDto,
   ) {
     await this.projectAccess.assertPrincipalAccess(user, dto.projectId, 'edit');
-    // 親要求がある場合はdepthを計算
-    let depth = 0;
-    if (dto.parentId) {
-      const parent = await this.prisma.requirement.findUnique({
-        where: { id: dto.parentId },
-      });
-      if (parent) {
-        depth = parent.depth + 1;
-      }
-    }
+    const depth = await this.resolveChildDepth(dto.projectId, dto.parentId);
 
-    // orderを計算（同じ親の中での順番）
-    const siblings = await this.prisma.requirement.count({
-      where: {
-        projectId: dto.projectId,
-        parentId: dto.parentId || null,
-      },
-    });
-
-    // 要求番号を生成
-    const reqCount = await this.prisma.requirement.count({
-      where: { projectId: dto.projectId },
-    });
-    const code = `REQ-${String(reqCount + 1).padStart(3, '0')}`;
-
-    const requirement = await this.prisma.requirement.create({
-      data: {
-        id: uuid(),
-        projectId: dto.projectId,
-        parentId: dto.parentId,
-        depth,
-        order: siblings,
-        code,
-        title: dto.title,
-        description: dto.description,
-        originalText: dto.originalText,
-        type: (dto.type as any) || 'FUNCTIONAL',
-        priority: (dto.priority as any) || 'MEDIUM',
-        status: (dto.status as any) || 'DRAFT',
-      },
-      include: {
-        children: true,
-        flowMappings: true,
-        crudMappings: true,
-      },
-    });
+    const requirement = await this.withNumbering(
+      dto.projectId,
+      dto.parentId ?? null,
+      (tx, numbering) =>
+        tx.requirement.create({
+          data: {
+            id: uuid(),
+            projectId: dto.projectId,
+            parentId: dto.parentId || null,
+            depth,
+            order: numbering.order,
+            code: formatRequirementCode(numbering.number),
+            title: dto.title,
+            description: dto.description,
+            originalText: dto.originalText,
+            type: dto.type || 'FUNCTIONAL',
+            priority: dto.priority || 'MEDIUM',
+            status: dto.status || 'DRAFT',
+          },
+          include: {
+            children: true,
+            flowMappings: true,
+            crudMappings: true,
+          },
+        }),
+    );
 
     return this.toResponse(requirement);
   }
@@ -305,9 +290,9 @@ export class RequirementController {
       data: {
         title: dto.title,
         description: dto.description,
-        type: dto.type as any,
-        priority: dto.priority as any,
-        status: dto.status as any,
+        type: dto.type,
+        priority: dto.priority,
+        status: dto.status,
         order: dto.order,
       },
       include: {
@@ -340,6 +325,8 @@ export class RequirementController {
     @Body() dto: ParseRequirementsDto,
   ) {
     await this.projectAccess.assertPrincipalAccess(user, dto.projectId, 'edit');
+    // 保存先の親が不正なら、AI を呼ぶ前に止める
+    const depth = await this.resolveChildDepth(dto.projectId, dto.parentId);
     // APIキーを取得（会社(Organization)キー > ユーザー設定 > 環境変数）
     const apiKey = await this.companyKeyService.resolveForProject(
       dto.projectId,
@@ -359,12 +346,18 @@ export class RequirementController {
       userId: user.id,
     });
 
-    // 解析結果をDBに保存
-    const savedRequirements = await this.saveRequirements(
-      result.requirements,
+    // 解析結果をDBに保存（途中で失敗したら全件取り消す）
+    const savedRequirements = await this.withNumbering(
       dto.projectId,
-      dto.parentId,
-      dto.text,
+      dto.parentId ?? null,
+      (tx, numbering) =>
+        this.saveRequirements(tx, result.requirements, {
+          projectId: dto.projectId,
+          parentId: dto.parentId || null,
+          originalText: dto.text,
+          depth,
+          numbering,
+        }),
     );
 
     return {
@@ -385,7 +378,7 @@ export class RequirementController {
     });
 
     if (!requirement) {
-      throw new HttpException('Requirement not found', HttpStatus.NOT_FOUND);
+      throw new HttpException('要求が見つかりません', HttpStatus.NOT_FOUND);
     }
 
     await this.projectAccess.assertPrincipalAccess(
@@ -557,35 +550,87 @@ export class RequirementController {
 
   // ========== Private Methods ==========
 
-  private async saveRequirements(
-    requirements: RequirementParseResult['requirements'],
+  /** 親要求の下に置くときの depth。親が同じプロジェクトに無ければ 404。 */
+  private async resolveChildDepth(
     projectId: string,
     parentId: string | undefined,
-    originalText: string,
-    depth: number = 0,
+  ): Promise<number> {
+    if (!parentId) return 0;
+    const parent = await this.prisma.requirement.findUnique({
+      where: { id: parentId },
+      select: { projectId: true, depth: true },
+    });
+    if (!parent || parent.projectId !== projectId) {
+      throw new HttpException('親要求が見つかりません', HttpStatus.NOT_FOUND);
+    }
+    return parent.depth + 1;
+  }
+
+  /**
+   * 次の要求番号と表示順を決めて保存する。
+   * code には一意制約が無いため、同時に作成しても番号が重ならないよう
+   * プロジェクト単位のロックを取ってから採番し、保存まで同じトランザクションで行う。
+   */
+  private withNumbering<T>(
+    projectId: string,
+    parentId: string | null,
+    save: (
+      tx: Prisma.TransactionClient,
+      numbering: { number: number; order: number },
+    ) => Promise<T>,
+  ): Promise<T> {
+    return this.prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRawUnsafe(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          `requirement-code:${projectId}`,
+        );
+        const rows = await tx.requirement.findMany({
+          where: { projectId },
+          select: { code: true, parentId: true, order: true },
+        });
+        return save(tx, {
+          number: nextRequirementNumber(rows.map((r) => r.code)),
+          order: rows
+            .filter((r) => r.parentId === (parentId || null))
+            .reduce((max, r) => Math.max(max, r.order + 1), 0),
+        });
+      },
+      { timeout: 30_000 },
+    );
+  }
+
+  private async saveRequirements(
+    tx: Prisma.TransactionClient,
+    requirements: RequirementParseResult['requirements'],
+    ctx: {
+      projectId: string;
+      parentId: string | null;
+      /** 最上位の要求にだけ残す原文 */
+      originalText: string | null;
+      depth: number;
+      /** 次の番号と、この階層の先頭の表示順 */
+      numbering: { number: number; order: number };
+    },
   ): Promise<any[]> {
     const saved: any[] = [];
 
     for (let i = 0; i < requirements.length; i++) {
       const req = requirements[i];
+      const code = formatRequirementCode(ctx.numbering.number);
+      ctx.numbering.number += 1;
 
-      // 要求番号を生成
-      const reqCount = await this.prisma.requirement.count({
-        where: { projectId },
-      });
-      const code = `REQ-${String(reqCount + 1).padStart(3, '0')}`;
-
-      const created = await this.prisma.requirement.create({
+      const created = await tx.requirement.create({
         data: {
           id: uuid(),
-          projectId,
-          parentId: parentId || null,
-          depth,
-          order: i,
+          projectId: ctx.projectId,
+          parentId: ctx.parentId,
+          depth: ctx.depth,
+          order: ctx.numbering.order + i,
           code,
           title: req.title,
           description: req.description,
-          originalText: depth === 0 ? originalText : null,
+          originalText: ctx.originalText,
           type: req.type,
           priority: req.priority,
           status: 'DRAFT',
@@ -595,13 +640,15 @@ export class RequirementController {
       // 子要求を再帰的に保存
       let children: any[] = [];
       if (req.children && req.children.length > 0) {
-        children = await this.saveRequirements(
-          req.children,
-          projectId,
-          created.id,
-          originalText,
-          depth + 1,
-        );
+        const numbering = { number: ctx.numbering.number, order: 0 };
+        children = await this.saveRequirements(tx, req.children, {
+          projectId: ctx.projectId,
+          parentId: created.id,
+          originalText: null,
+          depth: ctx.depth + 1,
+          numbering,
+        });
+        ctx.numbering.number = numbering.number;
       }
 
       saved.push({

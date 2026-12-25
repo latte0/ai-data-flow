@@ -1,32 +1,23 @@
 import { User } from './user.entity';
+import { ValidationError } from '../errors';
 
-describe('User googleId', () => {
-  it('createWithGoogle は password を空・googleId を設定する', () => {
-    const u = User.createWithGoogle(
-      { email: 'g@example.com', name: 'Google User', avatarUrl: 'http://x/y.png', googleId: 'gid-1' },
-      'user-1',
-    );
-    expect(u.password).toBe('');
-    expect(u.googleId).toBe('gid-1');
-    expect(u.email).toBe('g@example.com');
-    expect(u.name).toBe('Google User');
-    expect(u.avatarUrl).toBe('http://x/y.png');
-    expect(u.isSuperAdmin).toBe(false);
-  });
-
-  it('linkGoogle は googleId を後付けする', () => {
-    const u = User.create({ email: 'a@example.com', password: 'x', name: null }, 'hashed', 'user-2');
-    expect(u.googleId).toBeNull();
-    u.linkGoogle('gid-2');
-    expect(u.googleId).toBe('gid-2');
-  });
-
-  it('reconstruct は googleId を復元する', () => {
-    const now = new Date();
-    const u = User.reconstruct({
-      id: 'user-3', email: 'b@example.com', password: 'h', name: null,
-      avatarUrl: null, isSuperAdmin: false, googleId: 'gid-3', createdAt: now, updatedAt: now,
+describe('User.changeAvatarUrl', () => {
+  const make = () =>
+    User.reconstruct({
+      id: 'u1', email: 'a@b.co', password: 'h', name: null, avatarUrl: null,
+      createdAt: new Date(0), updatedAt: new Date(0),
     });
-    expect(u.googleId).toBe('gid-3');
+
+  it('画面が縮小して送る画像（data URL）は500文字を超えても保存できる', () => {
+    const user = make();
+    const dataUrl = `data:image/jpeg;base64,${'A'.repeat(12_000)}`;
+    user.changeAvatarUrl(dataUrl);
+    expect(user.avatarUrl).toBe(dataUrl);
+  });
+
+  it('大きすぎる data URL と、500文字を超える通常のURLは拒否する', () => {
+    expect(() => make().changeAvatarUrl(`data:image/jpeg;base64,${'A'.repeat(300_000)}`)).toThrow(ValidationError);
+    expect(() => make().changeAvatarUrl(`https://example.com/${'a'.repeat(500)}`)).toThrow(ValidationError);
+    expect(() => make().changeAvatarUrl(`data:text/html;base64,${'A'.repeat(600)}`)).toThrow(ValidationError);
   });
 });

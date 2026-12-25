@@ -3,6 +3,8 @@ import {
   TobeRoadmap,
   ITobeRoadmapRepository,
   TOBE_ROADMAP_REPOSITORY,
+  ITobeVisionRepository,
+  TOBE_VISION_REPOSITORY,
   ProjectRepository,
   PROJECT_REPOSITORY,
   OrganizationRepository,
@@ -10,6 +12,8 @@ import {
   EntityNotFoundError,
   ForbiddenError,
 } from '../../../domain';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
 
 export interface CreateTobeRoadmapInput {
   userId: string;
@@ -61,6 +65,24 @@ export function toTobeRoadmapOutput(
   };
 }
 
+/** 領域・あるべき姿が同じプロジェクトのものか確かめる（未指定・null は対象外）。 */
+export async function assertTobeRoadmapReferences(
+  prisma: PrismaService,
+  tobeVisionRepository: ITobeVisionRepository,
+  projectId: string,
+  refs: { subProjectId?: string | null; tobeVisionId?: string | null },
+): Promise<void> {
+  await assertProjectReferences(prisma, projectId, [
+    { subProjectId: refs.subProjectId },
+  ]);
+  if (refs.tobeVisionId) {
+    const vision = await tobeVisionRepository.findById(refs.tobeVisionId);
+    if (vision?.projectId !== projectId) {
+      throw new EntityNotFoundError('TobeVision', refs.tobeVisionId);
+    }
+  }
+}
+
 /**
  * TOBEロードマップ作成ユースケース
  */
@@ -73,6 +95,9 @@ export class CreateTobeRoadmapUseCase {
     private readonly projectRepository: ProjectRepository,
     @Inject(ORGANIZATION_REPOSITORY)
     private readonly organizationRepository: OrganizationRepository,
+    @Inject(TOBE_VISION_REPOSITORY)
+    private readonly tobeVisionRepository: ITobeVisionRepository,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: CreateTobeRoadmapInput): Promise<TobeRoadmapOutput> {
@@ -90,6 +115,13 @@ export class CreateTobeRoadmapUseCase {
     if (!isMember) {
       throw new ForbiddenError('You are not a member of this organization');
     }
+
+    await assertTobeRoadmapReferences(
+      this.prisma,
+      this.tobeVisionRepository,
+      input.projectId,
+      input,
+    );
 
     // 3. ID生成
     const id = this.tobeRoadmapRepository.generateId();

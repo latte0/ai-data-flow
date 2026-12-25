@@ -26,6 +26,7 @@ import {
   ApiProperty,
   ApiQuery,
   ApiConsumes,
+  PickType,
 } from '@nestjs/swagger';
 import {
   IsString,
@@ -34,14 +35,22 @@ import {
   IsNumber,
   IsIn,
   IsDateString,
+  IsArray,
+  IsBoolean,
+  ArrayMinSize,
+  ArrayMaxSize,
+  ValidateNested,
   Min,
   Max,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import {
   CreateTaskUseCase,
   GetTasksUseCase,
   GetTaskUseCase,
   UpdateTaskUseCase,
+  BulkUpdateTasksUseCase,
+  SetTaskBaselineUseCase,
   DeleteTaskUseCase,
   AddTaskDependencyUseCase,
   RemoveTaskDependencyUseCase,
@@ -54,7 +63,14 @@ import {
   TaskListOutput,
   TaskDependencyOutput,
 } from '../../application';
-import { TaskStatus, TaskPriority, TaskIssueType } from '../../domain';
+import {
+  TASK_DEPENDENCY_TYPES,
+  TaskDependencyType,
+  TaskIssueType,
+  TaskPriority,
+  TaskStatus,
+  toJstDay,
+} from '../../domain';
 import {
   CurrentUser,
   CurrentUserPayload,
@@ -77,13 +93,6 @@ const TASK_ISSUE_TYPES: TaskIssueType[] = [
   'BUG',
   'OTHER',
 ];
-
-/** ISO 文字列 (YYYY-MM-DD or full ISO) を Date に変換。空/未指定はそのまま返す。 */
-function toDate(value?: string | null): Date | null | undefined {
-  if (value === undefined) return undefined;
-  if (value === null || value === '') return null;
-  return new Date(value);
-}
 
 // ========== DTOs ==========
 
@@ -218,7 +227,7 @@ class CreateTaskDto {
   gapItemId?: string | null;
 
   @ApiProperty({
-    description: '開始日（ISO文字列）',
+    description: '開始日（YYYY-MM-DD。日時は日本時間の日付に直す）',
     required: false,
     nullable: true,
     example: '2026-06-01',
@@ -228,7 +237,7 @@ class CreateTaskDto {
   startDate?: string | null;
 
   @ApiProperty({
-    description: '期限日（ISO文字列）',
+    description: '期限日（YYYY-MM-DD。日時は日本時間の日付に直す）',
     required: false,
     nullable: true,
     example: '2026-06-30',
@@ -415,7 +424,7 @@ class UpdateTaskDto {
   gapItemId?: string | null;
 
   @ApiProperty({
-    description: '開始日（ISO文字列）',
+    description: '開始日（YYYY-MM-DD。日時は日本時間の日付に直す）',
     required: false,
     nullable: true,
   })
@@ -424,7 +433,7 @@ class UpdateTaskDto {
   startDate?: string | null;
 
   @ApiProperty({
-    description: '期限日（ISO文字列）',
+    description: '期限日（YYYY-MM-DD。日時は日本時間の日付に直す）',
     required: false,
     nullable: true,
   })
@@ -472,12 +481,78 @@ class UpdateTaskDto {
   order?: number;
 }
 
-class AddDependencyDto {
+/** 一括更新で変えられる項目（計画・分類まわり）。検証規則は UpdateTaskDto と同じ。 */
+class BulkTaskUpdateItemDto extends PickType(UpdateTaskDto, [
+  'parentId',
+  'status',
+  'priority',
+  'issueType',
+  'epicId',
+  'storyPoints',
+  'sprint',
+  'assigneeName',
+  'assigneeRoleId',
+  'subProjectId',
+  'startDate',
+  'dueDate',
+  'progress',
+  'milestone',
+  'category',
+  'order',
+] as const) {
+  @ApiProperty({ description: 'タスクID' })
+  @IsString()
+  id: string;
+}
+
+class BulkUpdateTasksDto {
+  @ApiProperty({ type: [BulkTaskUpdateItemDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(1000)
+  @ValidateNested({ each: true })
+  @Type(() => BulkTaskUpdateItemDto)
+  updates: BulkTaskUpdateItemDto[];
+}
+
+class SetBaselineDto {
   @ApiProperty({
-    description: '先行タスクID（このタスクが終わってから本タスクを開始する）',
+    description: '対象のタスクID（省略でプロジェクト全体）',
+    type: [String],
+    required: false,
   })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  taskIds?: string[];
+
+  @ApiProperty({ description: 'true でベースラインを消す', required: false })
+  @IsOptional()
+  @IsBoolean()
+  clear?: boolean;
+}
+
+class AddDependencyDto {
+  @ApiProperty({ description: '先行タスクID' })
   @IsString()
   predecessorId: string;
+
+  @ApiProperty({
+    description:
+      '依存タイプ。FS=先行の終了後に開始（既定） / SS=先行の開始後に開始 / FF=先行の終了後に終了 / SF=先行の開始後に終了',
+    enum: TASK_DEPENDENCY_TYPES,
+    required: false,
+  })
+  @IsOptional()
+  @IsIn(TASK_DEPENDENCY_TYPES)
+  type?: TaskDependencyType;
+
+  @ApiProperty({ description: 'ラグ（日）。負値は前倒し', required: false })
+  @IsOptional()
+  @IsInt()
+  @Min(-365)
+  @Max(365)
+  lagDays?: number;
 }
 
 class ImportBacklogDto {
@@ -516,6 +591,8 @@ export class TaskController {
   constructor(
     private readonly getTasksUseCase: GetTasksUseCase,
     private readonly createTaskUseCase: CreateTaskUseCase,
+    private readonly bulkUpdateTasksUseCase: BulkUpdateTasksUseCase,
+    private readonly setTaskBaselineUseCase: SetTaskBaselineUseCase,
     private readonly generateTasksFromIssueTreeUseCase: GenerateTasksFromIssueTreeUseCase,
     private readonly importBacklogTasksUseCase: ImportBacklogTasksUseCase,
     private readonly importJiraTasksUseCase: ImportJiraTasksUseCase,
@@ -580,14 +657,55 @@ export class TaskController {
       subProjectId: dto.subProjectId,
       riskId: dto.riskId,
       gapItemId: dto.gapItemId,
-      startDate: toDate(dto.startDate),
-      dueDate: toDate(dto.dueDate),
+      startDate: toJstDay(dto.startDate),
+      dueDate: toJstDay(dto.dueDate),
       progress: dto.progress,
       estimatedHours: dto.estimatedHours,
       actualHours: dto.actualHours,
       milestone: dto.milestone,
       category: dto.category,
       order: dto.order,
+    });
+  }
+
+  @Put('bulk')
+  @ApiOperation({
+    summary: 'タスクの一括更新（並べ替え・日程ずらし・複数選択の編集）。全タスクを返す',
+  })
+  @ApiParam({ name: 'projectId', description: 'プロジェクトID' })
+  async bulkUpdate(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('projectId') projectId: string,
+    @Body() dto: BulkUpdateTasksDto,
+  ): Promise<{ tasks: TaskOutput[] }> {
+    const tasks = await this.bulkUpdateTasksUseCase.execute({
+      userId: user.id,
+      principal: user,
+      projectId,
+      updates: dto.updates.map((u) => ({
+        ...u,
+        startDate: toJstDay(u.startDate),
+        dueDate: toJstDay(u.dueDate),
+      })),
+    });
+    return { tasks };
+  }
+
+  @Post('baseline')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: '現在の日程をベースライン（計画の基準）として記録 / 消去' })
+  @ApiParam({ name: 'projectId', description: 'プロジェクトID' })
+  async setBaseline(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('projectId') projectId: string,
+    @Body() dto: SetBaselineDto,
+  ): Promise<{ updated: number }> {
+    return this.setTaskBaselineUseCase.execute({
+      userId: user.id,
+      principal: user,
+      projectId,
+      taskIds: dto.taskIds,
+      clear: dto.clear,
     });
   }
 
@@ -624,12 +742,12 @@ export class TaskController {
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary:
-      'Backlog（nulab）課題CSVの取り込み（2パスで親課題キー→parentIdを解決）',
+      'Backlog（nulab）課題CSVの取り込み（課題キーで照合して作成 / 更新。親課題キー→parentIdを解決）',
   })
   @ApiParam({ name: 'projectId', description: 'プロジェクトID' })
   @ApiResponse({
     status: 201,
-    description: '取り込み完了（created / skipped / errors を返す）',
+    description: '取り込み完了（created / updated / skipped / errors を返す）',
   })
   @ApiResponse({ status: 403, description: '権限がありません' })
   @ApiResponse({ status: 404, description: 'プロジェクトが見つかりません' })
@@ -779,8 +897,8 @@ export class TaskByIdController {
       subProjectId: dto.subProjectId,
       riskId: dto.riskId,
       gapItemId: dto.gapItemId,
-      startDate: toDate(dto.startDate),
-      dueDate: toDate(dto.dueDate),
+      startDate: toJstDay(dto.startDate),
+      dueDate: toJstDay(dto.dueDate),
       progress: dto.progress,
       estimatedHours: dto.estimatedHours,
       actualHours: dto.actualHours,
@@ -827,6 +945,8 @@ export class TaskByIdController {
       principal: user,
       successorId: id,
       predecessorId: dto.predecessorId,
+      type: dto.type,
+      lagDays: dto.lagDays,
     });
   }
 

@@ -4,6 +4,7 @@ import { ApiKeyRole } from '@prisma/client';
 import { IsBoolean, IsOptional, IsString } from 'class-validator';
 import { PrismaService } from '../../infrastructure/persistence/prisma/prisma.service';
 import { CryptoService } from '../../infrastructure/services/crypto.service';
+import { assertSafeOutboundUrl } from '../../infrastructure/services/url-safety';
 import { CurrentUser, CurrentUserPayload } from '../decorators/current-user.decorator';
 import { ForbiddenError, ValidationError } from '../../domain';
 
@@ -107,6 +108,14 @@ export class IproBotConnectionController {
       throw new ValidationError('ゲートウェイURLを変更する場合は apiToken の再入力が必要です');
     }
 
+    if (dto.baseUrl && dto.baseUrl !== existing?.baseUrl) {
+      try {
+        await assertSafeOutboundUrl(dto.baseUrl);
+      } catch (e) {
+        throw new ValidationError(`ゲートウェイURLを使えません: ${(e as Error).message}`);
+      }
+    }
+
     const tokenUpdate = dto.apiToken ? { apiTokenEnc: this.crypto.encrypt(dto.apiToken) } : {};
     const saved = await this.prisma.iproBotConnection.upsert({
       where: { organizationId },
@@ -137,10 +146,16 @@ export class IproBotConnectionController {
     const conn = await this.prisma.iproBotConnection.findUnique({ where: { organizationId } });
     if (!conn) return { ok: false, error: '未設定です' };
     try {
+      // 送信直前にも宛先を確かめ、リダイレクトは追わない（トークンを別の宛先へ送らないため）。
+      await assertSafeOutboundUrl(conn.baseUrl);
       const res = await fetch(`${conn.baseUrl.replace(/\/$/, '')}/api/ai/health`, {
         headers: { Authorization: `Bearer ${this.crypto.decrypt(conn.apiTokenEnc)}` },
         signal: AbortSignal.timeout(10_000),
+        redirect: 'manual',
       });
+      if (res.status >= 300 && res.status < 400) {
+        return { ok: false, error: `HTTP ${res.status}: 別のURLへリダイレクトされました。移動先のURLを登録してください` };
+      }
       if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
       const data = (await res.json()) as { ok?: boolean; companyId?: string };
       return { ok: true, detail: `companyId=${data.companyId ?? '不明'}` };

@@ -150,7 +150,7 @@ export class IproChatHistoryService {
     const selected = await this.prisma.iproActivityMessage.findFirst({
       where: { id: messageId, projectId },
     });
-    if (!selected) throw new NotFoundException('chat message not found');
+    if (!selected) throw new NotFoundException('メッセージが見つかりません');
 
     const [beforeDescending, after] = await Promise.all([
       this.prisma.iproActivityMessage.findMany({
@@ -264,7 +264,7 @@ export class IproChatHistoryService {
       if (typeof decoded.id !== 'string' || Number.isNaN(occurredAt.getTime())) throw new Error();
       return { occurredAt, id: decoded.id };
     } catch {
-      throw new BadRequestException('invalid chat history cursor');
+      throw new BadRequestException('cursor の値が正しくありません');
     }
   }
 }

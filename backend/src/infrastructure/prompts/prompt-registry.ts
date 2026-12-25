@@ -8,14 +8,10 @@
  * UI に表示する。未定義の {{...}} はそのまま残る）。
  */
 
-export const PROMPT_ALLOWED_MODELS = [
-  'claude-haiku-4-5',
-  'claude-sonnet-4-6',
-  'claude-opus-4-8',
-  'claude-fable-5',
-] as const;
+import { CLAUDE_MODEL_IDS } from '../services/llm-models';
 
-export type PromptAllowedModel = (typeof PROMPT_ALLOWED_MODELS)[number];
+/** プロンプトごとに選べるモデル（一覧の正本は llm-models.ts）。 */
+export const PROMPT_ALLOWED_MODELS = CLAUDE_MODEL_IDS;
 
 export const PROMPT_MAX_LENGTH = 20_000;
 
@@ -34,7 +30,7 @@ export interface PromptDefinition {
   category: string;
   /** 既定モデルを上書きする環境変数名（運用互換のため。未設定なら fallbackModel） */
   modelEnvVar?: string;
-  fallbackModel: PromptAllowedModel;
+  fallbackModel: string;
   defaultSystemPrompt: string;
   /** 実行時に {{name}} が置換される変数 */
   variables?: readonly PromptVariableDefinition[];
@@ -150,6 +146,7 @@ erDiagram / classDiagram / flowchart のいずれの Mermaid でも対応する�
 4. 多重度記法がある場合は cardinality に反映する：
    - "||--||"（1対1）→ "ONE_TO_ONE"
    - "||--o{" / "||--|{"（1対多）→ "ONE_TO_MANY"
+   - "}o--||" / "}|--||"（多対1）→ source と target を入れ替えて "ONE_TO_MANY"（必ず「1」の側を source にする）
    - "}o--o{" / "}|--|{"（多対多）→ "MANY_TO_MANY"
    - 判断できなければ cardinality は省略してよい。
 5. 関係/エッジにラベル（例: erの関係ラベル、flowchart の -->|label|）があれば label に入れる。
@@ -423,7 +420,7 @@ export const PROMPT_DEFINITIONS: readonly PromptDefinition[] = [
   {
     key: 'knowledge-extract',
     label: 'ナレッジグラフ抽出',
-    description: '文書（PDF・画像・テキスト）から要約・タグ・実体・関係を抽出するときに使います。モデルはナレッジ設定の既定モデルが優先されます。',
+    description: '文書（PDF・画像・テキスト）から要約・タグ・実体・関係を抽出するときに使います。バッチ取り込みでは、取り込みごとに別のモデルも選べます。',
     category: 'ナレッジ',
     modelEnvVar: 'EXTRACTION_MODEL',
     fallbackModel: 'claude-sonnet-4-6',
@@ -438,7 +435,7 @@ export const PROMPT_DEFINITIONS: readonly PromptDefinition[] = [
   {
     key: 'page-transcribe',
     label: 'ページ全文転記',
-    description: 'PDF・画像ページの文字を忠実に全文書き起こすときに使います。モデルはナレッジ設定の既定モデルが優先されます。',
+    description: 'PDF・画像ページの文字を忠実に全文書き起こすときに使います。バッチ取り込みでは、取り込みごとに別のモデルも選べます。',
     category: 'ナレッジ',
     modelEnvVar: 'EXTRACTION_MODEL',
     fallbackModel: 'claude-sonnet-4-6',

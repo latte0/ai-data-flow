@@ -6,6 +6,7 @@ import {
   ROLE_REPOSITORY,
   EntityNotFoundError,
 } from '../../../domain';
+import { RoleNameTakenError } from './role-name-taken.error';
 
 export interface UpdateRoleInput {
   id: string;
@@ -85,6 +86,10 @@ export class UpdateRoleUseCase {
     // 2. ドメインロジック適用
     if (input.name !== undefined) {
       role.changeName(input.name);
+      const sameName = await this.roleRepository.findByProjectIdAndName(role.projectId, role.name);
+      if (sameName && sameName.id !== role.id) {
+        throw new RoleNameTakenError(role.name);
+      }
     }
     if (input.type !== undefined) {
       role.changeType(input.type);

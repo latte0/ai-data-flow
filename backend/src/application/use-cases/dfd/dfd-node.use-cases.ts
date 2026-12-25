@@ -12,6 +12,8 @@ import { authorizeDiagram } from './dfd-authz';
 import { AccessPrincipal, ProjectAccessService } from '../../../infrastructure/services/project-access.service';
 import { DfdNodeOutput, toDfdNodeOutput } from './dfd.output';
 import { DiagramCleanupService } from '../../../infrastructure/knowledge/diagram-cleanup.service';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
 
 /** dataObjectId の参照先が存在し、図と同一プロジェクトに属することを検証する */
 async function assertDataObjectInProject(
@@ -49,10 +51,14 @@ export class AddDfdNodeUseCase {
     @Inject(PROJECT_REPOSITORY) private readonly projectRepo: ProjectRepository,
     @Inject(ORGANIZATION_REPOSITORY) private readonly orgRepo: OrganizationRepository,
     private readonly projectAccess: ProjectAccessService,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: AddDfdNodeInput): Promise<DfdNodeOutput> {
     const diagram = await authorizeDiagram(this.repo, this.projectRepo, this.orgRepo, input.diagramId, input.principal, this.projectAccess, 'edit');
+    await assertProjectReferences(this.prisma, diagram.projectId, [
+      { flowId: input.refFlowId, flowNodeId: input.refNodeId },
+    ]);
     let dataObjectId = input.dataObjectId ?? null;
     if (dataObjectId != null) {
       await assertDataObjectInProject(this.dataObjectRepo, diagram.projectId, dataObjectId);

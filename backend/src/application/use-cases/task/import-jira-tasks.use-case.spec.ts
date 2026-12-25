@@ -16,6 +16,7 @@ function makeDeps(opts?: { existingBySourceKey?: Record<string, any> }) {
       byId.set(t.id, t);
     },
     findById: async (id: string) => byId.get(id) ?? null,
+    findByProjectId: async () => [...byId.values()],
     findByProjectIdAndSourceKey: async (_p: string, sk: string) =>
       bySourceKey.get(sk) ?? null,
   };
@@ -101,5 +102,32 @@ describe('ImportJiraTasksUseCase', () => {
     expect(out.created).toBe(0);
     expect(out.updated).toBe(1);
     expect(existing.title).toBe('新件名'); // 既存を更新（重複作成しない）
+  });
+
+  it('すでに登録されている親子関係と合わせて循環する親は付けない', async () => {
+    const task = (id: string, key: string, parentId: string | null): any => ({
+      id, title: id, sourceKey: `JIRA:${key}`, parentId,
+      update() {},
+      reparent(pid: string | null) { this.parentId = pid; },
+    });
+    // DB では A の親が B。CSV は「B の親が A」とだけ言ってくる（A の親は空欄＝変更なし）
+    const a = task('a', 'P-1', 'b');
+    const b = task('b', 'P-2', null);
+    const d = makeDeps({ existingBySourceKey: { 'JIRA:P-1': a, 'JIRA:P-2': b } });
+    (d.taskRepository as any).findByProjectId = async () => [a, b];
+    const uc = new ImportJiraTasksUseCase(
+      d.taskRepository as any,
+      d.projectRepository as any,
+      d.organizationRepository as any,
+      d.projectAccess as any,
+    );
+    const out = await uc.execute({
+      userId: 'u1',
+      principal: { id: 'u1' } as any,
+      projectId: 'p1',
+      csv: 'Summary,Issue key,Parent\nA,P-1,\nB,P-2,P-1',
+    });
+    expect(b.parentId).toBeNull();
+    expect(out.errors[0].message).toContain('循環');
   });
 });

@@ -130,7 +130,7 @@ export class ProjectCharterController {
     }
     if (stakeholder.projectId !== projectId) {
       throw new ValidationError(
-        'Stakeholder does not belong to this project',
+        '指定したステークホルダーは、このプロジェクトのものではありません',
       );
     }
   }

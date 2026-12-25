@@ -12,6 +12,7 @@ import {
   TableProjectRef,
 } from '../../../domain/repositories/data-object.repository';
 import { DataObject } from '../../../domain/entities/data-object.entity';
+import { nextFreeSlot } from '../../../domain/services/free-placement';
 import {
   DataObjectRelation,
   RelationCardinalityValue,
@@ -154,6 +155,17 @@ export class DataObjectRepositoryImpl implements IDataObjectRepository {
     return agg._max.order === null ? 0 : agg._max.order + 1;
   }
 
+  async nextFreePosition(
+    projectId: string,
+  ): Promise<{ positionX: number; positionY: number }> {
+    return nextFreeSlot(
+      await this.prisma.dataObject.findMany({
+        where: { projectId },
+        select: { positionX: true, positionY: true },
+      }),
+    );
+  }
+
   async save(o: DataObject): Promise<void> {
     const data = {
       projectId: o.projectId,
@@ -183,7 +195,13 @@ export class DataObjectRepositoryImpl implements IDataObjectRepository {
     if (existing) return { object: this.toObject(existing), created: false };
     try {
       const created = await this.prisma.dataObject.create({
-        data: { id: randomUUID(), projectId, name, order },
+        data: {
+          id: randomUUID(),
+          projectId,
+          name,
+          order,
+          ...(await this.nextFreePosition(projectId)),
+        },
       });
       return { object: this.toObject(created), created: true };
     } catch (e) {

@@ -110,6 +110,7 @@ export class RoleController {
   @ApiParam({ name: 'id', description: 'ロールID' })
   @ApiResponse({ status: 200, description: '更新成功', type: RoleResponseDto })
   @ApiResponse({ status: 404, description: 'ロールが見つかりません' })
+  @ApiResponse({ status: 409, description: '同名のロールが既に存在します' })
   async update(
     @CurrentUser() user: CurrentUserPayload,
     @Param('id') id: string,
@@ -173,7 +174,7 @@ export class RoleController {
     // 更新後のロール一覧を返す
     const roles = await this.prisma.role.findMany({
       where: { projectId },
-      orderBy: { order: 'asc' },
+      orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
     });
 
     return roles.map((r) => ({

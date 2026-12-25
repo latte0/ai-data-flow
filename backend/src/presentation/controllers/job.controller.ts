@@ -22,10 +22,15 @@ import {
   ApiProperty,
   ApiResponse,
   ApiTags,
+  ApiQuery,
 } from '@nestjs/swagger';
 import { IsObject, IsOptional, IsString } from 'class-validator';
 import type { Request } from 'express';
-import type { BackgroundJob, BackgroundJobStatus } from '@prisma/client';
+import type {
+  BackgroundJob,
+  BackgroundJobAttempt,
+  BackgroundJobStatus,
+} from '@prisma/client';
 import { Prisma } from '@prisma/client';
 import {
   CurrentUser,
@@ -144,6 +149,53 @@ function toJobListItem(row: JobListRow): JobListItem {
 }
 
 /**
+ * 失敗理由のうち、利用者に見せてよい部分（メッセージ本文）だけを取り出す。
+ * JobService は「メッセージ＋改行＋スタックトレース」で保存しており、
+ * スタックトレースの先頭には「エラー名: メッセージ」がもう一度入っている。
+ */
+function jobErrorMessage(value: string | null): string | null {
+  if (!value) return null;
+  const stackAt = value.search(/\n\s+at /u);
+  let message = value;
+  if (stackAt >= 0) {
+    const lines = value.slice(0, stackAt).split('\n');
+    message = lines.slice(0, Math.ceil(lines.length / 2)).join('\n');
+  }
+  return (
+    message
+      .replace(/\b(?:sk|key)[-_][A-Za-z0-9_-]{12,}\b/giu, '[secret]')
+      .trim()
+      .slice(0, 1000) || '処理に失敗しました'
+  );
+}
+
+type JobDetail = Omit<BackgroundJob, 'payload'> & {
+  attemptRecords?: BackgroundJobAttempt[];
+};
+
+/**
+ * ジョブ1件の公開形。閲覧権限だけの利用者も読むため、
+ * 入力（payload: 送信先URLや本文を含む）とスタックトレースは返さない。
+ */
+function toJobDetail(
+  job: BackgroundJob & { attemptRecords?: BackgroundJobAttempt[] },
+): JobDetail {
+  const { payload: _payload, attemptRecords, ...rest } = job;
+  return {
+    ...rest,
+    error: jobErrorMessage(job.error),
+    ...(attemptRecords
+      ? {
+          attemptRecords: attemptRecords.map((attempt) => ({
+            ...attempt,
+            error: jobErrorMessage(attempt.error),
+          })),
+        }
+      : {}),
+  };
+}
+
+/**
  * QStash ワーカー（push 受信）エンドポイント。
  *
  * QStash が `${PUBLIC_BASE_URL}/api/jobs/run` に POST {jobId} を配信する。
@@ -248,6 +300,7 @@ export class ProjectJobController {
   }
 
   @Get('jobs')
+  @ApiQuery({ name: 'limit', required: false })
   @ApiOperation({ summary: 'プロジェクトの直近ジョブ一覧' })
   @ApiParam({ name: 'projectId', description: 'プロジェクトID' })
   @ApiResponse({ status: 403, description: '権限がありません' })
@@ -333,6 +386,13 @@ export class ProjectJobController {
       select: { id: true, projectId: true, status: true },
     });
     if (!file) throw new NotFoundException('取り込みファイルが見つかりません');
+    if (file.status === 'SKIPPED') {
+      // キャンセル/スキップで止めたファイルを明示的に再開する。SKIPPED のままだと処理が始まらない。
+      await this.prisma.ingestionFile.update({
+        where: { id: file.id },
+        data: { status: 'PENDING', step: null, error: null, finishedAt: null },
+      });
+    }
     const resumed = await this.jobService.resumeIngestionParent(
       root.id,
       file.id,
@@ -342,7 +402,7 @@ export class ProjectJobController {
     if (!resumed) {
       throw new BadRequestException('この親ジョブは再開できません');
     }
-    return resumed;
+    return toJobDetail(resumed);
   }
 
   /**
@@ -354,6 +414,8 @@ export class ProjectJobController {
    * フィルタ: status（BackgroundJobStatus）。limit。
    */
   @Get('batch-jobs')
+  @ApiQuery({ name: 'status', required: false })
+  @ApiQuery({ name: 'limit', required: false })
   @ApiOperation({ summary: '【管理者】バッチジョブ一覧（試行記録つき）' })
   @ApiParam({ name: 'projectId', description: 'プロジェクトID' })
   @ApiResponse({ status: 403, description: '管理者権限がありません' })
@@ -432,7 +494,7 @@ export class JobByIdController {
   async getById(
     @CurrentUser() user: CurrentUserPayload,
     @Param('id') id: string,
-  ): Promise<BackgroundJob> {
+  ): Promise<JobDetail> {
     const job = await this.prisma.backgroundJob.findUnique({
       where: { id },
       include: {
@@ -447,15 +509,15 @@ export class JobByIdController {
     if (job.projectId) {
       // projectId に view 権限を要求
       await this.projectAccess.assertPrincipalAccess(user, job.projectId, 'view');
-      return job;
+      return toJobDetail(job);
     }
 
     // projectId null: 起票者本人 or super-admin
     if (job.createdById && job.createdById === user.id) {
-      return job;
+      return toJobDetail(job);
     }
     if (await this.isSuperAdmin(user.id)) {
-      return job;
+      return toJobDetail(job);
     }
     throw new ForbiddenException('このジョブを参照する権限がありません');
   }
@@ -471,7 +533,7 @@ export class JobByIdController {
   async retry(
     @CurrentUser() user: CurrentUserPayload,
     @Param('id') id: string,
-  ): Promise<BackgroundJob> {
+  ): Promise<JobDetail> {
     const job = await this.prisma.backgroundJob.findUnique({ where: { id } });
     if (!job) {
       throw new NotFoundException('ジョブが見つかりません');
@@ -492,7 +554,7 @@ export class JobByIdController {
     }
 
     try {
-      return await this.jobService.retry(id);
+      return toJobDetail(await this.jobService.retry(id));
     } catch (e) {
       const msg = (e as Error)?.message ?? String(e);
       // FAILED 以外などのリトライ不可は 400 で返す。

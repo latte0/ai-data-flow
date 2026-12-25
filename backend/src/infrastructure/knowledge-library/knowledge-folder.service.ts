@@ -80,27 +80,28 @@ export class KnowledgeFolderService {
     projectId: string,
     folderId: string,
     parentId: string | null | undefined,
-    order = 0,
+    order?: number,
   ) {
     const folder = await this.requireFolder(projectId, folderId);
     const nextParentId = parentId === undefined ? folder.parentId : parentId;
-    if (nextParentId === folderId) throw new BadRequestException('folder cannot be its own parent');
+    if (nextParentId === folderId) throw new BadRequestException('フォルダを自分自身の中へは移動できません');
     if (nextParentId) {
       let candidate: KnowledgeFolder | null = await this.requireFolder(projectId, nextParentId, true);
       while (candidate) {
         if (candidate.id === folder.id || candidate.parentId === folder.id) {
-          throw new BadRequestException('folder move would create a cycle');
+          throw new BadRequestException('フォルダを自分の下位フォルダの中へは移動できません');
         }
         candidate = candidate.parentId
           ? await this.prisma.knowledgeFolder.findUnique({ where: { id: candidate.parentId } })
           : null;
         if (candidate && candidate.projectId !== projectId) {
-          throw new BadRequestException('parent folder belongs to another project');
+          throw new BadRequestException('親フォルダが別のプロジェクトのものです');
         }
       }
     }
     return this.prisma.knowledgeFolder.update({
       where: { id: folderId },
+      // order を省いた移動では、いまの並び順を残す（undefined は Prisma が無視する）
       data: { parentId: nextParentId, order },
     });
   }
@@ -213,7 +214,7 @@ export class KnowledgeFolderService {
       const pending = [...folders];
       while (pending.length > 0) {
         const index = pending.findIndex((folder) => !folder.parentId || nodeIds.has(folder.parentId));
-        if (index < 0) throw new BadRequestException('folder tree contains a cycle');
+        if (index < 0) throw new BadRequestException('フォルダの階層が循環しています');
         const [folder] = pending.splice(index, 1);
         const node = await tx.knowledgeFolderTemplateNode.create({
           data: {
@@ -234,7 +235,7 @@ export class KnowledgeFolderService {
     const template = await this.prisma.knowledgeFolderTemplate.findFirst({
       where: { id: templateId, organizationId: project.organizationId },
     });
-    if (!template) throw new NotFoundException('folder template not found');
+    if (!template) throw new NotFoundException('テンプレートが見つかりません');
     return this.prisma.knowledgeFolderTemplate.delete({ where: { id: templateId } });
   }
 
@@ -243,7 +244,7 @@ export class KnowledgeFolderService {
     const template = await this.prisma.knowledgeFolderTemplate.findFirst({
       where: { id: templateId, organizationId: project.organizationId },
     });
-    if (!template) throw new NotFoundException('folder template not found');
+    if (!template) throw new NotFoundException('テンプレートが見つかりません');
     return this.prisma.knowledgeFolderTemplate.update({
       where: { id: templateId },
       data: { name: this.requireName(name) },
@@ -261,7 +262,7 @@ export class KnowledgeFolderService {
         where: { id: templateId, organizationId: project.organizationId },
         include: { nodes: { orderBy: [{ order: 'asc' }, { name: 'asc' }] } },
       });
-      if (!custom) throw new NotFoundException('folder template not found');
+      if (!custom) throw new NotFoundException('テンプレートが見つかりません');
       nodes = this.templateNodesToTree(custom.nodes);
     }
     let created = 0;
@@ -315,7 +316,7 @@ export class KnowledgeFolderService {
       where: { id: projectId },
       select: { id: true, organizationId: true },
     });
-    if (!project) throw new NotFoundException('project not found');
+    if (!project) throw new NotFoundException('プロジェクトが見つかりません');
     return project;
   }
 
@@ -334,7 +335,7 @@ export class KnowledgeFolderService {
       where: { projectId, id: { in: folderIds } },
       select: { id: true },
     });
-    if (folders.length !== folderIds.length) throw new NotFoundException('folder not found in project');
+    if (folders.length !== folderIds.length) throw new NotFoundException('フォルダが見つかりません');
   }
 
   private async requireItem(
@@ -364,13 +365,13 @@ export class KnowledgeFolderService {
         });
         break;
     }
-    if (count !== 1) throw new NotFoundException('knowledge item not found in project');
+    if (count !== 1) throw new NotFoundException('項目が見つかりません');
   }
 
   private requireName(value: string) {
     const name = value.trim();
-    if (!name) throw new BadRequestException('folder name is required');
-    if (name.length > 120) throw new BadRequestException('folder name is too long');
+    if (!name) throw new BadRequestException('フォルダ名を入力してください');
+    if (name.length > 120) throw new BadRequestException('フォルダ名は120文字以内にしてください');
     return name;
   }
 }

@@ -20,6 +20,8 @@ import {
   ProjectAccessService,
   AccessPrincipal,
 } from '../../../infrastructure/services/project-access.service';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
 
 export interface UpdateTobeVisionInput {
   userId: string;
@@ -49,6 +51,7 @@ export class UpdateTobeVisionUseCase {
     @Inject(BUSINESS_FLOW_REPOSITORY)
     private readonly businessFlowRepository: IBusinessFlowRepository,
     private readonly projectAccess: ProjectAccessService,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: UpdateTobeVisionInput): Promise<TobeVisionOutput> {
@@ -86,6 +89,9 @@ export class UpdateTobeVisionUseCase {
       input.asisFlowId,
       tobeVision.projectId,
     );
+    await assertProjectReferences(this.prisma, tobeVision.projectId, [
+      { subProjectId: input.subProjectId },
+    ]);
 
     // 4. ドメインロジック適用
     tobeVision.update({

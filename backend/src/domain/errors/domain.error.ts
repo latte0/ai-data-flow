@@ -13,7 +13,10 @@ export class DomainError extends Error {
  * エンティティが見つからない
  */
 export class EntityNotFoundError extends DomainError {
-  constructor(entityName: string, id: string) {
+  constructor(
+    readonly entityName: string,
+    readonly id: string,
+  ) {
     super(`${entityName} with id '${id}' not found`);
     this.name = 'EntityNotFoundError';
   }
@@ -23,7 +26,11 @@ export class EntityNotFoundError extends DomainError {
  * エンティティが既に存在する
  */
 export class EntityAlreadyExistsError extends DomainError {
-  constructor(entityName: string, field: string, value: string) {
+  constructor(
+    readonly entityName: string,
+    readonly field: string,
+    readonly value: string,
+  ) {
     super(`${entityName} with ${field} '${value}' already exists`);
     this.name = 'EntityAlreadyExistsError';
   }

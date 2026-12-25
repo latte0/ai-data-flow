@@ -20,7 +20,19 @@ type Row = {
   createdAt: Date;
 };
 
-function makePrisma(initial: Row[] = []) {
+function makePrisma(initial: Row[] = [], knowledgeModel: string | null = null) {
+  const knowledge = { projectId: 'p1', defaultModel: knowledgeModel };
+  const projectKnowledgeSettings = {
+    findUnique: jest.fn(async ({ where }: any) =>
+      where.projectId === 'p1' ? { ...knowledge } : null),
+    updateMany: jest.fn(async ({ where, data }: any) => {
+      if (where.projectId !== 'p1' || knowledge.defaultModel !== where.defaultModel) {
+        return { count: 0 };
+      }
+      Object.assign(knowledge, data);
+      return { count: 1 };
+    }),
+  };
   const rows = initial.map((row) => ({ ...row }));
   const promptVersion = {
     findFirst: jest.fn(async ({ where, orderBy }: any) => {
@@ -62,9 +74,11 @@ function makePrisma(initial: Row[] = []) {
   };
   const prisma: any = {
     promptVersion,
-    $transaction: jest.fn(async (callback: any) => callback({ promptVersion })),
+    projectKnowledgeSettings,
+    $transaction: jest.fn(async (callback: any) =>
+      callback({ promptVersion, projectKnowledgeSettings })),
   };
-  return { prisma, rows, promptVersion };
+  return { prisma, rows, promptVersion, knowledge };
 }
 
 describe('PromptService', () => {
@@ -180,6 +194,79 @@ describe('PromptService', () => {
       model: 'claude-haiku-4-5',
       systemPrompt: '変更版プロンプト',
       promptVersionId: 'pv-rag-1',
+    });
+  });
+
+  it('モデルだけを変えたときは、いまの本文を引き継いだ新しい版にする', async () => {
+    const db = makePrisma();
+    const service = new PromptService(db.prisma);
+    await service.update('p1', 'rag', {
+      model: 'claude-haiku-4-5', systemPrompt: '変更版プロンプト',
+    }, 'u1');
+
+    const updated = await service.update('p1', 'rag', { model: 'claude-opus-5-6' }, 'u1');
+
+    expect(updated).toMatchObject({
+      version: 2, model: 'claude-opus-5-6', systemPrompt: '変更版プロンプト',
+    });
+  });
+
+  it('同じ内容の保存では版を増やさない', async () => {
+    const db = makePrisma();
+    const service = new PromptService(db.prisma);
+    const first = await service.update('p1', 'rag', { model: 'claude-haiku-4-5' }, 'u1');
+    const again = await service.update('p1', 'rag', { model: 'claude-haiku-4-5' }, 'u1');
+    expect(again.id).toBe(first.id);
+  });
+
+  it.each(['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6', 'claude-fable-5-2'])(
+    '現行モデル %s を選べる',
+    async (model) => {
+      const service = new PromptService(makePrisma().prisma);
+      await expect(service.update('p1', 'rag', { model }, 'u1')).resolves.toMatchObject({ model });
+    },
+  );
+
+  describe('ナレッジ設定の「既定モデル」からの引き継ぎ', () => {
+    it('抽出・全文転記の両方のモデルへ移し、以後はプロンプト設定だけを見る', async () => {
+      const db = makePrisma([], 'claude-opus-4-8');
+      const service = new PromptService(db.prisma);
+
+      await expect(service.resolve('knowledge-extract', 'p1')).resolves.toMatchObject({
+        model: 'claude-opus-4-8',
+      });
+      await expect(service.resolve('page-transcribe', 'p1')).resolves.toMatchObject({
+        model: 'claude-opus-4-8',
+      });
+      expect(db.knowledge.defaultModel).toBeNull();
+
+      await service.update('p1', 'knowledge-extract', { model: 'claude-haiku-5-5' }, 'u1');
+      await expect(service.resolve('knowledge-extract', 'p1')).resolves.toMatchObject({
+        model: 'claude-haiku-5-5',
+      });
+      await expect(service.resolve('page-transcribe', 'p1')).resolves.toMatchObject({
+        model: 'claude-opus-4-8',
+      });
+    });
+
+    it('一覧にも引き継いだモデルを出し、変更済みの本文は残す', async () => {
+      const db = makePrisma();
+      const service = new PromptService(db.prisma);
+      await service.update('p1', 'knowledge-extract', { systemPrompt: '独自の抽出指示' }, 'u1');
+      db.knowledge.defaultModel = 'claude-opus-4-8';
+
+      const { prompts } = await service.list('p1');
+      expect(prompts.find((p) => p.key === 'knowledge-extract')?.model).toBe('claude-opus-4-8');
+      await expect(service.resolve('knowledge-extract', 'p1')).resolves.toMatchObject({
+        systemPrompt: '独自の抽出指示',
+      });
+    });
+
+    it('ナレッジ以外の機能では参照しない', async () => {
+      const db = makePrisma([], 'claude-opus-4-8');
+      const service = new PromptService(db.prisma);
+      await service.resolve('rag', 'p1');
+      expect(db.knowledge.defaultModel).toBe('claude-opus-4-8');
     });
   });
 

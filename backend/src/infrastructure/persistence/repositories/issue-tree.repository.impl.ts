@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import {
+  IssueNode,
   IssueTree,
   IssueTreeType,
   IssueTreePattern,
@@ -10,7 +11,21 @@ import { PrismaService } from '../prisma/prisma.service';
 import {
   IssueTreeType as PrismaIssueTreeType,
   IssueTreePattern as PrismaIssueTreePattern,
+  Prisma,
 } from '@prisma/client';
+import { ChangeTracker } from './changed-columns';
+import { issueNodeSaveOp } from './issue-node.repository.impl';
+
+function toColumns(tree: IssueTree) {
+  return {
+    type: tree.type as PrismaIssueTreeType,
+    pattern: tree.pattern as PrismaIssueTreePattern,
+    name: tree.name,
+    rootQuestion: tree.rootQuestion,
+  };
+}
+
+const tracker = new ChangeTracker<IssueTree, ReturnType<typeof toColumns>>();
 
 /**
  * イシューツリーリポジトリ実装
@@ -19,14 +34,17 @@ import {
 export class IssueTreeRepositoryImpl implements IIssueTreeRepository {
   constructor(private readonly prisma: PrismaService) {}
 
-  async findById(id: string): Promise<IssueTree | null> {
-    const data = await this.prisma.issueTree.findUnique({
-      where: { id },
-    });
-
-    if (!data) return null;
-
-    return IssueTree.reconstruct({
+  private toDomain(data: {
+    id: string;
+    projectId: string;
+    type: PrismaIssueTreeType;
+    pattern: PrismaIssueTreePattern;
+    name: string;
+    rootQuestion: string | null;
+    createdAt: Date;
+    updatedAt: Date;
+  }): IssueTree {
+    const tree = IssueTree.reconstruct({
       id: data.id,
       projectId: data.projectId,
       type: data.type as IssueTreeType,
@@ -36,6 +54,18 @@ export class IssueTreeRepositoryImpl implements IIssueTreeRepository {
       createdAt: data.createdAt,
       updatedAt: data.updatedAt,
     });
+    tracker.loaded(tree, toColumns(tree));
+    return tree;
+  }
+
+  async findById(id: string): Promise<IssueTree | null> {
+    const data = await this.prisma.issueTree.findUnique({
+      where: { id },
+    });
+
+    if (!data) return null;
+
+    return this.toDomain(data);
   }
 
   async findByProjectId(
@@ -43,48 +73,48 @@ export class IssueTreeRepositoryImpl implements IIssueTreeRepository {
     type?: IssueTreeType,
   ): Promise<IssueTree[]> {
     const data = await this.prisma.issueTree.findMany({
-      where: {
-        projectId,
-        ...(type ? { type: type as PrismaIssueTreeType } : {}),
-      },
+      where: { projectId },
       orderBy: { createdAt: 'desc' },
     });
 
-    return data.map((t) =>
-      IssueTree.reconstruct({
-        id: t.id,
-        projectId: t.projectId,
-        type: t.type as IssueTreeType,
-        pattern: t.pattern as IssueTreePattern,
-        name: t.name,
-        rootQuestion: t.rootQuestion,
-        createdAt: t.createdAt,
-        updatedAt: t.updatedAt,
-      }),
-    );
+    // 旧データは pattern と type の保存値が食い違うことがあるため、DB の type 列ではなく
+    // 読み込み時に揃えた type（IssueTree.reconstruct）で絞り込む
+    const trees = data.map((t) => this.toDomain(t));
+    return type ? trees.filter((t) => t.type === type) : trees;
   }
 
-  async save(tree: IssueTree): Promise<void> {
-    await this.prisma.issueTree.upsert({
+  private saveOp(tree: IssueTree): Prisma.PrismaPromise<unknown> {
+    const columns = toColumns(tree);
+    const changed = tracker.changed(tree, columns);
+    tracker.loaded(tree, columns);
+    if (changed) {
+      return this.prisma.issueTree.update({
+        where: { id: tree.id },
+        data: { ...changed, updatedAt: tree.updatedAt },
+      });
+    }
+    return this.prisma.issueTree.upsert({
       where: { id: tree.id },
       create: {
         id: tree.id,
         projectId: tree.projectId,
-        type: tree.type as PrismaIssueTreeType,
-        pattern: tree.pattern as PrismaIssueTreePattern,
-        name: tree.name,
-        rootQuestion: tree.rootQuestion,
         createdAt: tree.createdAt,
         updatedAt: tree.updatedAt,
+        ...columns,
       },
-      update: {
-        type: tree.type as PrismaIssueTreeType,
-        pattern: tree.pattern as PrismaIssueTreePattern,
-        name: tree.name,
-        rootQuestion: tree.rootQuestion,
-        updatedAt: tree.updatedAt,
-      },
+      update: { ...columns, updatedAt: tree.updatedAt },
     });
+  }
+
+  async save(tree: IssueTree): Promise<void> {
+    await this.saveOp(tree);
+  }
+
+  async saveWithNodes(tree: IssueTree, nodes: IssueNode[]): Promise<void> {
+    await this.prisma.$transaction([
+      this.saveOp(tree),
+      ...nodes.map((node) => issueNodeSaveOp(this.prisma, node)),
+    ]);
   }
 
   async delete(id: string): Promise<void> {

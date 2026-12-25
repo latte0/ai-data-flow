@@ -3,6 +3,11 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { PrismaService } from '../persistence/prisma/prisma.service';
 import { CryptoService } from '../services/crypto.service';
 import { assertSafeOutboundUrl } from '../services/url-safety';
+import {
+  GoogleServiceAccount,
+  loadServiceAccount,
+  signServiceAccountAssertion,
+} from './lib/google-service-account';
 
 /**
  * Google Drive ソースアダプタ（バッチ取り込みの DRIVE ソース）。
@@ -18,6 +23,11 @@ import { assertSafeOutboundUrl } from '../services/url-safety';
  * 秘匿情報:
  *   refresh_token は CryptoService(AES-256-GCM, TOKEN_ENC_KEY) で暗号化し DriveConnection.refreshTokenEnc に保存。
  *   復号は accessTokenFor の瞬間だけ。レスポンスでは決して返さない。
+ *
+ * サービスアカウント（任意。GOOGLE_SA_KEY_B64）:
+ *   会議の資料のように URL で指定された1ファイルを読むときだけ使う（allowServiceAccount）。
+ *   全プロジェクト共通のアカウントなので、共有されたファイルの一覧（files.list）には使わない
+ *   （別の会社が共有したファイル名まで見えてしまうため）。
  *
  * SSRF 対策:
  *   files.get?alt=media のダウンロード URL（および token/api エンドポイント）は assertSafeOutboundUrl を通す。
@@ -41,6 +51,19 @@ const OAUTH_STATE_TTL_SECONDS = 10 * 60;
 export interface VerifiedOAuthState {
   projectId: string;
   userId: string | null;
+}
+
+/** ファイルを共有（招待）する相手。 */
+export interface GoogleShareAccount {
+  /** SERVICE_ACCOUNT = 全プロジェクト共通のシステム用 / CONNECTED_ACCOUNT = このプロジェクトに接続した人 */
+  kind: 'SERVICE_ACCOUNT' | 'CONNECTED_ACCOUNT';
+  email: string;
+}
+
+/** 1ファイルを読むときの指定。 */
+export interface DriveReadOptions {
+  /** 接続したアカウントで読めないとき、招待されたサービスアカウントでも試す。 */
+  allowServiceAccount?: boolean;
 }
 
 /** Drive ファイル一覧の1件（フロント契約と一致）。 */
@@ -133,6 +156,8 @@ export class DriveService {
   private readonly clientId?: string;
   private readonly clientSecret?: string;
   private readonly redirectUri?: string;
+  private readonly serviceAccount: GoogleServiceAccount | null;
+  private serviceAccountToken: { value: string; expiresAt: number } | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -142,6 +167,10 @@ export class DriveService {
     this.clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim() || undefined;
     this.redirectUri = process.env.GOOGLE_OAUTH_REDIRECT_URI?.trim() || undefined;
     this.driveEnabled = !!(this.clientId && this.clientSecret && this.redirectUri);
+    this.serviceAccount = loadServiceAccount(process.env.GOOGLE_SA_KEY_B64);
+    if (process.env.GOOGLE_SA_KEY_B64?.trim() && !this.serviceAccount) {
+      this.logger.warn('GOOGLE_SA_KEY_B64 を読み取れません（鍵 JSON を base64 にした値を設定してください）');
+    }
     if (!this.driveEnabled) {
       this.logger.log(
         'Drive 連携は未構成です（GOOGLE_CLIENT_ID/SECRET/OAUTH_REDIRECT_URI のいずれか欠落）。DRIVE ソースは無効。',
@@ -354,6 +383,73 @@ export class DriveService {
   }
 
   /**
+   * 1ファイルの読み取りを、使えるアカウントで順に試す。
+   * 接続したアカウント（その人の持ち物も読める）→ 招待されたサービスアカウント、の順。
+   */
+  private async readFile<T>(
+    projectId: string,
+    options: DriveReadOptions | undefined,
+    read: (accessToken: string) => Promise<T>,
+  ): Promise<T> {
+    if (!options?.allowServiceAccount || !this.serviceAccount) {
+      return read(await this.accessTokenFor(projectId));
+    }
+    if (this.driveEnabled && (await this.getConnection(projectId)).connected) {
+      try {
+        return await read(await this.accessTokenFor(projectId));
+      } catch (error) {
+        this.logger.debug(
+          `接続したアカウントでは読めないため、サービスアカウントで試します: ${(error as Error).message}`,
+        );
+      }
+    }
+    return read(await this.serviceAccountAccessToken(this.serviceAccount));
+  }
+
+  private async serviceAccountAccessToken(account: GoogleServiceAccount): Promise<string> {
+    if (this.serviceAccountToken && this.serviceAccountToken.expiresAt > Date.now()) {
+      return this.serviceAccountToken.value;
+    }
+    const res = await safeFetch(GOOGLE_TOKEN_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion: signServiceAccountAssertion(account),
+      }).toString(),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      access_token?: string;
+      expires_in?: number;
+      error?: string;
+    };
+    if (!res.ok || !json.access_token) {
+      throw new Error(
+        `サービスアカウントの認証に失敗しました（${res.status}）: ${json.error ?? ''}`,
+      );
+    }
+    this.serviceAccountToken = {
+      value: json.access_token,
+      expiresAt: Date.now() + ((json.expires_in ?? 3600) - 60) * 1000,
+    };
+    return json.access_token;
+  }
+
+  /**
+   * Google 側の「共有」で閲覧者に追加してもらうアカウント。
+   * 1つ招待すれば読めるようになる。プロジェクトを問わず使えるサービスアカウントを先に出す。
+   */
+  async shareAccounts(projectId: string): Promise<GoogleShareAccount[]> {
+    const accounts: GoogleShareAccount[] = [];
+    if (this.serviceAccount) {
+      accounts.push({ kind: 'SERVICE_ACCOUNT', email: this.serviceAccount.email });
+    }
+    const connection = this.driveEnabled ? await this.getConnection(projectId) : null;
+    if (connection?.email) accounts.push({ kind: 'CONNECTED_ACCOUNT', email: connection.email });
+    return accounts;
+  }
+
+  /**
    * ファイル/フォルダ一覧。folderId 指定でそのフォルダ直下、未指定はルート相当（My Drive）。
    * 任意の q（Drive クエリ）も受ける。ゴミ箱は除外。
    */
@@ -414,10 +510,15 @@ export class DriveService {
    * 1ファイルをダウンロード（files.get?alt=media）。
    * Google ネイティブ形式（Docs/Sheets/Slides）は files/export で Office 形式へ変換取得する。
    */
-  async downloadFile(projectId: string, fileId: string): Promise<DriveDownload> {
-    this.ensureEnabled();
-    const accessToken = await this.accessTokenFor(projectId);
+  async downloadFile(
+    projectId: string,
+    fileId: string,
+    options?: DriveReadOptions,
+  ): Promise<DriveDownload> {
+    return this.readFile(projectId, options, (token) => this.download(fileId, token));
+  }
 
+  private async download(fileId: string, accessToken: string): Promise<DriveDownload> {
     // メタ情報（name / mimeType）を先に取得。
     const metaParams = new URLSearchParams({
       fields: 'id,name,mimeType,size',
@@ -472,10 +573,15 @@ export class DriveService {
    * field mask で tabProperties のみに絞るため本文は転送されない。
    * タブの入れ子は仕様上 3 階層まで。mask は余裕を見て 4 階層分持つ。
    */
-  async listDocumentTabs(projectId: string, documentId: string): Promise<GoogleTabRef[]> {
-    this.ensureEnabled();
-    const accessToken = await this.accessTokenFor(projectId);
+  async listDocumentTabs(
+    projectId: string,
+    documentId: string,
+    options?: DriveReadOptions,
+  ): Promise<GoogleTabRef[]> {
+    return this.readFile(projectId, options, (token) => this.documentTabs(documentId, token));
+  }
 
+  private async documentTabs(documentId: string, accessToken: string): Promise<GoogleTabRef[]> {
     const props = 'tabProperties(tabId,title,index)';
     const fields = `tabs(${props},childTabs(${props},childTabs(${props},childTabs(${props}))))`;
     const params = new URLSearchParams({
@@ -519,10 +625,15 @@ export class DriveService {
   async listSpreadsheetSheets(
     projectId: string,
     spreadsheetId: string,
+    options?: DriveReadOptions,
   ): Promise<GoogleTabRef[]> {
-    this.ensureEnabled();
-    const accessToken = await this.accessTokenFor(projectId);
+    return this.readFile(projectId, options, (token) => this.spreadsheetSheets(spreadsheetId, token));
+  }
 
+  private async spreadsheetSheets(
+    spreadsheetId: string,
+    accessToken: string,
+  ): Promise<GoogleTabRef[]> {
     const params = new URLSearchParams({
       fields: 'sheets.properties(sheetId,title,index,hidden)',
     });

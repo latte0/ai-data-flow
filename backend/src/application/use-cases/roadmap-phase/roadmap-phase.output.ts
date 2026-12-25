@@ -1,4 +1,4 @@
-import { RoadmapPhase } from '../../../domain';
+import { EntityAlreadyExistsError, RoadmapPhase } from '../../../domain';
 
 export interface RoadmapPhaseOutput {
   id: string;
@@ -20,4 +20,21 @@ export function toRoadmapPhaseOutput(roadmapPhase: RoadmapPhase): RoadmapPhaseOu
     createdAt: roadmapPhase.createdAt,
     updatedAt: roadmapPhase.updatedAt,
   };
+}
+
+/**
+ * 同名のフェーズを拒否する。
+ * GAP・打ち手の割当は旧キー（legacyKey）または名前で列を探すため、
+ * 重なるとカードが意図しない方の列に入ってしまう。
+ */
+export function assertPhaseNameAvailable(
+  name: string,
+  phases: RoadmapPhase[],
+  selfId?: string,
+): void {
+  const trimmed = name.trim();
+  const taken = phases.some(
+    (p) => p.id !== selfId && (p.name === trimmed || p.legacyKey === trimmed),
+  );
+  if (taken) throw new EntityAlreadyExistsError('RoadmapPhase', 'name', trimmed);
 }

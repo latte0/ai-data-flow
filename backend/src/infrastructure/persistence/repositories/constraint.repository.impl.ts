@@ -3,6 +3,20 @@ import { randomUUID } from 'crypto';
 import { Constraint } from '../../../domain/entities/constraint.entity';
 import { IConstraintRepository } from '../../../domain/repositories/constraint.repository';
 import { PrismaService } from '../prisma/prisma.service';
+import { ChangeTracker } from './changed-columns';
+
+function toColumns(constraint: Constraint) {
+  return {
+    subProjectId: constraint.subProjectId,
+    title: constraint.title,
+    description: constraint.description,
+    category: constraint.category,
+    kind: constraint.kind,
+    order: constraint.order,
+  };
+}
+
+const tracker = new ChangeTracker<Constraint, ReturnType<typeof toColumns>>();
 
 @Injectable()
 export class ConstraintRepositoryImpl implements IConstraintRepository {
@@ -20,7 +34,7 @@ export class ConstraintRepositoryImpl implements IConstraintRepository {
     createdAt: Date;
     updatedAt: Date;
   }): Constraint {
-    return Constraint.reconstruct({
+    const constraint = Constraint.reconstruct({
       id: record.id,
       projectId: record.projectId,
       title: record.title,
@@ -32,6 +46,8 @@ export class ConstraintRepositoryImpl implements IConstraintRepository {
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
     });
+    tracker.loaded(constraint, toColumns(constraint));
+    return constraint;
   }
 
   async findById(id: string): Promise<Constraint | null> {
@@ -66,18 +82,15 @@ export class ConstraintRepositoryImpl implements IConstraintRepository {
   }
 
   async update(constraint: Constraint): Promise<void> {
+    const columns = toColumns(constraint);
     await this.prisma.constraint.update({
       where: { id: constraint.id },
       data: {
-        subProjectId: constraint.subProjectId,
-        title: constraint.title,
-        description: constraint.description,
-        category: constraint.category,
-        kind: constraint.kind,
-        order: constraint.order,
+        ...(tracker.changed(constraint, columns) ?? columns),
         updatedAt: constraint.updatedAt,
       },
     });
+    tracker.loaded(constraint, columns);
   }
 
   async delete(id: string): Promise<void> {

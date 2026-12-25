@@ -9,6 +9,8 @@ import {
   EntityNotFoundError,
   ForbiddenError,
 } from '../../../domain';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
 import {
   ProjectAccessService,
   AccessPrincipal,
@@ -44,6 +46,7 @@ export class UpdateGlossaryTermUseCase {
     @Inject(ORGANIZATION_REPOSITORY)
     private readonly organizationRepository: OrganizationRepository,
     private readonly projectAccess: ProjectAccessService,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: UpdateGlossaryTermInput): Promise<GlossaryTermOutput> {
@@ -71,6 +74,10 @@ export class UpdateGlossaryTermUseCase {
       term.projectId,
       'edit',
     );
+
+    await assertProjectReferences(this.prisma, term.projectId, [
+      { subProjectId: input.subProjectId },
+    ]);
 
     term.update({
       subProjectId: input.subProjectId,

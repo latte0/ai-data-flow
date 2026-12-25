@@ -134,15 +134,15 @@ export class GapLedgerController {
         }
         if (ownerProjectId !== projectId) {
           throw new ForbiddenError(
-            'You cannot modify a gap ledger that belongs to another project',
+            'ほかのプロジェクトのGAPは変更できません',
           );
         }
       }
     }
 
-    for (const row of incoming) {
+    const upserts = incoming.map((row) => {
       // update には呼び出し側が「明示的に渡したキーのみ」を含める
-      // （roadmap UI は {gapId, phase} だけ送り、ledger UI は全項目送る。互いに上書きしないため）
+      // （画面は変更した GAP の変更したキーだけを送る。送られないキー・行には触れない）
       const updateData: Prisma.GapLedgerUpdateInput = {};
       if (row.impact !== undefined) updateData.impact = row.impact;
       if (row.difficulty !== undefined) updateData.difficulty = row.difficulty;
@@ -152,7 +152,7 @@ export class GapLedgerController {
       if (row.note !== undefined) updateData.note = row.note;
       if (row.order !== undefined) updateData.order = row.order;
 
-      await this.prisma.gapLedger.upsert({
+      return this.prisma.gapLedger.upsert({
         where: { gapId: row.gapId },
         create: {
           projectId,
@@ -167,7 +167,9 @@ export class GapLedgerController {
         },
         update: updateData,
       });
-    }
+    });
+    // 途中で失敗して一部の行だけ反映されることがないよう、まとめて書く
+    await this.prisma.$transaction(upserts);
 
     const rows = await this.prisma.gapLedger.findMany({
       where: { projectId },

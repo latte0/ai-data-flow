@@ -9,12 +9,13 @@ import {
   BadRequestException,
   ForbiddenException,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiProperty } from '@nestjs/swagger';
 import { IsString, IsOptional, IsEnum, IsArray, MaxLength } from 'class-validator';
 import { ApiKeyRole } from '@prisma/client';
 import { PrismaService } from '../../infrastructure/persistence/prisma/prisma.service';
 import { ApiKeyService } from '../../infrastructure/services/api-key.service';
 import { CurrentUser, CurrentUserPayload } from '../decorators/current-user.decorator';
+import { assertInteractiveLogin } from '../guards/interactive-login';
 
 class CreateApiKeyDto {
   @IsString()
@@ -22,6 +23,7 @@ class CreateApiKeyDto {
   name: string;
 
   // サービスアカウントのロール（企業管理者=自社フル / 一般ユーザー=紐付けプロジェクトのみ）
+  @ApiProperty({ enum: ApiKeyRole })
   @IsEnum(ApiKeyRole)
   role: ApiKeyRole;
 
@@ -42,7 +44,7 @@ class CreateApiKeyDto {
 }
 
 /**
- * 公開API / MCP 用のサービスアカウントAPIキー管理。JWTログイン中のユーザーが、
+ * 公開API / MCP 用のサービスアカウントAPIキー管理。画面ログイン中のユーザーだけが（キー/トークンは不可）、
  * 自分が管理者(OWNER/ADMIN)の会社に対してキーを発行できる。
  *   - COMPANY_ADMIN … その会社の全プロジェクトにフルアクセス
  *   - GENERAL_USER  … その会社のうち projectId に紐付いたプロジェクトのみ
@@ -59,10 +61,6 @@ export class ApiKeyController {
 
   /** 発行者がその会社の管理者（OWNER/ADMIN）か super-admin であることを保証。 */
   private async assertOrgAdmin(user: CurrentUserPayload, organizationId: string): Promise<void> {
-    // 会社スコープトークン: 対象会社が違えば即拒否（DB照会不要）。
-    if (user.scopeOrgId && user.scopeOrgId !== organizationId) {
-      throw new ForbiddenException('この会社を操作する権限がありません');
-    }
     const dbUser = await this.prisma.user.findUnique({
       where: { id: user.id },
       select: { isSuperAdmin: true },
@@ -79,6 +77,7 @@ export class ApiKeyController {
   @Post()
   @ApiOperation({ summary: 'サービスアカウントAPIキーを発行（平文キーは一度だけ返却）' })
   async create(@CurrentUser() user: CurrentUserPayload, @Body() dto: CreateApiKeyDto) {
+    assertInteractiveLogin(user);
     // 会社の存在＋発行者が会社管理者であること
     const org = await this.prisma.organization.findUnique({
       where: { id: dto.organizationId },
@@ -150,6 +149,7 @@ export class ApiKeyController {
   @Get()
   @ApiOperation({ summary: 'APIキー一覧（平文は含まない）' })
   async list(@CurrentUser() user: CurrentUserPayload) {
+    assertInteractiveLogin(user);
     const keys = await this.prisma.apiKey.findMany({
       where: { userId: user.id, revokedAt: null },
       select: {
@@ -180,6 +180,7 @@ export class ApiKeyController {
   @Delete(':id')
   @ApiOperation({ summary: 'APIキーを失効' })
   async revoke(@CurrentUser() user: CurrentUserPayload, @Param('id') id: string) {
+    assertInteractiveLogin(user);
     await this.prisma.apiKey.updateMany({
       where: { id, userId: user.id },
       data: { revokedAt: new Date() },

@@ -19,6 +19,7 @@ import {
   ProjectAccessService,
   AccessPrincipal,
 } from '../../../infrastructure/services/project-access.service';
+import { nextSiblingOrder } from './task-graph';
 
 /** リポジトリの戻り値からノード型を導出（IssueNode entity を直接 import せずに型を得る）。 */
 type IssueNodeLike = Awaited<
@@ -95,33 +96,31 @@ export class GenerateTasksFromIssueTreeUseCase {
       nodes.map((n) => [n.id, n]),
     );
 
-    // 既に論点として紐付くタスクがあるノードは重複生成しない。
+    // 既に論点として紐付くタスクがあるノードは重複生成せず、そのタスクを親子の引き継ぎに使う。
     const existing = await this.taskRepository.findByProjectId(input.projectId);
-    const linkedNodeIds = new Set(
-      existing
-        .map((t) => t.issueNodeId)
-        .filter((x): x is string => Boolean(x)),
-    );
+    const nodeIdToTaskId = new Map<string, string>();
+    for (const t of existing) {
+      if (t.issueNodeId && !nodeIdToTaskId.has(t.issueNodeId)) {
+        nodeIdToTaskId.set(t.issueNodeId, t.id);
+      }
+    }
 
     const isActionable = (n: IssueNodeLike): boolean =>
       ACTIONABLE_KINDS.includes(n.kind) && n.label.trim().length > 0;
 
-    const targets = nodes.filter(
-      (n) => isActionable(n) && !linkedNodeIds.has(n.id),
-    );
-    const skipped = nodes.filter(
-      (n) => isActionable(n) && linkedNodeIds.has(n.id),
-    ).length;
+    const actionable = nodes.filter(isActionable);
+    const targets = actionable.filter((n) => !nodeIdToTaskId.has(n.id));
+    const skipped = actionable.length - targets.length;
 
-    const targetIds = new Set(targets.map((n) => n.id));
+    const actionableIds = new Set(actionable.map((n) => n.id));
 
-    // タスク親子に引き継ぐため、最も近い「対象ノード」の祖先を辿る。
-    const nearestTargetAncestor = (n: IssueNodeLike): string | null => {
+    // タスク親子に引き継ぐため、最も近い「対象ノード」の祖先を辿る（タスク化済みのノードも含む）。
+    const nearestActionableAncestor = (n: IssueNodeLike): string | null => {
       let pid = n.parentId;
       const seen = new Set<string>();
       while (pid && !seen.has(pid)) {
         seen.add(pid);
-        if (targetIds.has(pid)) return pid;
+        if (actionableIds.has(pid)) return pid;
         pid = nodeById.get(pid)?.parentId ?? null;
       }
       return null;
@@ -144,14 +143,12 @@ export class GenerateTasksFromIssueTreeUseCase {
       (a, b) => depthOf(a) - depthOf(b) || a.order - b.order,
     );
 
-    const nodeIdToTaskId = new Map<string, string>();
-    let created = 0;
+    const created: Task[] = [];
     for (const node of ordered) {
-      const ancestorNodeId = nearestTargetAncestor(node);
+      const ancestorNodeId = nearestActionableAncestor(node);
       const parentId = ancestorNodeId
         ? nodeIdToTaskId.get(ancestorNodeId) ?? null
         : null;
-      const id = this.taskRepository.generateId();
       const task = Task.create(
         {
           projectId: input.projectId,
@@ -160,15 +157,16 @@ export class GenerateTasksFromIssueTreeUseCase {
           issueNodeId: node.id,
           status: 'OPEN',
           priority: 'MEDIUM',
-          order: node.order,
+          order: nextSiblingOrder([...existing, ...created], parentId),
         },
-        id,
+        this.taskRepository.generateId(),
       );
-      await this.taskRepository.save(task);
       nodeIdToTaskId.set(node.id, task.id);
-      created++;
+      created.push(task);
     }
+    // 親が先に並んでいるので、この順のまま 1 トランザクションで保存する。
+    if (created.length > 0) await this.taskRepository.saveMany(created);
 
-    return { created, skipped };
+    return { created: created.length, skipped };
   }
 }

@@ -355,10 +355,49 @@ export class KnowledgeRepositoryImpl implements IKnowledgeRepository {
           data: { toNodeId: targetId },
         });
 
-        // ===== 4) source ノードを削除 =====
+        // ===== 4) 図のノードとの紐付け・フォルダ分類を target に引き継ぐ =====
+        // 紐付けは source の削除で一緒に消え、分類は存在しない ID を指したまま残るため、
+        // 先に付け替える。target に同じものがあれば source 側を捨てる（@@unique 回避）。
+        const targetLinks = await tx.knowledgeNodeLink.findMany({
+          where: { knowledgeNodeId: targetId },
+          select: { diagramKind: true, diagramNodeId: true },
+        });
+        if (targetLinks.length > 0) {
+          await tx.knowledgeNodeLink.deleteMany({
+            where: { knowledgeNodeId: sourceId, OR: targetLinks },
+          });
+        }
+        await tx.knowledgeNodeLink.updateMany({
+          where: { knowledgeNodeId: sourceId },
+          data: { knowledgeNodeId: targetId },
+        });
+
+        const folderItem = {
+          projectId: source.projectId,
+          itemType: 'KNOWLEDGE_NODE' as const,
+        };
+        const targetFolders = await tx.knowledgeFolderItem.findMany({
+          where: { ...folderItem, itemId: targetId },
+          select: { folderId: true },
+        });
+        if (targetFolders.length > 0) {
+          await tx.knowledgeFolderItem.deleteMany({
+            where: {
+              ...folderItem,
+              itemId: sourceId,
+              folderId: { in: targetFolders.map((f) => f.folderId) },
+            },
+          });
+        }
+        await tx.knowledgeFolderItem.updateMany({
+          where: { ...folderItem, itemId: sourceId },
+          data: { itemId: targetId },
+        });
+
+        // ===== 5) source ノードを削除 =====
         await tx.knowledgeNode.delete({ where: { id: sourceId } });
 
-        // ===== 5) target の mentionCount を mentions 実数で再計算 =====
+        // ===== 6) target の mentionCount を mentions 実数で再計算 =====
         const targetCount = await tx.knowledgeMention.count({
           where: { nodeId: targetId },
         });

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { TaskStatus, TaskPriority } from '@prisma/client';
 import { PrismaService } from '../persistence/prisma/prisma.service';
+import { LlmRequestError } from './llm-error';
 import { ClaudeService, ExtractedTaskNode } from './claude.service';
 import { FileExtractionService } from '../knowledge/file-extraction.service';
 import { LlmUsageContext } from './llm-usage-recorder.service';
@@ -53,6 +54,7 @@ export class ExcelTaskImportService {
         usage,
       );
     } catch (e) {
+      if (e instanceof LlmRequestError) throw e;
       this.logger.warn(`Excel import retry after parse error: ${(e as Error).message}`);
       nodes = await this.claude.extractTasksFromSpreadsheet(
         markdown,

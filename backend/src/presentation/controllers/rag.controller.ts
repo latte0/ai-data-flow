@@ -17,6 +17,7 @@ import {
   ApiProperty,
   ApiPropertyOptional,
   ApiTags,
+  ApiQuery,
 } from '@nestjs/swagger';
 import { IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import { JobService } from '../../infrastructure/services/job.service';
@@ -129,6 +130,8 @@ export class RagController {
   }
 
   @Get('status')
+  @ApiQuery({ name: 'featureType', enum: RAG_FEATURE_TYPES })
+  @ApiQuery({ name: 'targetId', required: false })
   @ApiOperation({ summary: 'RAG索引の生成状態・鮮度を取得' })
   status(
     @Param('projectId') projectId: string,
@@ -139,6 +142,9 @@ export class RagController {
   }
 
   @Get('documents')
+  @ApiQuery({ name: 'featureType', required: false, enum: RAG_FEATURE_TYPES })
+  @ApiQuery({ name: 'scopeLevel', required: false, enum: SCOPE_LEVELS })
+  @ApiQuery({ name: 'limit', required: false })
   @ApiOperation({ summary: 'RAG索引文書を一覧' })
   documents(
     @Param('projectId') projectId: string,
@@ -154,6 +160,10 @@ export class RagController {
   }
 
   @Get('search')
+  @ApiQuery({ name: 'q', required: false })
+  @ApiQuery({ name: 'featureType', required: false, enum: RAG_FEATURE_TYPES })
+  @ApiQuery({ name: 'scopeLevel', required: false, enum: SCOPE_LEVELS })
+  @ApiQuery({ name: 'limit', required: false })
   @ApiOperation({ summary: 'RAG索引を日本語キーワードで検索' })
   search(
     @Param('projectId') projectId: string,

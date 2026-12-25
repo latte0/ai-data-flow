@@ -54,14 +54,24 @@ describe('MeetingOccurrenceController.list（検索）', () => {
     expect(lastWhere(prisma).OR).toBeUndefined();
   });
 
-  it('開催日レンジ from/to を heldAt の gte/lte に落とす', async () => {
+  it('日付だけの from/to は日本時間の 1 日として絞る（終了日も丸ごと含む）', async () => {
     const prisma = makePrisma();
     const c = new MeetingOccurrenceController(prisma);
     await c.list('p1', undefined, undefined, '2026-07-01', '2026-07-31');
-    const where = lastWhere(prisma);
-    expect(where.heldAt.gte).toBeInstanceOf(Date);
-    expect(where.heldAt.lte).toBeInstanceOf(Date);
-    expect(where.heldAt.gte.toISOString()).toBe(new Date('2026-07-01').toISOString());
+    expect(lastWhere(prisma).heldAt).toEqual({
+      gte: new Date('2026-07-01T00:00:00+09:00'),
+      lt: new Date('2026-08-01T00:00:00+09:00'),
+    });
+  });
+
+  it('日時の from/to はその瞬間で絞る', async () => {
+    const prisma = makePrisma();
+    const c = new MeetingOccurrenceController(prisma);
+    await c.list('p1', undefined, undefined, '2026-07-01T10:00:00+09:00', '2026-07-01T12:00:00+09:00');
+    expect(lastWhere(prisma).heldAt).toEqual({
+      gte: new Date('2026-07-01T10:00:00+09:00'),
+      lte: new Date('2026-07-01T12:00:00+09:00'),
+    });
   });
 
   it('不正な日付は無視して壊さない（heldAt を付けない）', async () => {

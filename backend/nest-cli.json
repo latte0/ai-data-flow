@@ -9,7 +9,7 @@
         "name": "@nestjs/swagger",
         "options": {
           "introspectComments": true,
-          "dtoFileNameSuffix": [".dto.ts", ".entity.ts", ".controller.ts"]
+          "dtoFileNameSuffix": [".dto.ts", ".entity.ts", ".controller.ts", "/dto/knowledge-library/index.ts"]
         }
       }
     ]

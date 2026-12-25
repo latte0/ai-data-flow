@@ -52,13 +52,12 @@ class CreateFlowFolderDto {
   order?: number;
 }
 
-class RenameFlowFolderDto {
-  @ApiProperty({ description: '新しいフォルダ名' })
+class UpdateFlowFolderDto {
+  @ApiProperty({ description: '新しいフォルダ名', required: false })
+  @IsOptional()
   @IsString()
-  name: string;
-}
+  name?: string;
 
-class MoveFlowFolderDto {
   @ApiProperty({
     description: '移動先の親フォルダID（null でルートへ）',
     required: false,
@@ -144,7 +143,7 @@ export class FlowFolderByIdController {
   async update(
     @CurrentUser() user: CurrentUserPayload,
     @Param('id') id: string,
-    @Body() dto: MoveFlowFolderDto & RenameFlowFolderDto,
+    @Body() dto: UpdateFlowFolderDto,
   ): Promise<FlowFolderOutput> {
     // name が来た場合はリネーム、parentId/order が来た場合は移動を適用
     let result: FlowFolderOutput | undefined;

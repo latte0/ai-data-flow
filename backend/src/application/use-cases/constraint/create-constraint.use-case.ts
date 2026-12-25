@@ -10,6 +10,8 @@ import {
   EntityNotFoundError,
   ForbiddenError,
 } from '../../../domain';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
 import { ConstraintOutput, toConstraintOutput } from './constraint.output';
 
 export interface CreateConstraintInput {
@@ -35,6 +37,7 @@ export class CreateConstraintUseCase {
     private readonly projectRepository: ProjectRepository,
     @Inject(ORGANIZATION_REPOSITORY)
     private readonly organizationRepository: OrganizationRepository,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: CreateConstraintInput): Promise<ConstraintOutput> {
@@ -50,6 +53,10 @@ export class CreateConstraintUseCase {
     if (!isMember) {
       throw new ForbiddenError('You are not a member of this organization');
     }
+
+    await assertProjectReferences(this.prisma, input.projectId, [
+      { subProjectId: input.subProjectId },
+    ]);
 
     const id = this.constraintRepository.generateId();
     const constraint = Constraint.create(

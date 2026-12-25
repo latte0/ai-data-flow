@@ -11,7 +11,7 @@ import {
   Inject,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
-import { IsString, IsOptional, IsIn, MaxLength } from 'class-validator';
+import { IsString, IsOptional, IsIn, MaxLength, MinLength, ValidateIf } from 'class-validator';
 import {
   CreateOrganizationUseCase,
   GetOrganizationsUseCase,
@@ -26,10 +26,12 @@ import { UserApiTokenService } from '../../infrastructure/services/user-api-toke
 import {
   EntityNotFoundError,
   ForbiddenError,
+  ValidationError,
   PASSWORD_HASH_SERVICE,
   PasswordHashService,
 } from '../../domain';
 import { CurrentUser, CurrentUserPayload } from '../decorators/current-user.decorator';
+import { assertInteractiveLogin } from '../guards/interactive-login';
 
 // ========== DTOs ==========
 class UpdateSettingsDto {
@@ -39,7 +41,7 @@ class UpdateSettingsDto {
 
   @IsOptional()
   @IsIn(['active', 'suspended'])
-  status?: string;
+  status?: string; // 変更は全体管理者のみ
 }
 
 class AddMemberDto {
@@ -51,7 +53,10 @@ class AddMemberDto {
   name?: string;
 
   @IsOptional()
+  @ValidateIf((_o, v) => v !== '')
   @IsString()
+  @MinLength(8, { message: 'パスワードは8文字以上で入力してください' })
+  @MaxLength(100, { message: 'パスワードは100文字以内で入力してください' })
   password?: string; // 管理者が初期パスワードを付与（任意。無ければ招待＝未設定）
 
   @IsOptional()
@@ -69,8 +74,11 @@ class UpdateMemberDto {
   name?: string;
 
   @IsOptional()
+  @ValidateIf((_o, v) => v !== '')
   @IsString()
-  password?: string; // 管理者によるパスワード再設定（任意）
+  @MinLength(8, { message: 'パスワードは8文字以上で入力してください' })
+  @MaxLength(100, { message: 'パスワードは100文字以内で入力してください' })
+  password?: string; // 招待中アカウントへの初期パスワード設定（本登録済みは全体管理者のみ）
 }
 
 class IssueMemberApiTokenDto {
@@ -91,6 +99,52 @@ function normalizeRole(role?: string): 'OWNER' | 'ADMIN' | 'MEMBER' | 'VIEWER' {
   return 'MEMBER';
 }
 
+/** アカウント（パスワード・氏名）を誰が変えられるかの判定に使う項目 */
+type AccountState = {
+  email: string;
+  password: string;
+  googleId: string | null;
+  isSuperAdmin: boolean;
+};
+
+const ACCOUNT_SELECT = {
+  id: true,
+  email: true,
+  name: true,
+  password: true,
+  googleId: true,
+  isSuperAdmin: true,
+} as const;
+
+/** 本人がすでにログインできるアカウントか（パスワード設定済み、または Google 連携済み）。 */
+function isClaimed(account: Pick<AccountState, 'password' | 'googleId'>): boolean {
+  return !!account.password || !!account.googleId;
+}
+
+/** SUPER_ADMIN_EMAILS に載っているか（ログイン/登録時に全体管理者へ昇格するメール）。 */
+function isSuperAdminEmail(email: string): boolean {
+  return (process.env.SUPER_ADMIN_EMAILS ?? '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean)
+    .includes(email.trim().toLowerCase());
+}
+
+/**
+ * この操作者が、相手のパスワード・氏名を変えられない理由（変えられるなら null）。
+ * アカウントは会社をまたいで1つなので、会社管理者が触れるのは「まだ誰も使っていない」招待中のものだけ。
+ */
+function accountLockReason(account: AccountState, actorIsSuperAdmin: boolean): string | null {
+  if (actorIsSuperAdmin) return null;
+  if (account.isSuperAdmin || isSuperAdminEmail(account.email)) {
+    return '全体管理者のアカウントは変更できません';
+  }
+  if (isClaimed(account)) {
+    return 'すでに本人が利用しているアカウントのため、パスワードと氏名は変更できません（本人がアカウント設定から変更してください）';
+  }
+  return null;
+}
+
 @ApiTags('組織')
 @ApiBearerAuth()
 @Controller('organizations')
@@ -105,30 +159,38 @@ export class OrganizationController {
     private readonly userApiTokenService: UserApiTokenService,
   ) {}
 
-  // 会社管理者（OWNER/ADMIN）または全体管理者か検証。
-  // 管理者発行トークン(scopeOrgId 付き)は発行会社以外の管理操作を拒否（越境防止）。
+  // 会社管理者（OWNER/ADMIN）または全体管理者か検証。画面ログイン限定（APIキー/トークンは拒否）。
   private async assertCompanyAdmin(
     organizationId: string,
     user: CurrentUserPayload,
-  ): Promise<void> {
-    // 会社スコープトークン: 対象会社が違えば即拒否（DB照会不要）。
-    if (user.scopeOrgId && user.scopeOrgId !== organizationId) {
-      throw new ForbiddenError('この会社を管理する権限がありません');
-    }
+  ): Promise<{ isSuperAdmin: boolean }> {
+    assertInteractiveLogin(user);
     const dbUser = await this.prisma.user.findUnique({
       where: { id: user.id },
       select: { isSuperAdmin: true },
     });
-    if (dbUser?.isSuperAdmin) return;
+    if (dbUser?.isSuperAdmin) return { isSuperAdmin: true };
 
     const member = await this.prisma.organizationMember.findUnique({
       where: { organizationId_userId: { organizationId, userId: user.id } },
       select: { role: true },
     });
     if (member && (member.role === 'OWNER' || member.role === 'ADMIN')) {
-      return;
+      return { isSuperAdmin: false };
     }
     throw new ForbiddenError('この会社を管理する権限がありません');
+  }
+
+  // 会社に OWNER が1人もいなくなる変更を止める。
+  private async assertNotLastOwner(organizationId: string, userId: string): Promise<void> {
+    const others = await this.prisma.organizationMember.count({
+      where: { organizationId, role: 'OWNER', userId: { not: userId } },
+    });
+    if (others === 0) {
+      throw new ValidationError(
+        'この会社の最後の会社管理者（OWNER）です。先に別のメンバーを会社管理者にしてください',
+      );
+    }
   }
 
   @Post()
@@ -174,13 +236,16 @@ export class OrganizationController {
 
     const org = await this.prisma.organization.findUnique({
       where: { id },
-      select: { status: true, anthropicApiKeyEnc: true },
+      select: { id: true, name: true, slug: true, status: true, anthropicApiKeyEnc: true },
     });
     if (!org) {
       throw new EntityNotFoundError('Organization', id);
     }
 
     return {
+      id: org.id,
+      name: org.name,
+      slug: org.slug,
       status: org.status,
       anthropicApiKeyConfigured: !!org.anthropicApiKeyEnc,
     };
@@ -193,11 +258,14 @@ export class OrganizationController {
     @Param('id') id: string,
     @Body() dto: UpdateSettingsDto,
   ) {
-    await this.assertCompanyAdmin(id, user);
+    const actor = await this.assertCompanyAdmin(id, user);
 
     const org = await this.prisma.organization.findUnique({ where: { id } });
     if (!org) {
       throw new EntityNotFoundError('Organization', id);
+    }
+    if (dto.status !== undefined && dto.status !== org.status && !actor.isSuperAdmin) {
+      throw new ForbiddenError('会社の稼働・停止を変更できるのは全体管理者だけです');
     }
 
     const data: { anthropicApiKeyEnc?: string | null; status?: string } = {};
@@ -232,11 +300,11 @@ export class OrganizationController {
     @CurrentUser() user: CurrentUserPayload,
     @Param('id') id: string,
   ) {
-    await this.assertCompanyAdmin(id, user);
+    const actor = await this.assertCompanyAdmin(id, user);
 
     const members = await this.prisma.organizationMember.findMany({
       where: { organizationId: id },
-      include: { user: { select: { id: true, email: true, name: true } } },
+      include: { user: { select: ACCOUNT_SELECT } },
       orderBy: { createdAt: 'asc' },
     });
 
@@ -245,6 +313,10 @@ export class OrganizationController {
       email: m.user.email,
       name: m.user.name,
       role: m.role,
+      // 本人がログインできる状態か（false=招待中）
+      claimed: isClaimed(m.user),
+      // 呼び出した人が、このメンバーのパスワード・氏名を変えられるか
+      accountEditable: accountLockReason(m.user, actor.isSuperAdmin) === null,
     }));
   }
 
@@ -256,7 +328,7 @@ export class OrganizationController {
     @Param('id') id: string,
     @Body() dto: AddMemberDto,
   ) {
-    await this.assertCompanyAdmin(id, user);
+    const actor = await this.assertCompanyAdmin(id, user);
 
     const org = await this.prisma.organization.findUnique({ where: { id } });
     if (!org) {
@@ -264,15 +336,26 @@ export class OrganizationController {
     }
 
     const email = dto.email.trim().toLowerCase();
-    const superList = (process.env.SUPER_ADMIN_EMAILS ?? '')
-      .split(',')
-      .map((e) => e.trim().toLowerCase())
-      .filter(Boolean);
+    const role = normalizeRole(dto.role);
 
-    let target = await this.prisma.user.findUnique({
-      where: { email },
-      select: { id: true, email: true, name: true, password: true },
-    });
+    let target = await this.prisma.user.findUnique({ where: { email }, select: ACCOUNT_SELECT });
+    // 本人がすでに使っているアカウントは、会社に加えるだけでパスワード・氏名には触れない。
+    const existingAccount = !!target && isClaimed(target);
+
+    if (!existingAccount && dto.password) {
+      const reason = accountLockReason(
+        target ?? { email, password: '', googleId: null, isSuperAdmin: false },
+        actor.isSuperAdmin,
+      );
+      if (reason) throw new ForbiddenError(reason);
+    }
+    if (target && role !== 'OWNER') {
+      const current = await this.prisma.organizationMember.findUnique({
+        where: { organizationId_userId: { organizationId: id, userId: target.id } },
+        select: { role: true },
+      });
+      if (current?.role === 'OWNER') await this.assertNotLastOwner(id, target.id);
+    }
 
     if (!target) {
       // 未登録メール：管理者がパスワードを付与すれば即ログイン可、無ければ招待（password空）
@@ -284,23 +367,25 @@ export class OrganizationController {
           email,
           password: hashed,
           name: dto.name?.trim() || email.split('@')[0],
-          isSuperAdmin: superList.includes(email),
+          isSuperAdmin: isSuperAdminEmail(email),
         },
-        select: { id: true, email: true, name: true, password: true },
+        select: ACCOUNT_SELECT,
       });
-    } else if (dto.password || dto.name) {
-      // 既存（招待中含む）：管理者がパスワード/氏名を設定
+    } else if (
+      !existingAccount &&
+      (dto.password || dto.name?.trim()) &&
+      accountLockReason(target, actor.isSuperAdmin) === null
+    ) {
+      // 招待中：管理者がパスワード/氏名を設定
       const data: { password?: string; name?: string } = {};
       if (dto.password) data.password = await this.passwordHashService.hash(dto.password);
-      if (dto.name) data.name = dto.name.trim();
+      if (dto.name?.trim()) data.name = dto.name.trim();
       target = await this.prisma.user.update({
         where: { id: target.id },
         data,
-        select: { id: true, email: true, name: true, password: true },
+        select: ACCOUNT_SELECT,
       });
     }
-
-    const role = normalizeRole(dto.role);
 
     const member = await this.prisma.organizationMember.upsert({
       where: {
@@ -315,7 +400,11 @@ export class OrganizationController {
       email: target.email,
       name: target.name,
       role: member.role,
-      invited: !target.password,
+      invited: !isClaimed(target),
+      existingAccount,
+      message: existingAccount
+        ? '既存のアカウントをそのまま会社に追加しました（パスワードと氏名は変更していません）'
+        : undefined,
     };
   }
 
@@ -327,27 +416,36 @@ export class OrganizationController {
     @Param('userId') userId: string,
     @Body() dto: UpdateMemberDto,
   ) {
-    await this.assertCompanyAdmin(id, user);
+    const actor = await this.assertCompanyAdmin(id, user);
 
     const existing = await this.prisma.organizationMember.findUnique({
       where: { organizationId_userId: { organizationId: id, userId } },
-      include: { user: { select: { email: true, name: true } } },
+      include: { user: { select: ACCOUNT_SELECT } },
     });
     if (!existing) {
       throw new EntityNotFoundError('OrganizationMember', userId);
+    }
+
+    // パスワード・氏名の変更可否は、ロールを書き換える前に確かめる（片方だけ変わるのを防ぐ）。
+    if (dto.password || dto.name !== undefined) {
+      const reason = accountLockReason(existing.user, actor.isSuperAdmin);
+      if (reason) throw new ForbiddenError(reason);
     }
 
     // ロール変更（指定時のみ）
     let role: 'OWNER' | 'ADMIN' | 'MEMBER' | 'VIEWER' = existing.role;
     if (dto.role !== undefined) {
       role = normalizeRole(dto.role);
+      if (existing.role === 'OWNER' && role !== 'OWNER') {
+        await this.assertNotLastOwner(id, userId);
+      }
       await this.prisma.organizationMember.update({
         where: { organizationId_userId: { organizationId: id, userId } },
         data: { role },
       });
     }
 
-    // 管理者によるユーザーの氏名/パスワード編集（指定時のみ）
+    // 氏名/パスワードの編集（指定時のみ。可否は上で確認済み）
     const userData: { password?: string; name?: string | null } = {};
     if (dto.password) {
       userData.password = await this.passwordHashService.hash(dto.password);
@@ -355,7 +453,7 @@ export class OrganizationController {
     if (dto.name !== undefined) {
       userData.name = dto.name.trim() || null;
     }
-    let updatedUser = existing.user;
+    let updatedUser: { email: string; name: string | null } = existing.user;
     if (Object.keys(userData).length > 0) {
       updatedUser = await this.prisma.user.update({
         where: { id: userId },
@@ -384,11 +482,12 @@ export class OrganizationController {
 
     const existing = await this.prisma.organizationMember.findUnique({
       where: { organizationId_userId: { organizationId: id, userId } },
-      select: { id: true },
+      select: { role: true },
     });
     if (!existing) {
       throw new EntityNotFoundError('OrganizationMember', userId);
     }
+    if (existing.role === 'OWNER') await this.assertNotLastOwner(id, userId);
 
     await this.prisma.organizationMember.delete({
       where: { organizationId_userId: { organizationId: id, userId } },

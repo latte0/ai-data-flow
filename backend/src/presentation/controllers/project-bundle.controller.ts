@@ -100,7 +100,7 @@ export class ProjectBundleController {
   @Post('import')
   @ApiOperation({
     summary:
-      'このプロジェクトへバンドルを取り込み（mode: replace=全消し再構築 / merge=追加）',
+      'このプロジェクトへバンドルを取り込み（mode: replace=ファイルに含まれる機能をその内容に合わせる / merge=追加）',
   })
   @ApiParam({ name: 'projectId', description: '取り込み先プロジェクトID' })
   @ApiResponse({ status: 201, description: '取り込んだ section ごとの件数サマリ' })
@@ -233,7 +233,7 @@ export class OrganizationProjectImportController {
     // 管理者発行トークンの会社スコープ: 対象組織が一致必須。
     if (principal.scopeOrgId && principal.scopeOrgId !== organizationId) {
       throw new ForbiddenError(
-        'This token cannot access the specified organization',
+        'このトークンでは、指定した会社を操作できません',
       );
     }
     // サービスアカウントAPIキー（会社紐付けありの新スコープキーのみ判定。

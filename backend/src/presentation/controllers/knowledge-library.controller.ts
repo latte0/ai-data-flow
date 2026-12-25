@@ -44,16 +44,19 @@ export class KnowledgeLibraryController {
   }
 
   @Get('knowledge-folders')
+  @ApiOperation({ summary: 'ナレッジライブラリのフォルダ一覧' })
   listFolders(@Param('projectId') projectId: string) {
     return this.folders.list(projectId);
   }
 
   @Post('knowledge-folders')
+  @ApiOperation({ summary: 'ナレッジライブラリのフォルダ作成' })
   createFolder(@Param('projectId') projectId: string, @Body() dto: CreateKnowledgeFolderDto) {
     return this.folders.create(projectId, dto);
   }
 
   @Patch('knowledge-folders/:folderId')
+  @ApiOperation({ summary: 'ナレッジライブラリのフォルダ更新（リネーム / 移動）' })
   async updateFolder(
     @Param('projectId') projectId: string,
     @Param('folderId') folderId: string,
@@ -66,13 +69,14 @@ export class KnowledgeLibraryController {
         projectId,
         folderId,
         dto.parentId,
-        dto.order ?? 0,
+        dto.order,
       );
     }
     return result ?? this.folders.list(projectId);
   }
 
   @Get('knowledge-folders/:folderId/delete-preview')
+  @ApiOperation({ summary: 'フォルダを削除したときに影響するサブフォルダと項目の件数' })
   deletePreview(
     @Param('projectId') projectId: string,
     @Param('folderId') folderId: string,
@@ -81,11 +85,13 @@ export class KnowledgeLibraryController {
   }
 
   @Delete('knowledge-folders/:folderId')
+  @ApiOperation({ summary: 'ナレッジライブラリのフォルダ削除' })
   deleteFolder(@Param('projectId') projectId: string, @Param('folderId') folderId: string) {
     return this.folders.remove(projectId, folderId);
   }
 
   @Put('knowledge-library/items/:itemType/:itemId/folders')
+  @ApiOperation({ summary: '項目を入れるフォルダを一括置換（空配列で未分類）' })
   replaceFolders(
     @Param('projectId') projectId: string,
     @Param('itemType') itemType: KnowledgeLibraryItemType,
@@ -96,6 +102,7 @@ export class KnowledgeLibraryController {
   }
 
   @Post('knowledge-folders/:folderId/items')
+  @ApiOperation({ summary: 'フォルダに複数の項目を追加' })
   async addFolderItems(
     @Param('projectId') projectId: string,
     @Param('folderId') folderId: string,
@@ -110,11 +117,13 @@ export class KnowledgeLibraryController {
   }
 
   @Get('knowledge-folder-templates')
+  @ApiOperation({ summary: 'フォルダ構成のテンプレート一覧' })
   listTemplates(@Param('projectId') projectId: string) {
     return this.folders.listTemplates(projectId);
   }
 
   @Post('knowledge-folder-templates')
+  @ApiOperation({ summary: 'いまのフォルダ構成をテンプレートとして保存' })
   createTemplate(
     @CurrentUser() user: CurrentUserPayload,
     @Param('projectId') projectId: string,
@@ -124,6 +133,7 @@ export class KnowledgeLibraryController {
   }
 
   @Patch('knowledge-folder-templates/:templateId')
+  @ApiOperation({ summary: 'フォルダ構成のテンプレートの改名' })
   updateTemplate(
     @Param('projectId') projectId: string,
     @Param('templateId') templateId: string,
@@ -133,6 +143,7 @@ export class KnowledgeLibraryController {
   }
 
   @Delete('knowledge-folder-templates/:templateId')
+  @ApiOperation({ summary: 'フォルダ構成のテンプレート削除' })
   deleteTemplate(
     @Param('projectId') projectId: string,
     @Param('templateId') templateId: string,
@@ -141,6 +152,7 @@ export class KnowledgeLibraryController {
   }
 
   @Post('knowledge-folder-templates/:templateId/apply')
+  @ApiOperation({ summary: 'テンプレートのフォルダ構成を追加' })
   applyTemplate(
     @Param('projectId') projectId: string,
     @Param('templateId') templateId: string,

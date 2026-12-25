@@ -999,6 +999,8 @@ model FlowNode {
   dfdNodeRefs         DfdNode[]                @relation("DfdNodeRefNode")
   // このノードの入出力（情報種別マスタとの紐づけ）
   informationLinks    NodeInformationLink[]
+  // この工程で使う画面（ページ別スクリーンショットの slug と対応）
+  screens             FlowNodeScreen[]
 
   @@map("flow_nodes")
 }
@@ -1217,6 +1219,28 @@ model NodeInformationLink {
   informationType InformationType @relation(fields: [informationTypeId], references: [id], onDelete: Cascade)
 
   @@map("node_information_links")
+}
+
+// ===========================================
+// ノード ⇔ 画面（この工程でどの画面を使うか）
+// 画面は PageScreenshot.slug（例: /orders/new）で識別する。スクリーンショットは再取り込みで
+// 行が作り直され得るうえ、TOBE では画像がまだ無い画面も紐づけたいので、id ではなく slug で持つ。
+// ===========================================
+
+model FlowNodeScreen {
+  id        String   @id @default(uuid())
+  nodeId    String   @map("node_id")
+  slug      String
+  // 画面名（任意。未設定なら slug を表示）
+  label     String?
+  order     Int      @default(0)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  node FlowNode @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  @@unique([nodeId, slug])
+  @@index([slug])
+  @@map("flow_node_screens")
 }
 
 // ===========================================
@@ -2097,6 +2121,9 @@ model Task {
   subProjectId   String?      @map("sub_project_id")
   startDate      DateTime?    @map("start_date")
   dueDate        DateTime?    @map("due_date")
+  // ベースライン（承認時点の計画日程）。実績・現在計画との差異（遅延）を測る基準。
+  baselineStartDate DateTime? @map("baseline_start_date")
+  baselineDueDate   DateTime? @map("baseline_due_date")
   progress       Int          @default(0)
   estimatedHours Float?       @map("estimated_hours")
   actualHours    Float?       @map("actual_hours")
@@ -2147,10 +2174,21 @@ model TaskComment {
   @@map("task_comments")
 }
 
+// 依存タイプ（PDM: プレシデンス・ダイアグラム法）
+enum TaskDependencyType {
+  FS // 終了→開始（既定）: 先行が終わったら後続を始める
+  SS // 開始→開始
+  FF // 終了→終了
+  SF // 開始→終了
+}
+
 model TaskDependency {
   id            String   @id @default(uuid())
   predecessorId String   @map("predecessor_id")
   successorId   String   @map("successor_id")
+  type          TaskDependencyType @default(FS)
+  // ラグ（日）。負値はリード（前倒し）。
+  lagDays       Int      @default(0) @map("lag_days")
   createdAt     DateTime @default(now()) @map("created_at")
 
   predecessor Task @relation("DepPredecessor", fields: [predecessorId], references: [id], onDelete: Cascade)

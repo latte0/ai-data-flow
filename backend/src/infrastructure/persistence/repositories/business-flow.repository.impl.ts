@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { IBusinessFlowRepository } from '../../../domain/repositories/business-flow.repository';
 import { BusinessFlow } from '../../../domain/entities/business-flow.entity';
 import { PrismaService } from '../prisma/prisma.service';
+import { deleteGeneratedDfdNodes } from '../generated-dfd-nodes';
 
 @Injectable()
 export class PrismaBusinessFlowRepository implements IBusinessFlowRepository {
@@ -84,7 +85,10 @@ export class PrismaBusinessFlowRepository implements IBusinessFlowRepository {
   }
 
   async delete(id: string): Promise<void> {
-    await this.prisma.businessFlow.delete({ where: { id } });
+    await this.prisma.$transaction(async (tx) => {
+      await deleteGeneratedDfdNodes(tx, { flowIds: [id] });
+      await tx.businessFlow.delete({ where: { id } });
+    });
   }
 
   private toDomain(record: {

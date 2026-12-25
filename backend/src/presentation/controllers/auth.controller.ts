@@ -7,6 +7,7 @@ import {
   GetCurrentUserUseCase,
   UpdateCurrentUserUseCase,
   LoginWithGoogleUseCase,
+  ChangePasswordUseCase,
 } from '../../application';
 import {
   RegisterRequestDto,
@@ -14,9 +15,11 @@ import {
   LoginRequestDto,
   LoginResponseDto,
   GoogleLoginRequestDto,
+  ChangePasswordRequestDto,
 } from '../dto';
 import { Public } from '../decorators/public.decorator';
 import { CurrentUser, CurrentUserPayload } from '../decorators/current-user.decorator';
+import { assertInteractiveLogin } from '../guards/interactive-login';
 
 /** プロフィール（表示名・アイコン）更新DTO。 */
 class UpdateMeRequestDto {
@@ -41,6 +44,7 @@ export class AuthController {
     private readonly getCurrentUserUseCase: GetCurrentUserUseCase,
     private readonly updateCurrentUserUseCase: UpdateCurrentUserUseCase,
     private readonly loginWithGoogleUseCase: LoginWithGoogleUseCase,
+    private readonly changePasswordUseCase: ChangePasswordUseCase,
   ) {}
 
   @Post('register')
@@ -93,6 +97,7 @@ export class AuthController {
     @CurrentUser() user: CurrentUserPayload,
     @Body() dto: UpdateMeRequestDto,
   ) {
+    assertInteractiveLogin(user);
     return this.updateCurrentUserUseCase.execute({
       userId: user.id,
       name:
@@ -102,6 +107,26 @@ export class AuthController {
           ? undefined
           : (dto.avatarUrl?.trim() || null),
     });
+  }
+
+  @Post('change-password')
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'パスワード変更（画面ログインのみ）' })
+  @ApiResponse({ status: 200, description: '成功' })
+  @ApiResponse({ status: 400, description: '現在のパスワードが違う、または新しいパスワードが短い' })
+  @ApiResponse({ status: 403, description: 'APIキー・APIトークンでは実行できない' })
+  async changePassword(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() dto: ChangePasswordRequestDto,
+  ): Promise<{ success: true }> {
+    assertInteractiveLogin(user);
+    await this.changePasswordUseCase.execute({
+      userId: user.id,
+      currentPassword: dto.currentPassword,
+      newPassword: dto.newPassword,
+    });
+    return { success: true };
   }
 
   @Post('google')

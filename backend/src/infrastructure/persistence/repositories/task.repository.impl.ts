@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import {
   Task,
@@ -10,6 +11,7 @@ import { IssueNodeKind } from '../../../domain/entities/issue-node.entity';
 import {
   ITaskRepository,
   TaskDependencyRecord,
+  TaskDependencyType,
 } from '../../../domain/repositories/task.repository';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -50,6 +52,8 @@ export class TaskRepositoryImpl implements ITaskRepository {
     order: number;
     acceptanceCriteria: string | null;
     subProjectId: string | null;
+    baselineStartDate: Date | null;
+    baselineDueDate: Date | null;
     createdAt: Date;
     updatedAt: Date;
     issueNode?: { id: string; label: string; kind: string } | null;
@@ -89,6 +93,8 @@ export class TaskRepositoryImpl implements ITaskRepository {
       order: record.order,
       acceptanceCriteria: record.acceptanceCriteria,
       subProjectId: record.subProjectId,
+      baselineStartDate: record.baselineStartDate,
+      baselineDueDate: record.baselineDueDate,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
     });
@@ -140,6 +146,27 @@ export class TaskRepositoryImpl implements ITaskRepository {
   }
 
   async save(task: Task): Promise<void> {
+    await this.upsert(task);
+  }
+
+  async saveMany(tasks: Task[]): Promise<void> {
+    await this.prisma.$transaction(tasks.map((t) => this.upsert(t)));
+  }
+
+  async setBaseline(
+    projectId: string,
+    taskIds: string[] | null,
+    clear: boolean,
+  ): Promise<number> {
+    const scope = taskIds ? Prisma.sql`AND id = ANY(${taskIds})` : Prisma.empty;
+    const values = clear
+      ? Prisma.sql`baseline_start_date = NULL, baseline_due_date = NULL`
+      : Prisma.sql`baseline_start_date = start_date, baseline_due_date = due_date`;
+    return this.prisma.$executeRaw`
+      UPDATE tasks SET ${values} WHERE project_id = ${projectId} ${scope}`;
+  }
+
+  private upsert(task: Task) {
     const data = {
       projectId: task.projectId,
       parentId: task.parentId,
@@ -169,7 +196,7 @@ export class TaskRepositoryImpl implements ITaskRepository {
       subProjectId: task.subProjectId,
     };
 
-    await this.prisma.task.upsert({
+    return this.prisma.task.upsert({
       where: { id: task.id },
       create: {
         id: task.id,
@@ -200,11 +227,15 @@ export class TaskRepositoryImpl implements ITaskRepository {
     id: string;
     predecessorId: string;
     successorId: string;
+    type: TaskDependencyType;
+    lagDays: number;
   }): TaskDependencyRecord {
     return {
       id: record.id,
       predecessorId: record.predecessorId,
       successorId: record.successorId,
+      type: record.type,
+      lagDays: record.lagDays,
     };
   }
 
@@ -243,13 +274,14 @@ export class TaskRepositoryImpl implements ITaskRepository {
   async addDependency(
     predecessorId: string,
     successorId: string,
+    options: { type?: TaskDependencyType; lagDays?: number } = {},
   ): Promise<TaskDependencyRecord> {
     const record = await this.prisma.taskDependency.upsert({
       where: {
         predecessorId_successorId: { predecessorId, successorId },
       },
-      create: { id: randomUUID(), predecessorId, successorId },
-      update: {},
+      create: { id: randomUUID(), predecessorId, successorId, ...options },
+      update: options,
     });
     return this.toDepRecord(record);
   }

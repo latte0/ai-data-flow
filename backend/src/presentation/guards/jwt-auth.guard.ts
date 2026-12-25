@@ -51,7 +51,7 @@ export class JwtAuthGuard implements CanActivate {
         include: { projects: { select: { projectId: true } } },
       });
       if (!record || record.revokedAt) {
-        throw new UnauthorizedException('Invalid or revoked API key');
+        throw new UnauthorizedException('APIキーが正しくないか、失効しています');
       }
       // GENERAL_USER キーの紐付けプロジェクト（複数可）。結合テーブルが空なら旧来の単一 projectId に
       // フォールバック（＝移行前に発行された単一プロジェクトキーもそのまま動く・後方互換）。
@@ -89,7 +89,7 @@ export class JwtAuthGuard implements CanActivate {
     if (bearerForApi && peekKind(bearerForApi) === 'user-api') {
       const resolved = await this.userApiTokenService.resolve(bearerForApi, Date.now());
       if (!resolved) {
-        throw new UnauthorizedException('Invalid or revoked API token');
+        throw new UnauthorizedException('APIトークンが正しくないか、失効しています');
       }
       // apiKeyRole を付けない＝ProjectAccessService がユーザーの会員RBACで認可（権限追従）。
       // scopeOrgId があれば「発行会社にだけ効く」制約が resolveForPrincipal / assertCompanyAdmin で適用される。
@@ -100,14 +100,14 @@ export class JwtAuthGuard implements CanActivate {
     // 2. JWT認証
     const authHeader = request.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      throw new UnauthorizedException('Missing or invalid token');
+      throw new UnauthorizedException('ログインまたはAPIキーが必要です');
     }
 
     const token = authHeader.substring(7);
     const payload = this.tokenService.verifyToken(token);
 
     if (!payload) {
-      throw new UnauthorizedException('Invalid or expired token');
+      throw new UnauthorizedException('ログインの有効期限が切れています。もう一度ログインしてください');
     }
 
     request.user = {

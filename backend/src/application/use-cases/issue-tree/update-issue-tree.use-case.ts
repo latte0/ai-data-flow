@@ -86,11 +86,11 @@ export class UpdateIssueTreeUseCase {
     if (input.rootQuestion !== undefined) {
       tree.changeRootQuestion(input.rootQuestion);
     }
-    if (input.type !== undefined) {
-      tree.changeType(input.type);
-    }
+    // 片方だけなら、もう片方はエンティティ側で揃える。両方あれば送られた値のまま
     if (input.pattern !== undefined) {
-      tree.changePattern(input.pattern);
+      tree.changePattern(input.pattern, input.type);
+    } else if (input.type !== undefined) {
+      tree.changeType(input.type);
     }
 
     // 5. 永続化

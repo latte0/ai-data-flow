@@ -16,7 +16,7 @@ import {
   BadRequestException,
   UseGuards,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth, ApiProperty, ApiParam } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiProperty, ApiParam, ApiQuery } from '@nestjs/swagger';
 import {
   IsString,
   IsOptional,
@@ -24,6 +24,7 @@ import {
   IsIn,
   IsObject,
   IsArray,
+  ArrayMaxSize,
   ValidateNested,
   Min,
   Max,
@@ -35,6 +36,17 @@ import {
   DeleteNodeLinkUseCase,
   CreateNodeChildFlowUseCase,
   GetFlowTreeUseCase,
+  FLOW_NODE_TYPES,
+  FLOW_ROLE_TYPES,
+  ParsedFlowchart,
+  checkFlowGraph,
+  loadFlowGraphContext,
+  mergeFlowchartEdges,
+  normalizeNodeScreens,
+  parseMermaidFlowchart,
+  toMermaidFlowchart,
+  persistFlowGraph,
+  validateFlowGraph,
 } from '../../application';
 import { CurrentUser, CurrentUserPayload } from '../decorators';
 import {
@@ -65,7 +77,13 @@ import { ShareLinkService } from '../../infrastructure/services/share-link.servi
 import { ProjectScopedAccess } from '../decorators/project-scoped-access.decorator';
 import { ProjectAccessGuard } from '../guards/project-access.guard';
 import { ProjectAccessService } from '../../infrastructure/services/project-access.service';
-import { liveRoleIdResolver } from './flow-restore.util';
+import { deleteGeneratedDfdNodes } from '../../infrastructure/persistence/generated-dfd-nodes';
+import { assertProjectReferences } from '../../application/use-cases/assert-project-references';
+import { assertAsisFlowBelongsToProject } from '../../application/use-cases/tobe-vision/create-tobe-vision.use-case';
+import { collectRestoreRefIds, pruneRestoreRefs, type NodeRestoreRefs } from './flow-restore.util';
+
+/** 矢印が出入りするノードの辺。null は「自動」（ノードの位置関係から描画時に決まる）。 */
+const HANDLE_SIDES = ['top', 'right', 'bottom', 'left'];
 
 // DTOs
 class CreateBusinessFlowDto {
@@ -154,8 +172,9 @@ class SetFlowStakeholdersDto {
 }
 
 class CreateFlowNodeDto {
+  @ApiProperty({ description: 'ノード種別', enum: FLOW_NODE_TYPES, required: false })
   @IsOptional()
-  @IsString()
+  @IsIn(FLOW_NODE_TYPES)
   type?: string;
 
   @IsString()
@@ -165,11 +184,15 @@ class CreateFlowNodeDto {
   @IsString()
   description?: string;
 
+  @ApiProperty({ description: 'X座標。省略すると自動配置', required: false })
+  @IsOptional()
   @IsNumber()
-  positionX: number;
+  positionX?: number;
 
+  @ApiProperty({ description: 'Y座標。省略すると自動配置', required: false })
+  @IsOptional()
   @IsNumber()
-  positionY: number;
+  positionY?: number;
 
   @IsOptional()
   @IsString()
@@ -192,8 +215,9 @@ class CreateFlowNodeDto {
 }
 
 class UpdateFlowNodeDto {
+  @ApiProperty({ description: 'ノード種別', enum: FLOW_NODE_TYPES, required: false })
   @IsOptional()
-  @IsString()
+  @IsIn(FLOW_NODE_TYPES)
   type?: string;
 
   @IsOptional()
@@ -222,6 +246,7 @@ class UpdateFlowNodeDto {
   @IsNumber()
   height?: number | null;
 
+  @ApiProperty({ description: '担当ロールID（null で未割当）', required: false, nullable: true })
   @IsOptional()
   @IsString()
   roleId?: string;
@@ -312,15 +337,25 @@ class CreateFlowEdgeDto {
   @IsString()
   targetNodeId: string;
 
-  @ApiProperty({ description: '接続元ノードのハンドル（接続辺）', required: false, nullable: true })
+  @ApiProperty({
+    description: '接続元ノードの接続辺。省略 / null で自動（位置関係から決まる）',
+    enum: HANDLE_SIDES,
+    required: false,
+    nullable: true,
+  })
   @IsOptional()
-  @IsString()
-  sourceHandle?: string;
+  @IsIn(HANDLE_SIDES)
+  sourceHandle?: string | null;
 
-  @ApiProperty({ description: '接続先ノードのハンドル（接続辺）', required: false, nullable: true })
+  @ApiProperty({
+    description: '接続先ノードの接続辺。省略 / null で自動（位置関係から決まる）',
+    enum: HANDLE_SIDES,
+    required: false,
+    nullable: true,
+  })
   @IsOptional()
-  @IsString()
-  targetHandle?: string;
+  @IsIn(HANDLE_SIDES)
+  targetHandle?: string | null;
 
   @IsOptional()
   @IsString()
@@ -366,20 +401,32 @@ class UpdateFlowEdgeDto {
   @IsString()
   targetNodeId?: string;
 
-  @ApiProperty({ description: '接続元ノードのハンドル（接続辺）', required: false, nullable: true })
+  @ApiProperty({
+    description: '接続元ノードの接続辺。省略 / null で自動（位置関係から決まる）',
+    enum: HANDLE_SIDES,
+    required: false,
+    nullable: true,
+  })
   @IsOptional()
-  @IsString()
-  sourceHandle?: string;
+  @IsIn(HANDLE_SIDES)
+  sourceHandle?: string | null;
 
-  @ApiProperty({ description: '接続先ノードのハンドル（接続辺）', required: false, nullable: true })
+  @ApiProperty({
+    description: '接続先ノードの接続辺。省略 / null で自動（位置関係から決まる）',
+    enum: HANDLE_SIDES,
+    required: false,
+    nullable: true,
+  })
   @IsOptional()
-  @IsString()
-  targetHandle?: string;
+  @IsIn(HANDLE_SIDES)
+  targetHandle?: string | null;
 
+  @ApiProperty({ description: 'ラベル（null で消す）', required: false, nullable: true })
   @IsOptional()
   @IsString()
   label?: string;
 
+  @ApiProperty({ description: '分岐条件（null で消す）', required: false, nullable: true })
   @IsOptional()
   @IsString()
   condition?: string;
@@ -419,7 +466,7 @@ class CreateChildFlowDto {
   description?: string;
 }
 
-class ImportMermaidDto {
+class ImportFlowMermaidDto {
   @IsOptional()
   @IsString()
   mermaid?: string;
@@ -432,6 +479,130 @@ class ImportMermaidDto {
   @IsOptional()
   @IsIn(['ASIS', 'TOBE'])
   flowKind?: 'ASIS' | 'TOBE';
+}
+
+class NodeScreenItemDto {
+  @ApiProperty({
+    description: '画面の slug（例: /orders/new）。ページ別スクリーンショットの slug と対応',
+  })
+  @IsString()
+  slug: string;
+
+  @ApiProperty({ description: '画面名', required: false, nullable: true })
+  @IsOptional()
+  @IsString()
+  label?: string | null;
+}
+
+class ReplaceNodeScreensDto {
+  @ApiProperty({ type: [NodeScreenItemDto] })
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => NodeScreenItemDto)
+  screens: NodeScreenItemDto[];
+}
+
+class FlowGraphRoleDto {
+  @IsString()
+  name: string;
+
+  @IsOptional()
+  @IsIn(FLOW_ROLE_TYPES)
+  type?: string;
+}
+
+class FlowGraphNodeDto {
+  @ApiProperty({ description: 'リクエスト内での参照名（edges の from / to で使う）' })
+  @IsString()
+  key: string;
+
+  @IsString()
+  label: string;
+
+  @ApiProperty({ enum: FLOW_NODE_TYPES, required: false })
+  @IsOptional()
+  @IsIn(FLOW_NODE_TYPES)
+  type?: string;
+
+  @IsOptional()
+  @IsString()
+  roleId?: string | null;
+
+  @ApiProperty({ description: 'ロール名。プロジェクトに無ければ作成する', required: false })
+  @IsOptional()
+  @IsString()
+  roleName?: string | null;
+
+  @IsOptional()
+  @IsString()
+  description?: string | null;
+
+  @IsOptional()
+  @IsString()
+  processingTime?: string | null;
+
+  @IsOptional()
+  @IsString()
+  handledCount?: string | null;
+
+  @IsOptional()
+  @IsString()
+  supplement?: string | null;
+
+  @ApiProperty({ type: [NodeScreenItemDto], required: false })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => NodeScreenItemDto)
+  screens?: NodeScreenItemDto[];
+}
+
+class FlowGraphEdgeDto {
+  @ApiProperty({ description: '矢印の起点。nodes の key または既存ノードID' })
+  @IsString()
+  from: string;
+
+  @ApiProperty({ description: '矢印の先。nodes の key または既存ノードID' })
+  @IsString()
+  to: string;
+
+  @IsOptional()
+  @IsString()
+  label?: string | null;
+
+  @IsOptional()
+  @IsString()
+  condition?: string | null;
+
+  @IsOptional()
+  @IsString()
+  informationTypeId?: string | null;
+}
+
+class ImportFlowGraphDto {
+  @ApiProperty({ type: [FlowGraphRoleDto], required: false })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => FlowGraphRoleDto)
+  roles?: FlowGraphRoleDto[];
+
+  @ApiProperty({ type: [FlowGraphNodeDto] })
+  @IsArray()
+  @ArrayMaxSize(500)
+  @ValidateNested({ each: true })
+  @Type(() => FlowGraphNodeDto)
+  nodes: FlowGraphNodeDto[];
+
+  @ApiProperty({ type: [FlowGraphEdgeDto] })
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @ValidateNested({ each: true })
+  @Type(() => FlowGraphEdgeDto)
+  edges: FlowGraphEdgeDto[];
 }
 
 class CreateNodeLinkDto {
@@ -496,6 +667,68 @@ class RestoreNodeInformationLinkDto {
   @IsOptional()
   @IsNumber()
   order?: number;
+}
+
+class RestoreNodeLinkDto {
+  @IsIn(['INPUT', 'OUTPUT'])
+  direction: 'INPUT' | 'OUTPUT';
+
+  @IsString()
+  targetFlowId: string;
+
+  @IsOptional()
+  @IsString()
+  targetNodeId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  label?: string | null;
+
+  @IsOptional()
+  @IsNumber()
+  order?: number;
+}
+
+class RestoreNodeAttachmentDto {
+  @IsString()
+  attachmentId: string;
+
+  @IsOptional()
+  @IsNumber()
+  order?: number;
+
+  @IsOptional()
+  @IsString()
+  caption?: string | null;
+}
+
+/** ノードの削除と一緒に外れる紐づけ（GET フロー詳細の nodes[].restoreRefs をそのまま送り返す）。 */
+class NodeRestoreRefsDto implements NodeRestoreRefs {
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => RestoreNodeAttachmentDto)
+  attachments?: RestoreNodeAttachmentDto[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  knowledgeNodeIds?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  crudMappingIds?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  inboundLinkIds?: string[];
+}
+
+class RestoreEdgeApiLinkDto {
+  @IsString()
+  apiEndpointId: string;
 }
 
 class RestoreNodeDto {
@@ -563,6 +796,37 @@ class RestoreNodeDto {
   @ValidateNested({ each: true })
   @Type(() => RestoreNodeInformationLinkDto)
   informationLinks?: RestoreNodeInformationLinkDto[];
+
+  // 画面の紐づけ（未指定=現値維持。旧スナップショットは持たない）
+  @ApiProperty({ type: [NodeScreenItemDto], required: false })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => NodeScreenItemDto)
+  screens?: NodeScreenItemDto[];
+
+  // 以下も未指定=現値維持（旧スナップショットは持たない）
+  @ApiProperty({ description: '説明', required: false, nullable: true })
+  @IsOptional()
+  @IsString()
+  description?: string | null;
+
+  @ApiProperty({ type: [RestoreNodeLinkDto], description: 'フロー間の連携', required: false })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => RestoreNodeLinkDto)
+  links?: RestoreNodeLinkDto[];
+
+  @ApiProperty({
+    type: NodeRestoreRefsDto,
+    description: '削除で外れる紐づけ。削除済みのノードを作り直すときだけ付け直す',
+    required: false,
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => NodeRestoreRefsDto)
+  restoreRefs?: NodeRestoreRefsDto;
 }
 
 class RestoreEdgeDto {
@@ -606,6 +870,14 @@ class RestoreEdgeDto {
   @IsOptional()
   @IsNumber()
   infoT?: number | null;
+
+  // 矢印に紐づく API（未指定=現値維持）
+  @ApiProperty({ type: [RestoreEdgeApiLinkDto], required: false })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => RestoreEdgeApiLinkDto)
+  apiLinks?: RestoreEdgeApiLinkDto[];
 }
 
 class RestoreFlowDto {
@@ -763,6 +1035,13 @@ class UpdateFlowAnnotationDto {
   fillOpacity?: number | null;
 }
 
+type ScreenThumbnail = {
+  slug: string;
+  source: string;
+  blobUrl: string | null;
+  linkUrl: string | null;
+};
+
 @ApiTags('Business Flows')
 @ApiBearerAuth()
 @ProjectScopedAccess()
@@ -894,10 +1173,11 @@ export class BusinessFlowController {
    * フロー詳細（ノード・エッジ・子・パンくず・担当者）を組み立てる内部ヘルパー。
    * 認可は呼び出し側で済ませること（@Public な共有閲覧・edit 済みの書込後 GET から呼ばれる）。
    */
-  private async loadFlowFull(id: string) {
+  private async loadFlowFull(id: string, options: { includeScreens?: boolean } = {}) {
+    const includeScreens = options.includeScreens ?? true;
     const flow = await this.flowRepository.findById(id);
     if (!flow) {
-      return { error: 'Business flow not found' };
+      throw new EntityNotFoundError('BusinessFlow', id);
     }
 
     // ノードとエッジを取得（クロスフロー入出力リンクも含める）
@@ -919,9 +1199,22 @@ export class BusinessFlowController {
           },
           orderBy: { order: 'asc' },
         },
+        screens: { orderBy: { order: 'asc' } },
+        crudMappings: { select: { id: true } },
+        linkTargets: { select: { id: true } },
       },
       orderBy: { createdAt: 'asc' },
     });
+    // 削除の Undo で付け直す紐づけ。画面と同じく共有リンクの閲覧者には見せない。
+    const restoreRefsByNode = includeScreens
+      ? await this.loadNodeRestoreRefs(nodes)
+      : new Map<string, NodeRestoreRefs>();
+    const shotBySlug = includeScreens
+      ? await this.loadScreenThumbnails(
+          flow.projectId,
+          nodes.flatMap((n) => n.screens.map((s) => s.slug)),
+        )
+      : new Map<string, ScreenThumbnail>();
 
     const edges = await this.prisma.flowEdge.findMany({
       where: { flowId: id },
@@ -994,10 +1287,14 @@ export class BusinessFlowController {
               }
             : null,
         })),
+        screens: includeScreens
+          ? n.screens.map((s) => this.toScreenResponse(s, shotBySlug))
+          : [],
         processingTime: n.processingTime,
         handledCount: n.handledCount,
         supplement: n.supplement,
         metadata: n.metadata,
+        restoreRefs: restoreRefsByNode.get(n.id),
       })),
       edges: edges.map((e) => ({
         id: e.id,
@@ -1034,6 +1331,40 @@ export class BusinessFlowController {
     };
   }
 
+  /** ノードを削除すると一緒に消える／外れる紐づけを、ノードごとに集める（何も無いノードは含めない）。 */
+  private async loadNodeRestoreRefs(
+    nodes: Array<{ id: string; crudMappings: { id: string }[]; linkTargets: { id: string }[] }>,
+  ): Promise<Map<string, NodeRestoreRefs>> {
+    const nodeIds = nodes.map((n) => n.id);
+    if (nodeIds.length === 0) return new Map();
+    const [attachments, knowledgeLinks] = await Promise.all([
+      this.prisma.nodeAttachment.findMany({
+        where: { nodeKind: 'FLOW_NODE', nodeId: { in: nodeIds } },
+        select: { nodeId: true, attachmentId: true, order: true, caption: true },
+        orderBy: { order: 'asc' },
+      }),
+      this.prisma.knowledgeNodeLink.findMany({
+        where: { diagramKind: 'FLOW', diagramNodeId: { in: nodeIds } },
+        select: { diagramNodeId: true, knowledgeNodeId: true },
+      }),
+    ]);
+    const refs = new Map<string, NodeRestoreRefs>();
+    for (const n of nodes) {
+      const own: Required<NodeRestoreRefs> = {
+        attachments: attachments
+          .filter((a) => a.nodeId === n.id)
+          .map(({ attachmentId, order, caption }) => ({ attachmentId, order, caption })),
+        knowledgeNodeIds: knowledgeLinks
+          .filter((l) => l.diagramNodeId === n.id)
+          .map((l) => l.knowledgeNodeId),
+        crudMappingIds: n.crudMappings.map((m) => m.id),
+        inboundLinkIds: n.linkTargets.map((l) => l.id),
+      };
+      if (Object.values(own).some((list) => list.length > 0)) refs.set(n.id, own);
+    }
+    return refs;
+  }
+
   // ===========================================
   // 共有リンク閲覧（発行/無効化は ShareLinkController が担う）
   // 画像出力の代替: ブラウザ描画（ベクタ）なので拡大しても劣化しない。
@@ -1065,7 +1396,8 @@ export class BusinessFlowController {
     }
 
     const [flow, roles, annotations, project] = await Promise.all([
-      this.loadFlowFull(row.id),
+      // 社内画面の slug / スクリーンショットは共有リンクの閲覧者に見せない。
+      this.loadFlowFull(row.id, { includeScreens: false }),
       this.prisma.role.findMany({
         where: { projectId: row.projectId },
         orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
@@ -1102,13 +1434,15 @@ export class BusinessFlowController {
     @Body() dto: CreateBusinessFlowDto,
   ) {
     await this.projectAccess.assertPrincipalAccess(user, dto.projectId, 'edit');
+    await this.assertFlowReferences(dto.projectId, dto);
     let depth = 0;
 
     if (dto.parentId) {
       const parent = await this.flowRepository.findById(dto.parentId);
-      if (parent) {
-        depth = parent.depth + 1;
+      if (parent?.projectId !== dto.projectId) {
+        throw new EntityNotFoundError('BusinessFlow', dto.parentId);
       }
+      depth = parent.depth + 1;
     }
 
     const flow = BusinessFlow.create({
@@ -1138,9 +1472,18 @@ export class BusinessFlowController {
   ) {
     const flow = await this.flowRepository.findById(id);
     if (!flow) {
-      return { error: 'Business flow not found' };
+      throw new EntityNotFoundError('BusinessFlow', id);
     }
     await this.assertFlowMembership(id, user, 'edit');
+    if (dto.asisFlowId === id) {
+      throw new BadRequestException('対応ASISに自分自身は選べません');
+    }
+    await this.assertFlowReferences(flow.projectId, {
+      subProjectId: dto.subProjectId,
+      folderId: dto.folderId,
+      // 変えないときは確かめない（紐づけた後に相手の区分が変わっていても、ほかの項目は保存できる）。
+      asisFlowId: dto.asisFlowId === flow.asisFlowId ? null : dto.asisFlowId,
+    });
 
     if (dto.name) flow.updateName(dto.name);
     if (dto.description !== undefined) flow.updateDescription(dto.description);
@@ -1175,15 +1518,17 @@ export class BusinessFlowController {
     @Param('flowId') flowId: string,
     @Body() dto: CreateFlowNodeDto,
   ) {
-    await this.assertFlowMembership(flowId, user, 'edit');
+    const flow = await this.assertFlowMembership(flowId, user, 'edit');
+    if (dto.roleId) await this.assertRoleInProject(dto.roleId, flow.projectId);
     const node = FlowNode.create({
       id: uuid(),
       flowId,
       type: (dto.type as any) || 'PROCESS',
       label: dto.label,
       description: dto.description,
-      positionX: dto.positionX,
-      positionY: dto.positionY,
+      // (0,0) は「未配置」。エディタがロール × 前後関係から置き場所を決める。
+      positionX: dto.positionX ?? 0,
+      positionY: dto.positionY ?? 0,
       roleId: dto.roleId,
       processingTime: dto.processingTime ?? null,
       handledCount: dto.handledCount ?? null,
@@ -1320,9 +1665,10 @@ export class BusinessFlowController {
   ) {
     const node = await this.nodeRepository.findById(nodeId);
     if (!node) {
-      return { error: 'Node not found' };
+      throw new EntityNotFoundError('FlowNode', nodeId);
     }
-    await this.assertFlowMembership(node.flowId, user, 'edit');
+    const flow = await this.assertFlowMembership(node.flowId, user, 'edit');
+    if (dto.roleId) await this.assertRoleInProject(dto.roleId, flow.projectId);
 
     if (dto.label) node.updateLabel(dto.label);
     if (dto.description !== undefined) node.updateDescription(dto.description);
@@ -1381,15 +1727,20 @@ export class BusinessFlowController {
     @Param('flowId') flowId: string,
     @Body() dto: CreateFlowEdgeDto,
   ) {
-    await this.assertFlowMembership(flowId, user, 'edit');
+    const flow = await this.assertFlowMembership(flowId, user, 'edit');
+    await this.assertEdgeEndpoints(flowId, dto.sourceNodeId, dto.targetNodeId);
+    if (dto.informationTypeId) {
+      await this.assertInformationTypeInProject(dto.informationTypeId, flow.projectId);
+    }
     const edge = await this.prisma.flowEdge.create({
       data: {
         id: uuid(),
         flowId,
         sourceNodeId: dto.sourceNodeId,
         targetNodeId: dto.targetNodeId,
-        sourceHandle: dto.sourceHandle,
-        targetHandle: dto.targetHandle,
+        // 未指定は null（自動）。矢印が自然な向きになる辺を、描画時に位置関係から選ぶ。
+        sourceHandle: dto.sourceHandle ?? null,
+        targetHandle: dto.targetHandle ?? null,
         label: dto.label,
         condition: dto.condition,
         informationTypeId: dto.informationTypeId ?? null,
@@ -1435,6 +1786,30 @@ export class BusinessFlowController {
     if (!existingEdge || existingEdge.flowId !== flowId) {
       throw new EntityNotFoundError('FlowEdge', edgeId);
     }
+    return this.applyEdgeUpdate(edgeId, dto);
+  }
+
+  /** エッジ更新の共通処理（PATCH = 再接続 / PUT = 更新）。認可は呼び出し側で済ませること。 */
+  private async applyEdgeUpdate(edgeId: string, dto: UpdateFlowEdgeDto) {
+    const current = await this.prisma.flowEdge.findUniqueOrThrow({
+      where: { id: edgeId },
+      select: {
+        flowId: true,
+        sourceNodeId: true,
+        targetNodeId: true,
+        flow: { select: { projectId: true } },
+      },
+    });
+    if (dto.informationTypeId) {
+      await this.assertInformationTypeInProject(dto.informationTypeId, current.flow.projectId);
+    }
+    const nextSource = dto.sourceNodeId ?? current.sourceNodeId;
+    const nextTarget = dto.targetNodeId ?? current.targetNodeId;
+    const repointed =
+      nextSource !== current.sourceNodeId || nextTarget !== current.targetNodeId;
+    if (repointed) {
+      await this.assertEdgeEndpoints(current.flowId, nextSource, nextTarget);
+    }
 
     const data: {
       sourceNodeId?: string;
@@ -1452,6 +1827,9 @@ export class BusinessFlowController {
     if (dto.targetNodeId !== undefined) data.targetNodeId = dto.targetNodeId;
     if (dto.sourceHandle !== undefined) data.sourceHandle = dto.sourceHandle;
     if (dto.targetHandle !== undefined) data.targetHandle = dto.targetHandle;
+    // つなぎ先だけ変えて辺を指定しなかったときは自動へ戻す（前の相手に合わせた辺を残さない）。
+    if (repointed && dto.sourceHandle === undefined) data.sourceHandle = null;
+    if (repointed && dto.targetHandle === undefined) data.targetHandle = null;
     if (dto.label !== undefined) data.label = dto.label;
     if (dto.condition !== undefined) data.condition = dto.condition;
     if (dto.informationTypeId !== undefined)
@@ -1487,47 +1865,7 @@ export class BusinessFlowController {
     @Body() dto: UpdateFlowEdgeDto,
   ) {
     await this.assertEdgeEditAccess(edgeId, user);
-    const data: {
-      sourceNodeId?: string;
-      targetNodeId?: string;
-      sourceHandle?: string | null;
-      targetHandle?: string | null;
-      label?: string | null;
-      condition?: string | null;
-      informationTypeId?: string | null;
-      pathStyle?: string | null;
-      labelT?: number | null;
-      infoT?: number | null;
-    } = {};
-    if (dto.sourceNodeId !== undefined) data.sourceNodeId = dto.sourceNodeId;
-    if (dto.targetNodeId !== undefined) data.targetNodeId = dto.targetNodeId;
-    if (dto.sourceHandle !== undefined) data.sourceHandle = dto.sourceHandle;
-    if (dto.targetHandle !== undefined) data.targetHandle = dto.targetHandle;
-    if (dto.label !== undefined) data.label = dto.label;
-    if (dto.condition !== undefined) data.condition = dto.condition;
-    if (dto.informationTypeId !== undefined)
-      data.informationTypeId = dto.informationTypeId;
-    if (dto.pathStyle !== undefined) data.pathStyle = dto.pathStyle;
-    if (dto.labelT !== undefined) data.labelT = dto.labelT;
-    if (dto.infoT !== undefined) data.infoT = dto.infoT;
-
-    const edge = await this.prisma.flowEdge.update({
-      where: { id: edgeId },
-      data,
-      include: {
-        informationType: { select: { id: true, name: true, category: true } },
-        apiLinks: {
-          include: {
-            apiEndpoint: {
-              select: { id: true, method: true, path: true, summary: true },
-            },
-          },
-          orderBy: { order: 'asc' },
-        },
-      },
-    });
-
-    return this.edgeToResponse(edge);
+    return this.applyEdgeUpdate(edgeId, dto);
   }
 
   @Delete(':flowId/edges/:edgeId')
@@ -1541,6 +1879,131 @@ export class BusinessFlowController {
     return { success: true };
   }
 
+  // ========== 一括作成 / 自動整列 / 構造チェック ==========
+
+  @Post(':flowId/graph')
+  @ApiOperation({
+    summary: 'ノードと矢印を一括作成（座標不要・ロール名指定可・画面の紐づけ可）',
+  })
+  async importGraph(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('flowId') flowId: string,
+    @Body() dto: ImportFlowGraphDto,
+  ) {
+    const flow = await this.assertFlowMembership(flowId, user, 'edit');
+    const problems = validateFlowGraph(dto, await loadFlowGraphContext(this.prisma, flow));
+    if (problems.length > 0) {
+      throw new BadRequestException(problems);
+    }
+    const { nodeIds, createdRoles } = await persistFlowGraph(this.prisma, flow, dto);
+    return { nodeIds, createdRoles, check: await this.runFlowCheck(flowId) };
+  }
+
+  @Post(':flowId/auto-layout')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: '自動整列（全ノードを未配置・全矢印の接続辺を自動に戻し、エディタの整形に任せる）',
+  })
+  async autoLayout(@CurrentUser() user: CurrentUserPayload, @Param('flowId') flowId: string) {
+    await this.assertFlowMembership(flowId, user, 'edit');
+    const [nodes, edges] = await this.prisma.$transaction([
+      this.prisma.flowNode.updateMany({
+        where: { flowId },
+        data: { positionX: 0, positionY: 0 },
+      }),
+      this.prisma.flowEdge.updateMany({
+        where: { flowId },
+        data: { sourceHandle: null, targetHandle: null },
+      }),
+    ]);
+    return { success: true, nodes: nodes.count, edges: edges.count };
+  }
+
+  @Get(':flowId/check')
+  @ApiOperation({
+    summary: 'フローの構造チェック（矢印の向き・行き止まり・分岐条件・担当の抜け）',
+  })
+  async check(@CurrentUser() user: CurrentUserPayload, @Param('flowId') flowId: string) {
+    await this.assertFlowMembership(flowId, user, 'view');
+    return this.runFlowCheck(flowId);
+  }
+
+  private async runFlowCheck(flowId: string) {
+    const [nodes, edges] = await Promise.all([
+      this.prisma.flowNode.findMany({
+        where: { flowId },
+        select: { id: true, type: true, label: true, roleId: true },
+        orderBy: { createdAt: 'asc' },
+      }),
+      this.prisma.flowEdge.findMany({
+        where: { flowId },
+        select: { id: true, sourceNodeId: true, targetNodeId: true, label: true, condition: true },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
+    return checkFlowGraph(nodes, edges);
+  }
+
+  // ========== 画面の紐づけ ==========
+
+  @Put(':flowId/nodes/:nodeId/screens')
+  @ApiOperation({ summary: 'ノードで使う画面を一括置換（空配列で全解除）' })
+  async replaceNodeScreens(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('flowId') flowId: string,
+    @Param('nodeId') nodeId: string,
+    @Body() dto: ReplaceNodeScreensDto,
+  ) {
+    const flow = await this.assertFlowMembership(flowId, user, 'edit');
+    await this.assertNodeInFlow(nodeId, flowId);
+    const screens = normalizeNodeScreens(dto.screens);
+    await this.prisma.$transaction([
+      this.prisma.flowNodeScreen.deleteMany({ where: { nodeId } }),
+      this.prisma.flowNodeScreen.createMany({ data: screens.map((s) => ({ ...s, nodeId })) }),
+    ]);
+    const [rows, shots] = await Promise.all([
+      this.prisma.flowNodeScreen.findMany({ where: { nodeId }, orderBy: { order: 'asc' } }),
+      this.loadScreenThumbnails(
+        flow.projectId,
+        screens.map((s) => s.slug),
+      ),
+    ]);
+    return rows.map((s) => this.toScreenResponse(s, shots));
+  }
+
+  /** slug ごとの代表スクリーンショット（並び順の先頭）を引く。 */
+  private async loadScreenThumbnails(
+    projectId: string,
+    slugs: string[],
+  ): Promise<Map<string, ScreenThumbnail>> {
+    const bySlug = new Map<string, ScreenThumbnail>();
+    if (slugs.length === 0) return bySlug;
+    const shots = await this.prisma.pageScreenshot.findMany({
+      where: { projectId, slug: { in: Array.from(new Set(slugs)) } },
+      select: { slug: true, source: true, blobUrl: true, linkUrl: true },
+      orderBy: [{ order: 'asc' }, { caption: 'asc' }],
+    });
+    for (const shot of shots) if (!bySlug.has(shot.slug)) bySlug.set(shot.slug, shot);
+    return bySlug;
+  }
+
+  private toScreenResponse(
+    s: { id: string; slug: string; label: string | null; order: number },
+    shots: Map<string, ScreenThumbnail>,
+  ) {
+    const shot = shots.get(s.slug);
+    return {
+      id: s.id,
+      slug: s.slug,
+      label: s.label,
+      order: s.order,
+      /** 画像として表示できる URL（Figma は埋め込みなので画像ではない）。 */
+      imageUrl: shot ? (shot.blobUrl ?? (shot.source === 'IMAGE_URL' ? shot.linkUrl : null)) : null,
+      figmaUrl: shot?.source === 'FIGMA' ? shot.linkUrl : null,
+      hasScreenshot: !!shot,
+    };
+  }
+
   // ========== Child Flow Endpoints ==========
 
   @Post(':flowId/nodes/:nodeId/child-flow')
@@ -1552,39 +2015,25 @@ export class BusinessFlowController {
     @Body() dto: CreateChildFlowDto,
   ) {
     await this.assertFlowMembership(flowId, user, 'edit');
-    const parentFlow = await this.flowRepository.findById(flowId);
-    const node = await this.nodeRepository.findById(nodeId);
-
-    if (!parentFlow || !node) {
-      return { error: 'Parent flow or node not found' };
-    }
-
     // 越境防止(IDOR): 対象ノードが URL の flowId に属することを検証する。
     // これが無いと、自フローの edit 権で他フローのノードに子フローを紐付け（改変）できてしまう。
-    if (node.flowId !== flowId) {
+    if ((await this.nodeRepository.findById(nodeId))?.flowId !== flowId) {
       throw new EntityNotFoundError('FlowNode', nodeId);
     }
 
-    // 子フローを作成
-    const childFlow = BusinessFlow.createChildFlow({
-      id: uuid(),
-      projectId: parentFlow.projectId,
-      name: dto.name || `${node.label}の詳細`,
+    // 作成の規則（区分の引き継ぎ・作れる種別・既にあればそれを返す）は nodes/:nodeId/child-flow と同じ。
+    const { childFlow } = await this.createNodeChildFlowUseCase.execute({
+      userId: user.id,
+      principal: user,
+      nodeId,
+      name: dto.name,
       description: dto.description,
-      parentId: flowId,
-      parentDepth: parentFlow.depth,
     });
-
-    const savedFlow = await this.flowRepository.save(childFlow);
-
-    // ノードに子フローを紐付け
-    node.linkChildFlow(savedFlow.id);
-    await this.nodeRepository.save(node);
-
-    return {
-      childFlow: this.toResponse(savedFlow),
-      node: this.nodeToResponse(node),
-    };
+    const [flow, node] = await Promise.all([
+      this.flowRepository.findById(childFlow.id),
+      this.nodeRepository.findById(nodeId),
+    ]);
+    return { childFlow: this.toResponse(flow!), node: this.nodeToResponse(node!) };
   }
 
   @Delete(':flowId/nodes/:nodeId/child-flow')
@@ -1595,7 +2044,7 @@ export class BusinessFlowController {
   ) {
     const node = await this.nodeRepository.findById(nodeId);
     if (!node) {
-      return { error: 'Node not found' };
+      throw new EntityNotFoundError('FlowNode', nodeId);
     }
     await this.assertFlowMembership(node.flowId, user, 'edit');
 
@@ -1755,25 +2204,52 @@ export class BusinessFlowController {
     // 認可: flow -> project -> organization メンバーシップ + edit 強制
     const restoreFlow = await this.assertFlowMembership(flowId, user, 'edit');
 
-    const nodes = dto.nodes ?? [];
-    const edges = dto.edges ?? [];
+    const { projectId } = restoreFlow;
+    // 消えたロール・情報種別・連携先などを指したままだと FK 違反で restore 全体が失敗し、
+    // Undo が効かなくなる。今もこのプロジェクトに在る参照だけを残して復元する。
+    const refIds = collectRestoreRefIds(dto.nodes ?? [], dto.edges ?? []);
+    const inProject = (ids: string[]) => ({ where: { id: { in: ids }, projectId }, select: { id: true } });
+    const idSet = (rows: { id: string }[]) => new Set(rows.map((r) => r.id));
+    const [
+      liveRoles,
+      liveInformationTypes,
+      liveFlows,
+      childFlowOwners,
+      liveTargetNodes,
+      liveApiEndpoints,
+      liveAttachments,
+      liveKnowledgeNodes,
+    ] = await Promise.all([
+      this.prisma.role.findMany(inProject(refIds.roles)),
+      this.prisma.informationType.findMany(inProject(refIds.informationTypes)),
+      this.prisma.businessFlow.findMany(inProject([...refIds.flows, ...refIds.childFlows])),
+      this.prisma.flowNode.findMany({
+        where: { childFlowId: { in: refIds.childFlows }, flowId: { not: flowId } },
+        select: { childFlowId: true },
+      }),
+      this.prisma.flowNode.findMany({
+        where: { id: { in: refIds.targetNodes } },
+        select: { id: true, flowId: true },
+      }),
+      this.prisma.apiEndpoint.findMany(inProject(refIds.apiEndpoints)),
+      this.prisma.attachment.findMany(inProject(refIds.attachments)),
+      this.prisma.knowledgeNode.findMany(inProject(refIds.knowledgeNodes)),
+    ]);
+    const { nodes, edges } = pruneRestoreRefs(dto.nodes ?? [], dto.edges ?? [], {
+      roles: idSet(liveRoles),
+      informationTypes: idSet(liveInformationTypes),
+      flows: idSet(liveFlows),
+      childFlowsTaken: new Set(childFlowOwners.map((n) => n.childFlowId!)),
+      targetNodes: new Map([
+        ...liveTargetNodes.map((n) => [n.id, n.flowId] as const),
+        // このフローの中への連携は、相手のノードもこの復元で作り直されることがある。
+        ...(dto.nodes ?? []).map((n) => [n.id, flowId] as const),
+      ]),
+      apiEndpoints: idSet(liveApiEndpoints),
+      attachments: idSet(liveAttachments),
+      knowledgeNodes: idSet(liveKnowledgeNodes),
+    });
     const keepNodeIds = nodes.map((n) => n.id);
-
-    // スナップショットが指すロールのうち、今もこのプロジェクトに存在するものだけを残す。
-    // スナップショット取得後にロールが削除されていると role_id の FK 違反で restore 全体が
-    // 失敗し Undo が効かなくなるため、消えたロール（および他プロジェクトのロール）への参照は
-    // 未割当（null）として復元する。
-    const snapshotRoleIds = nodes
-      .map((n) => n.roleId)
-      .filter((id): id is string => typeof id === 'string' && id.length > 0);
-    const liveRoles =
-      snapshotRoleIds.length > 0
-        ? await this.prisma.role.findMany({
-            where: { id: { in: snapshotRoleIds }, projectId: restoreFlow.projectId },
-            select: { id: true },
-          })
-        : [];
-    const resolveRoleId = liveRoleIdResolver(liveRoles.map((r) => r.id));
     const keepEdgeIds = edges.map((e) => e.id);
 
     // 越境防止(IDOR): body の node/edge id が他フローの既存行を指す場合は拒否する。
@@ -1798,6 +2274,7 @@ export class BusinessFlowController {
     if (hasForeignNode || hasForeignEdge) {
       throw new ForbiddenError('復元データに他フローの要素が含まれています');
     }
+    const existingNodeIds = new Set(existingNodesForIds.map((n) => n.id));
 
     await this.prisma.$transaction(async (tx) => {
       // ① スナップショットに無い既存 edge を削除（FK 単純化のため先に消す）
@@ -1809,11 +2286,22 @@ export class BusinessFlowController {
       });
 
       // ② スナップショットに無い既存 node を削除（そのノードの edge/links は Cascade）
+      const goneNodes = await tx.flowNode.findMany({
+        where: { flowId, id: { notIn: keepNodeIds } },
+        select: { id: true },
+      });
+      await deleteGeneratedDfdNodes(tx, { nodeIds: goneNodes.map((n) => n.id) });
       await tx.flowNode.deleteMany({
         where: {
           flowId,
           ...(keepNodeIds.length > 0 ? { id: { notIn: keepNodeIds } } : {}),
         },
+      });
+
+      // 詳細フローは 1 ノードにしか付けられない。付け替えの途中で一意制約に当たらないよう先に外す。
+      await tx.flowNode.updateMany({
+        where: { flowId, childFlowId: { not: null } },
+        data: { childFlowId: null },
       });
 
       // ③ node を upsert（全フィールド、childFlowId/metadata 含む）
@@ -1825,10 +2313,11 @@ export class BusinessFlowController {
           positionY: n.positionY ?? 0,
           // order は Int カラム。小数が来ても落ちないよう丸める。
           order: Math.round(n.order ?? 0),
-          roleId: resolveRoleId(n.roleId),
+          roleId: n.roleId ?? null,
           // width/height は指定時のみ書く（旧スナップショットは未保持＝現値維持）。
           ...(n.width !== undefined ? { width: n.width } : {}),
           ...(n.height !== undefined ? { height: n.height } : {}),
+          ...(n.description !== undefined ? { description: n.description } : {}),
           processingTime: n.processingTime ?? null,
           handledCount: n.handledCount ?? null,
           supplement: n.supplement ?? null,
@@ -1855,6 +2344,39 @@ export class BusinessFlowController {
             });
           }
         }
+
+        // 画面の紐づけも同様に replace-all（screens 指定時のみ）
+        if (n.screens !== undefined) {
+          await tx.flowNodeScreen.deleteMany({ where: { nodeId: n.id } });
+          if (n.screens.length > 0) {
+            await tx.flowNodeScreen.createMany({
+              data: normalizeNodeScreens(n.screens).map((s) => ({ ...s, nodeId: n.id })),
+            });
+          }
+        }
+      }
+
+      // フロー間の連携を replace-all（links 指定時のみ）。相手のノードも要るため全ノードを戻してから。
+      const linkedNodes = nodes.filter((n) => n.links !== undefined);
+      await tx.flowNodeLink.deleteMany({ where: { nodeId: { in: linkedNodes.map((n) => n.id) } } });
+      await tx.flowNodeLink.createMany({
+        data: linkedNodes.flatMap((n) =>
+          n.links!.map((l, idx) => ({
+            nodeId: n.id,
+            direction: l.direction,
+            targetFlowId: l.targetFlowId,
+            targetNodeId: l.targetNodeId ?? null,
+            label: l.label ?? null,
+            order: l.order ?? idx,
+          })),
+        ),
+      });
+      // 削除済みだったノードだけ、削除で外れた紐づけを付け直す。残っていたノードには触らない
+      // （スナップショットの後に付けた添付などを Undo で消さないため）。
+      for (const n of nodes) {
+        if (n.restoreRefs && !existingNodeIds.has(n.id)) {
+          await this.reattachNodeRefs(tx, { projectId, flowId, nodeId: n.id }, n.restoreRefs);
+        }
       }
 
       // ⑤ edge を upsert（全フィールド）。node 確定後に処理して FK 整合
@@ -1877,13 +2399,67 @@ export class BusinessFlowController {
           create: { id: e.id, flowId, ...edgeData },
         });
       }
+
+      // 矢印の API を replace-all（apiLinks 指定時のみ）
+      const linkedEdges = edges.filter((e) => e.apiLinks !== undefined);
+      await tx.flowEdgeApiLink.deleteMany({ where: { edgeId: { in: linkedEdges.map((e) => e.id) } } });
+      await tx.flowEdgeApiLink.createMany({
+        data: linkedEdges.flatMap((e) =>
+          e.apiLinks!.map((l, order) => ({ edgeId: e.id, apiEndpointId: l.apiEndpointId, order })),
+        ),
+      });
     });
 
     // restore 後の GET 相当（フル状態）を返す
     return this.loadFlowFull(flowId);
   }
 
+  /** 作り直したノードへ、削除で消えた／外れた紐づけを戻す。その後に別のノードへ付いたものは奪わない。 */
+  private async reattachNodeRefs(
+    tx: Prisma.TransactionClient,
+    { projectId, flowId, nodeId }: { projectId: string; flowId: string; nodeId: string },
+    refs: NodeRestoreRefs,
+  ): Promise<void> {
+    if (refs.attachments?.length) {
+      await tx.nodeAttachment.createMany({
+        data: refs.attachments.map((a, idx) => ({
+          projectId,
+          nodeKind: 'FLOW_NODE' as const,
+          nodeId,
+          attachmentId: a.attachmentId,
+          order: a.order ?? idx,
+          caption: a.caption ?? null,
+        })),
+        skipDuplicates: true,
+      });
+    }
+    if (refs.knowledgeNodeIds?.length) {
+      await tx.knowledgeNodeLink.createMany({
+        data: refs.knowledgeNodeIds.map((knowledgeNodeId) => ({
+          projectId,
+          knowledgeNodeId,
+          diagramKind: 'FLOW' as const,
+          diagramNodeId: nodeId,
+        })),
+        skipDuplicates: true,
+      });
+    }
+    if (refs.crudMappingIds?.length) {
+      await tx.crudMapping.updateMany({
+        where: { id: { in: refs.crudMappingIds }, flowNodeId: null, role: { projectId } },
+        data: { flowNodeId: nodeId },
+      });
+    }
+    if (refs.inboundLinkIds?.length) {
+      await tx.flowNodeLink.updateMany({
+        where: { id: { in: refs.inboundLinkIds }, targetNodeId: null, targetFlowId: flowId },
+        data: { targetNodeId: nodeId },
+      });
+    }
+  }
+
   @Get(':flowId/snapshots')
+  @ApiQuery({ name: 'limit', required: false })
   @ApiOperation({
     summary: 'フローのスナップショット履歴（直近 N を seq 昇順、data 同梱）を取得',
   })
@@ -2259,53 +2835,21 @@ export class BusinessFlowController {
     await this.assertFlowMembership(id, user, 'view');
     const flow = await this.flowRepository.findById(id);
     if (!flow) {
-      return { error: 'Business flow not found' };
+      throw new EntityNotFoundError('BusinessFlow', id);
     }
 
-    const nodes = await this.prisma.flowNode.findMany({
-      where: { flowId: id },
-      include: { role: true },
-    });
-
-    const edges = await this.prisma.flowEdge.findMany({
-      where: { flowId: id },
-    });
-
-    let mermaid = 'flowchart TD\n';
-
-    // ノードを追加
-    for (const node of nodes) {
-      const label = node.label.replace(/"/g, '\\"');
-      const roleLabel = node.role ? ` [${node.role.name}]` : '';
-
-      switch (node.type) {
-        case 'START':
-          mermaid += `  ${node.id}(("${label}"))\n`;
-          break;
-        case 'END':
-          mermaid += `  ${node.id}(("${label}"))\n`;
-          break;
-        case 'DECISION':
-          mermaid += `  ${node.id}{"${label}${roleLabel}"}\n`;
-          break;
-        case 'DATA_STORE':
-          mermaid += `  ${node.id}[("${label}")]\n`;
-          break;
-        default:
-          mermaid += `  ${node.id}["${label}${roleLabel}"]\n`;
-      }
-    }
-
-    mermaid += '\n';
-
-    // エッジを追加
-    for (const edge of edges) {
-      if (edge.label) {
-        mermaid += `  ${edge.sourceNodeId} -->|"${edge.label}"| ${edge.targetNodeId}\n`;
-      } else {
-        mermaid += `  ${edge.sourceNodeId} --> ${edge.targetNodeId}\n`;
-      }
-    }
+    const [nodes, edges] = await Promise.all([
+      this.prisma.flowNode.findMany({
+        where: { flowId: id },
+        include: { role: { select: { name: true } } },
+        orderBy: [{ role: { order: 'asc' } }, { positionX: 'asc' }, { positionY: 'asc' }],
+      }),
+      this.prisma.flowEdge.findMany({ where: { flowId: id } }),
+    ]);
+    const mermaid = toMermaidFlowchart(
+      nodes.map((n) => ({ id: n.id, type: n.type, label: n.label, roleName: n.role?.name ?? null })),
+      edges,
+    );
 
     return {
       flowId: id,
@@ -2317,31 +2861,19 @@ export class BusinessFlowController {
   // ========== Mermaid Import (AI) ==========
 
   @Post(':id/import-mermaid')
-  @ApiOperation({ summary: 'Mermaid図をAIで解析してフローに取り込み' })
+  @ApiOperation({ summary: 'Mermaid図をフローに取り込み（flowchart は記述どおりの向きで読む）' })
   async importMermaid(
     @CurrentUser() user: CurrentUserPayload,
     @Param('id') id: string,
-    @Body() dto: ImportMermaidDto,
+    @Body() dto: ImportFlowMermaidDto,
   ) {
     const flow = await this.flowRepository.findById(id);
     if (!flow) {
-      throw new HttpException('Business flow not found', HttpStatus.NOT_FOUND);
+      throw new EntityNotFoundError('BusinessFlow', id);
     }
 
     // プロジェクト単位 RBAC: Mermaid 取り込みは書込のため edit 強制
     await this.projectAccess.assertPrincipalAccess(user, flow.projectId, 'edit');
-
-    // APIキーを取得（会社(Organization)キー > ユーザー設定 > 環境変数）
-    const apiKey = await this.companyKeyService.resolveForProject(
-      flow.projectId,
-      user.id,
-    );
-    if (!apiKey) {
-      throw new HttpException(
-        'Anthropic APIキーが未設定です',
-        HttpStatus.BAD_REQUEST,
-      );
-    }
 
     const mermaidText = dto.mermaid?.trim();
     const description = dto.description?.trim();
@@ -2352,100 +2884,122 @@ export class BusinessFlowController {
       );
     }
 
-    // Claude API で解析（Mermaid）または自然言語＋プロジェクト文脈から生成
+    // 矢印の向きは構文で一意に決まるので、flowchart は機械的に読む（LLM に向きを推測させない）。
+    // レーン（subgraph）まで書かれていれば LLM は不要。無ければロールの推定だけ LLM に任せる。
+    const flowchart = mermaidText ? parseMermaidFlowchart(mermaidText) : null;
+    const needsAi = !flowchart || flowchart.roles.length === 0;
+
+    // APIキーを取得（会社(Organization)キー > ユーザー設定 > 環境変数）
+    const apiKey = needsAi
+      ? await this.companyKeyService.resolveForProject(flow.projectId, user.id)
+      : null;
+    if (!flowchart && !apiKey) {
+      throw new HttpException(
+        'Anthropic APIキーが未設定です',
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+
     const usageCtx = {
       projectId: flow.projectId,
       area: 'MERMAID_FLOW' as const,
       userId: user.id,
     };
-    const parsed = mermaidText
-      ? await this.claudeService.parseMermaidToFlow(mermaidText, apiKey, usageCtx)
-      : await this.claudeService.generateFlowFromText(
-          description!,
-          await buildProjectContextText(this.prisma, flow.projectId),
-          dto.flowKind ?? (flow.kind === 'TOBE' ? 'TOBE' : 'ASIS'),
-          apiKey,
-          usageCtx,
-        );
-
-    const projectId = flow.projectId;
-    const VALID_NODE_TYPES = [
-      'START',
-      'END',
-      'PROCESS',
-      'DECISION',
-      'SYSTEM_INTEGRATION',
-      'MANUAL_OPERATION',
-      'DATA_STORE',
-    ];
-    const VALID_ROLE_TYPES = ['HUMAN', 'SYSTEM', 'OTHER'];
-    const DEFAULT_ROLE_COLOR = '#94a3b8';
-
-    // 1. ロールを [projectId, name] で upsert
-    const roleIdByName = new Map<string, string>();
-    for (const role of parsed.roles) {
-      if (!role?.name) continue;
-      const roleType = VALID_ROLE_TYPES.includes(role.type as string)
-        ? (role.type as 'HUMAN' | 'SYSTEM' | 'OTHER')
-        : 'HUMAN';
-      const upserted = await this.prisma.role.upsert({
-        where: { projectId_name: { projectId, name: role.name } },
-        update: {},
-        create: {
-          id: uuid(),
-          projectId,
-          name: role.name,
-          type: roleType,
-          color: DEFAULT_ROLE_COLOR,
-        },
-      });
-      roleIdByName.set(role.name, upserted.id);
+    let parsed: ParsedFlowchart;
+    if (flowchart && !apiKey) {
+      parsed = flowchart;
+    } else if (mermaidText) {
+      const ai: ParsedFlowchart = await this.claudeService.parseMermaidToFlow(
+        mermaidText,
+        apiKey!,
+        usageCtx,
+      );
+      parsed = flowchart ? mergeFlowchartEdges(ai, flowchart) : ai;
+    } else {
+      parsed = await this.claudeService.generateFlowFromText(
+        description!,
+        await buildProjectContextText(this.prisma, flow.projectId),
+        dto.flowKind ?? (flow.kind === 'TOBE' ? 'TOBE' : 'ASIS'),
+        apiKey!,
+        usageCtx,
+      );
     }
 
-    // 2. ノードを作成（key → 生成IDのマップを保持）
-    const nodeIdByKey = new Map<string, string>();
-    let order = 0;
-    for (const node of parsed.nodes) {
-      if (!node?.key) continue;
-      const nodeType = VALID_NODE_TYPES.includes(node.type as string)
-        ? (node.type as string)
-        : 'PROCESS';
-      const roleId = node.roleName
-        ? roleIdByName.get(node.roleName) ?? null
-        : null;
-      const created = await this.prisma.flowNode.create({
-        data: {
-          id: uuid(),
-          flowId: id,
-          type: nodeType as any,
-          label: node.label || node.key,
-          positionX: 0,
-          positionY: 0,
-          order: order++,
-          roleId,
-        },
-      });
-      nodeIdByKey.set(node.key, created.id);
-    }
-
-    // 3. エッジを作成（sourceKey/targetKey → 生成ノードIDへ解決）
-    for (const edge of parsed.edges) {
-      const sourceNodeId = nodeIdByKey.get(edge?.sourceKey);
-      const targetNodeId = nodeIdByKey.get(edge?.targetKey);
-      if (!sourceNodeId || !targetNodeId) continue;
-      await this.prisma.flowEdge.create({
-        data: {
-          id: uuid(),
-          flowId: id,
-          sourceNodeId,
-          targetNodeId,
-          label: edge.label,
-        },
-      });
-    }
+    // LLM の出力は欠けや参照切れがあり得るため、使える要素だけを残して保存する。
+    const keys = new Set<string>();
+    const nodes = parsed.nodes.filter((n) => {
+      if (!n?.key || keys.has(n.key)) return false;
+      keys.add(n.key);
+      return true;
+    });
+    await persistFlowGraph(this.prisma, flow, {
+      roles: parsed.roles.filter((r) => !!r?.name?.trim()),
+      nodes: nodes.map((n) => ({
+        key: n.key,
+        label: n.label?.trim() || n.key,
+        type: n.type,
+        roleName: n.roleName,
+      })),
+      edges: parsed.edges
+        .filter(
+          (e) => keys.has(e?.sourceKey) && keys.has(e?.targetKey) && e.sourceKey !== e.targetKey,
+        )
+        .map((e) => ({ from: e.sourceKey, to: e.targetKey, label: e.label })),
+    });
 
     // 更新後のフロー（ノード・エッジ含む）を返す
     return this.loadFlowFull(id);
+  }
+
+  /** 矢印の両端がこのフローのノードで、別々のノードであることを検証する。 */
+  private async assertEdgeEndpoints(
+    flowId: string,
+    sourceNodeId: string,
+    targetNodeId: string,
+  ): Promise<void> {
+    if (sourceNodeId === targetNodeId) {
+      throw new BadRequestException('接続元と接続先に同じノードは指定できません');
+    }
+    const found = await this.prisma.flowNode.findMany({
+      where: { flowId, id: { in: [sourceNodeId, targetNodeId] } },
+      select: { id: true },
+    });
+    const ids = new Set(found.map((n) => n.id));
+    for (const id of [sourceNodeId, targetNodeId]) {
+      if (!ids.has(id)) throw new EntityNotFoundError('FlowNode', id);
+    }
+  }
+
+  private async assertInformationTypeInProject(id: string, projectId: string): Promise<void> {
+    const type = await this.prisma.informationType.findFirst({
+      where: { id, projectId },
+      select: { id: true },
+    });
+    if (!type) throw new EntityNotFoundError('InformationType', id);
+  }
+
+  /** 領域・フォルダ・対応ASIS が同じプロジェクトのものか確かめる（未指定・null は対象外）。 */
+  private async assertFlowReferences(
+    projectId: string,
+    refs: { subProjectId?: string | null; folderId?: string | null; asisFlowId?: string | null },
+  ): Promise<void> {
+    await assertProjectReferences(this.prisma, projectId, [{ subProjectId: refs.subProjectId }]);
+    if (refs.folderId) {
+      const folder = await this.prisma.flowFolder.findFirst({
+        where: { id: refs.folderId, projectId },
+        select: { id: true },
+      });
+      if (!folder) throw new EntityNotFoundError('FlowFolder', refs.folderId);
+    }
+    await assertAsisFlowBelongsToProject(this.flowRepository, refs.asisFlowId, projectId);
+  }
+
+  private async assertRoleInProject(roleId: string, projectId: string): Promise<void> {
+    const role = await this.prisma.role.findFirst({
+      where: { id: roleId, projectId },
+      select: { id: true },
+    });
+    if (!role) throw new EntityNotFoundError('Role', roleId);
   }
 
   // 認可ヘルパー: flow -> project -> organization メンバーシップを検証

@@ -5,7 +5,7 @@ import {
   TaskIssueType,
   IssueNodeKind,
 } from '../../../domain';
-import { TaskDependencyRecord } from '../../../domain';
+import { TaskDependencyRecord, TaskDependencyType } from '../../../domain';
 
 export interface TaskOutput {
   id: string;
@@ -47,6 +47,9 @@ export interface TaskOutput {
   acceptanceCriteria: string | null;
   /** 領域（SubProject）ID。未設定は null。 */
   subProjectId: string | null;
+  /** ベースライン（承認時点の計画日程）。未設定は null。 */
+  baselineStartDate: Date | null;
+  baselineDueDate: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -65,6 +68,8 @@ export interface TaskDependencyOutput {
   id: string;
   predecessorId: string;
   successorId: string;
+  type: TaskDependencyType;
+  lagDays: number;
 }
 
 /**
@@ -107,6 +112,8 @@ export function toTaskOutput(task: Task): TaskOutput {
     order: task.order,
     acceptanceCriteria: task.acceptanceCriteria,
     subProjectId: task.subProjectId,
+    baselineStartDate: task.baselineStartDate,
+    baselineDueDate: task.baselineDueDate,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
   };
@@ -119,5 +126,7 @@ export function toTaskDependencyOutput(
     id: dep.id,
     predecessorId: dep.predecessorId,
     successorId: dep.successorId,
+    type: dep.type,
+    lagDays: dep.lagDays,
   };
 }

@@ -19,9 +19,11 @@ import {
   ApiBearerAuth,
   ApiParam,
   ApiPropertyOptional,
+  ApiQuery,
 } from '@nestjs/swagger';
 import { IsString, IsOptional, IsNumber, IsDateString } from 'class-validator';
 import { Prisma } from '@prisma/client';
+import { jstDayStart } from '../../domain';
 import { PrismaService } from '../../infrastructure/persistence/prisma/prisma.service';
 import { ProjectAccessService } from '../../infrastructure/services/project-access.service';
 import { CurrentUser, CurrentUserPayload } from '../decorators/current-user.decorator';
@@ -92,12 +94,20 @@ type OccRow = {
   updatedAt: Date;
 };
 
-// 検索の from/to をゆるく解釈（日付 or ISO8601）。不正・空は null（＝レンジ条件を付けない）。
-function parseDate(raw?: string): Date | undefined {
-  const s = (raw ?? '').trim();
-  if (!s) return undefined;
-  const d = new Date(s);
-  return Number.isNaN(d.getTime()) ? undefined : d;
+// 検索の from/to をゆるく解釈（日付 or ISO8601）。不正・空は条件を付けない。
+// 日付だけのときは日本時間の 1 日として扱う（from はその日の 0 時から、to は翌日 0 時の手前まで）。
+function heldAtRange(from?: string, to?: string): Prisma.DateTimeNullableFilter | undefined {
+  const at = (raw: string) => {
+    const d = new Date(raw);
+    return raw === '' || Number.isNaN(d.getTime()) ? undefined : d;
+  };
+  const f = (from ?? '').trim();
+  const t = (to ?? '').trim();
+  const gte = jstDayStart(f) ?? at(f);
+  const lt = jstDayStart(t, 1);
+  const lte = lt ? undefined : at(t);
+  if (!gte && !lt && !lte) return undefined;
+  return { ...(gte ? { gte } : {}), ...(lt ? { lt } : {}), ...(lte ? { lte } : {}) };
 }
 
 function toResponse(o: OccRow) {
@@ -132,6 +142,10 @@ export class MeetingOccurrenceController {
   constructor(private readonly prisma: PrismaService) {}
 
   @Get()
+  @ApiQuery({ name: 'meetingId', required: false })
+  @ApiQuery({ name: 'q', required: false })
+  @ApiQuery({ name: 'from', required: false })
+  @ApiQuery({ name: 'to', required: false })
   @ApiOperation({
     summary: '実会議（議事録）一覧・検索。会議帯ID / キーワード q / 開催日 from,to で絞り込み',
   })
@@ -161,9 +175,8 @@ export class MeetingOccurrenceController {
     }
 
     // 開催日レンジ（heldAt）。from/to は日付 or ISO8601。不正値は無視して壊さない。
-    const gte = parseDate(from);
-    const lte = parseDate(to);
-    if (gte || lte) where.heldAt = { ...(gte ? { gte } : {}), ...(lte ? { lte } : {}) };
+    const heldAt = heldAtRange(from, to);
+    if (heldAt) where.heldAt = heldAt;
 
     const rows = await this.prisma.meetingOccurrence.findMany({
       where,

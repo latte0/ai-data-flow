@@ -1,0 +1,64 @@
+import { Task } from '../../../domain';
+import { GenerateTasksFromIssueTreeUseCase } from './generate-tasks-from-issue-tree.use-case';
+
+const node = (id: string, parentId: string | null, order = 0, kind = 'ACTION') => ({
+  id,
+  parentId,
+  order,
+  kind,
+  label: id,
+});
+
+function setup(nodes: ReturnType<typeof node>[], existing: Task[] = []) {
+  let seq = 0;
+  const saveMany = jest.fn(async (_tasks: Task[]) => undefined);
+  const useCase = new GenerateTasksFromIssueTreeUseCase(
+    {
+      generateId: () => `new${++seq}`,
+      findByProjectId: async () => existing,
+      saveMany,
+    } as any,
+    { findById: async () => ({ id: 'p1', organizationId: 'o1' }) } as any,
+    { isMember: async () => true } as any,
+    { findByTreeId: async () => nodes } as any,
+    { findById: async () => ({ id: 'tree', projectId: 'p1' }) } as any,
+    { assertPrincipalAccess: async () => undefined } as any,
+  );
+  const run = () =>
+    useCase.execute({ userId: 'u1', principal: { id: 'u1' } as any, projectId: 'p1', issueTreeId: 'tree' });
+  /** 保存されたタスクを「ノード → [親タスク, 並び順]」で返す。 */
+  const saved = () =>
+    Object.fromEntries(
+      saveMany.mock.calls.flatMap(([tasks]) => tasks).map((t) => [t.issueNodeId, [t.parentId, t.order]]),
+    );
+  return { run, saved, saveMany };
+}
+
+const task = (id: string, props: { parentId?: string; order?: number; issueNodeId?: string }) =>
+  Task.create({ projectId: 'p1', title: id, ...props }, id);
+
+describe('GenerateTasksFromIssueTreeUseCase', () => {
+  it('タスク化済みのノードの下に増えたノードは、そのタスクの子になる', async () => {
+    const { run, saved } = setup(
+      [node('A', null), node('A1', 'A', 0), node('A2', 'A', 1)],
+      [task('tA', { issueNodeId: 'A' }), task('tA1', { issueNodeId: 'A1', parentId: 'tA', order: 0 })],
+    );
+    expect(await run()).toEqual({ created: 1, skipped: 2 });
+    expect(saved()).toEqual({ A2: ['tA', 1] });
+  });
+
+  it('既存のタスクの後ろに、ツリーの順で並ぶ', async () => {
+    const { run, saved } = setup(
+      [node('問い', null, 0, 'ISSUE'), node('B', '問い', 1), node('A', '問い', 0), node('B1', 'B')],
+      [task('x', { order: 0 }), task('y', { order: 4 })],
+    );
+    await run();
+    expect(saved()).toEqual({ A: [null, 5], B: [null, 6], B1: ['new2', 0] });
+  });
+
+  it('1 回のまとめ保存にする（途中で失敗して一部だけ残らない）', async () => {
+    const { run, saveMany } = setup([node('A', null), node('B', null, 1)]);
+    await run();
+    expect(saveMany).toHaveBeenCalledTimes(1);
+  });
+});

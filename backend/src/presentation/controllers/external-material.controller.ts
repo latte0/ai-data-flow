@@ -46,6 +46,7 @@ import {
 } from '../decorators/current-user.decorator';
 import { ProjectScopedAccess } from '../decorators/project-scoped-access.decorator';
 import { ProjectAccessGuard } from '../guards/project-access.guard';
+import { decodeUploadFilename } from './upload-filename.util';
 
 // multipart framing adds a small amount to Content-Length. The file itself is still
 // independently hard-limited by Multer and by the use case's measured Buffer length.
@@ -264,7 +265,7 @@ export class ExternalMaterialController {
       sourceMessageId: dto.sourceMessageId,
       sourceFileId: dto.sourceFileId,
       file: {
-        filename: file.originalname,
+        filename: decodeUploadFilename(file.originalname),
         mimeType: file.mimetype,
         size: file.size,
         bytes: file.buffer,

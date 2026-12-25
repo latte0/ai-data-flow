@@ -46,7 +46,7 @@ export class CreateIssueTreeRequestDto {
   @ApiPropertyOptional({
     enum: IssueTreeTypeDto,
     example: 'WHY',
-    description: 'ツリー型（旧・互換用。WHY: なぜ型、SOLUTION: 打ち手型）。省略時はWHY。',
+    description: 'ツリー型（旧・互換用。WHY: なぜ型、SOLUTION: 打ち手型）。省略時は pattern から決まる。',
   })
   @IsOptional()
   @IsEnum(IssueTreeTypeDto, {
@@ -58,7 +58,7 @@ export class CreateIssueTreeRequestDto {
     enum: IssueTreePatternDto,
     example: 'ISSUE_POINT',
     description:
-      'ツリーパターン（作成テンプレ）。省略時はISSUE_POINT。',
+      'ツリーパターン（作成テンプレ）。省略時は type から決まる（SOLUTION→HOW / WHY→WHY）。どちらも無ければISSUE_POINT。',
   })
   @IsOptional()
   @IsEnum(IssueTreePatternDto)

@@ -10,6 +10,7 @@ import {
 import { CreateInviteRequestDto } from '../dto';
 import { Public } from '../decorators/public.decorator';
 import { CurrentUser, CurrentUserPayload } from '../decorators/current-user.decorator';
+import { assertInteractiveLogin } from '../guards/interactive-login';
 
 @ApiTags('招待')
 @Controller()
@@ -33,12 +34,14 @@ export class InviteController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: '招待リンクを受理して会社に参加' })
   async accept(@Param('token') token: string, @CurrentUser() user: CurrentUserPayload) {
+    assertInteractiveLogin(user);
     return this.acceptInviteUseCase.execute({ token, userId: user.id });
   }
 
   @Get('organizations/:id/invites')
   @ApiOperation({ summary: '会社の招待リンク一覧' })
   async list(@Param('id') organizationId: string, @CurrentUser() user: CurrentUserPayload) {
+    assertInteractiveLogin(user);
     return this.listInvitesUseCase.execute({ organizationId, requesterUserId: user.id, principal: user });
   }
 
@@ -49,6 +52,7 @@ export class InviteController {
     @Body() dto: CreateInviteRequestDto,
     @CurrentUser() user: CurrentUserPayload,
   ) {
+    assertInteractiveLogin(user);
     return this.createInviteUseCase.execute({
       organizationId,
       requesterUserId: user.id,
@@ -66,6 +70,7 @@ export class InviteController {
     @Param('inviteId') inviteId: string,
     @CurrentUser() user: CurrentUserPayload,
   ) {
+    assertInteractiveLogin(user);
     await this.revokeInviteUseCase.execute({ organizationId, requesterUserId: user.id, inviteId, principal: user });
     return { success: true };
   }

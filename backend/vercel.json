@@ -3,9 +3,9 @@
   "functions": {
     "api/index.js": {
       "includeFiles": "{dist/**,node_modules/swagger-ui-dist/**}",
-      "maxDuration": 30
+      "maxDuration": 300
     }
   },
-  "buildCommand": "npx prisma generate && DATABASE_URL=${DATABASE_URL_UNPOOLED:-$DATABASE_URL} npx prisma db push && npx nest build",
+  "buildCommand": "npx prisma generate && export DATABASE_URL=${DATABASE_URL_UNPOOLED:-$DATABASE_URL} && npx prisma db execute --file prisma/extensions.sql --schema prisma/schema.prisma && npx prisma db push && npx nest build",
   "installCommand": "npm install"
 }

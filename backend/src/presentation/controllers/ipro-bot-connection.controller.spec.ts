@@ -1,5 +1,10 @@
 import { IproBotConnectionController } from './ipro-bot-connection.controller';
-import { ForbiddenError } from '../../domain';
+import { ForbiddenError, ValidationError } from '../../domain';
+
+// 宛先の検証で DNS を引くため、名前解決を差し替える（internal.example だけ内部アドレスを返す）
+jest.mock('node:dns/promises', () => ({
+  lookup: async (host: string) => [{ address: host === 'internal.example' ? '10.0.0.5' : '93.184.216.34', family: 4 }],
+}));
 
 function makePrisma(opts: { role?: string | null; isSuperAdmin?: boolean; conn?: any }) {
   return {
@@ -130,6 +135,35 @@ describe('IproBotConnectionController', () => {
     const [url, init] = fetchMock.mock.calls[0] as any;
     expect(url).toBe('https://b/api/ai/health');
     expect(init.headers.Authorization).toBe('Bearer dec(ENC)');
+  });
+
+  it('PUT: 内部アドレスのURLは保存しない。変えていないURLは検証し直さない', async () => {
+    const prisma = makePrisma({ role: 'ADMIN' });
+    const c = new IproBotConnectionController(prisma, crypto);
+    for (const baseUrl of ['http://169.254.169.254/', 'http://localhost:3000', 'https://internal.example', 'ftp://b']) {
+      await expect(c.upsert(user, 'org1', { baseUrl, apiToken: 'aig_x' } as any)).rejects.toBeInstanceOf(ValidationError);
+    }
+    expect(prisma.iproBotConnection.upsert).not.toHaveBeenCalled();
+
+    // 以前に保存されたURLが使えなくなっていても、無効化はできる
+    const old = makePrisma({ role: 'ADMIN', conn: { baseUrl: 'https://internal.example', apiTokenEnc: 'E', enabled: true, strict: false } });
+    await expect(
+      new IproBotConnectionController(old, crypto).upsert(user, 'org1', { baseUrl: 'https://internal.example', enabled: false } as any),
+    ).resolves.toBeDefined();
+  });
+
+  it('test: 内部アドレスには送らず、リダイレクトも追わない', async () => {
+    const fetchMock = jest.fn(async () => ({ ok: false, status: 302 }));
+    (global as any).fetch = fetchMock;
+    const conn = { baseUrl: 'https://internal.example', apiTokenEnc: 'ENC', enabled: true, strict: false };
+    const run = (baseUrl: string) =>
+      new IproBotConnectionController(makePrisma({ role: 'ADMIN', conn: { ...conn, baseUrl } }), crypto).test(user, 'org1');
+
+    expect((await run('https://internal.example')).ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    expect(await run('https://b')).toEqual({ ok: false, error: expect.stringContaining('リダイレクト') });
+    expect((fetchMock.mock.calls[0] as any)[1].redirect).toBe('manual');
   });
 
   it('test: 未設定は ok=false', async () => {

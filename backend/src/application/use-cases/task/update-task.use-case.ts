@@ -21,11 +21,14 @@ import {
 } from '../../../domain';
 import { TaskOutput, toTaskOutput } from './task.output';
 import { rollupAncestorDates, isSameDate } from './rollup-parent-dates';
+import { assertEpicInProject } from './task-graph';
 import {
   ProjectAccessService,
   AccessPrincipal,
 } from '../../../infrastructure/services/project-access.service';
 import { TaskWebhookService } from '../../../infrastructure/services/task-webhook.service';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
 
 export interface UpdateTaskInput {
   userId: string;
@@ -87,6 +90,7 @@ export class UpdateTaskUseCase {
     private readonly gapItemRepository: IGapItemRepository,
     private readonly projectAccess: ProjectAccessService,
     private readonly taskWebhook: TaskWebhookService,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: UpdateTaskInput): Promise<TaskOutput> {
@@ -128,6 +132,12 @@ export class UpdateTaskUseCase {
       }
     }
 
+    // エピックの差し替え。値が変わらないときは検証しない
+    // （編集画面は全項目を送るため、後からエピックの種別が変わっただけで他の編集まで失敗させない）。
+    if (input.epicId && input.epicId !== task.epicId) {
+      await assertEpicInProject(this.taskRepository, input.epicId, task);
+    }
+
     // 紐付けノードの差し替え（null は解除）。非nullなら同一プロジェクト所属を検証
     if (input.issueNodeId !== undefined && input.issueNodeId !== null) {
       await this.assertIssueNodeInProject(input.issueNodeId, task.projectId);
@@ -137,6 +147,15 @@ export class UpdateTaskUseCase {
     if (input.gapItemId !== undefined && input.gapItemId !== null) {
       await this.assertGapItemInProject(input.gapItemId, task.projectId);
     }
+
+    // リスク・担当ロール・領域。値が変わるものだけ、同一プロジェクト所属を検証
+    await assertProjectReferences(this.prisma, task.projectId, [
+      {
+        riskId: input.riskId === task.riskId ? null : input.riskId,
+        assigneeRoleId: input.assigneeRoleId === task.assigneeRoleId ? null : input.assigneeRoleId,
+        subProjectId: input.subProjectId === task.subProjectId ? null : input.subProjectId,
+      },
+    ]);
 
     // ロールアップ判定用に更新前の親・日付を保持
     const oldParentId = task.parentId;

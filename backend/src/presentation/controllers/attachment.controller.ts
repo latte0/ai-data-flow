@@ -30,6 +30,7 @@ import { EntityNotFoundError, ForbiddenError } from '../../domain';
 import { ProjectScopedAccess } from '../decorators/project-scoped-access.decorator';
 import { ProjectAccessGuard } from '../guards/project-access.guard';
 import { ProjectAccessService } from '../../infrastructure/services/project-access.service';
+import { decodeUploadFilename } from './upload-filename.util';
 
 const UPLOAD_DIR = path.join(process.cwd(), 'uploads');
 
@@ -190,7 +191,7 @@ export class AttachmentController {
     @UploadedFile() file: Express.Multer.File,
   ) {
     if (!file) {
-      throw new NotFoundException('No file uploaded');
+      throw new NotFoundException('ファイルが添付されていません');
     }
 
     const project = await this.prisma.project.findUnique({
@@ -226,7 +227,7 @@ export class AttachmentController {
         id,
         projectId,
         kind: kind as 'IMAGE' | 'PDF' | 'FILE',
-        filename: file.originalname,
+        filename: decodeUploadFilename(file.originalname),
         mimeType: file.mimetype,
         url: `/api/attachments/${id}/file`,
         size: file.size,
@@ -272,7 +273,7 @@ export class AttachmentController {
     @UploadedFile() file: Express.Multer.File,
   ) {
     if (!file) {
-      throw new NotFoundException('No file uploaded');
+      throw new NotFoundException('ファイルが添付されていません');
     }
 
     const phase = await this.prisma.projectPhase.findUnique({
@@ -313,7 +314,7 @@ export class AttachmentController {
         projectId: phase.projectId,
         phaseId,
         kind: kind as 'IMAGE' | 'PDF' | 'FILE',
-        filename: file.originalname,
+        filename: decodeUploadFilename(file.originalname),
         mimeType: file.mimetype,
         url: `/api/attachments/${id}/file`,
         size: file.size,
@@ -366,7 +367,7 @@ export class AttachmentController {
     @UploadedFile() file: Express.Multer.File,
   ) {
     if (!file) {
-      throw new NotFoundException('No file uploaded');
+      throw new NotFoundException('ファイルが添付されていません');
     }
 
     const task = await this.prisma.task.findUnique({ where: { id: taskId } });
@@ -399,7 +400,7 @@ export class AttachmentController {
         projectId: task.projectId,
         taskId,
         kind: kind as 'IMAGE' | 'PDF' | 'FILE',
-        filename: file.originalname,
+        filename: decodeUploadFilename(file.originalname),
         mimeType: file.mimetype,
         url: `/api/attachments/${id}/file`,
         size: file.size,
@@ -450,7 +451,7 @@ export class AttachmentController {
     @UploadedFile() file: Express.Multer.File,
   ) {
     if (!file) {
-      throw new NotFoundException('No file uploaded');
+      throw new NotFoundException('ファイルが添付されていません');
     }
 
     const informationType = await this.prisma.informationType.findUnique({
@@ -485,7 +486,7 @@ export class AttachmentController {
         projectId: informationType.projectId,
         informationTypeId,
         kind: kind as 'IMAGE' | 'PDF' | 'FILE',
-        filename: file.originalname,
+        filename: decodeUploadFilename(file.originalname),
         mimeType: file.mimetype,
         url: `/api/attachments/${id}/file`,
         size: file.size,
@@ -592,7 +593,7 @@ export class AttachmentController {
     @UploadedFile() file: Express.Multer.File,
   ) {
     if (!file) {
-      throw new NotFoundException('No file uploaded');
+      throw new NotFoundException('ファイルが添付されていません');
     }
 
     const flow = await this.prisma.businessFlow.findUnique({
@@ -627,7 +628,7 @@ export class AttachmentController {
         projectId: flow.projectId,
         flowId,
         kind: kind as 'IMAGE' | 'PDF' | 'FILE',
-        filename: file.originalname,
+        filename: decodeUploadFilename(file.originalname),
         mimeType: file.mimetype,
         url: `/api/attachments/${id}/file`,
         size: file.size,
@@ -683,7 +684,7 @@ export class AttachmentController {
       row.blobUrl?.startsWith('private-blob:') ||
       row.url?.startsWith('private-blob:')
     ) {
-      throw new NotFoundException('Attachment file not found');
+      throw new NotFoundException('添付ファイルが見つかりません');
     }
 
     res.setHeader('Content-Type', row.mimeType || 'application/octet-stream');
@@ -708,7 +709,7 @@ export class AttachmentController {
     const sanitized = sanitizeFilename(row.filename);
     const diskPath = path.join(UPLOAD_DIR, `${row.id}-${sanitized}`);
     if (!fs.existsSync(diskPath)) {
-      throw new NotFoundException('File not found on disk');
+      throw new NotFoundException('添付ファイルの実体が見つかりません');
     }
     fs.createReadStream(diskPath).pipe(res);
   }

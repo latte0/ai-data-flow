@@ -97,16 +97,36 @@ export class ProjectRepositoryImpl implements ProjectRepository {
       },
       update: {
         name: project.name,
+        slug: project.slug,
         description: project.description,
         updatedAt: project.updatedAt,
       },
     });
   }
 
+  /**
+   * プロジェクトを配下のデータごと削除する（配下の表はすべて onDelete: Cascade / SetNull）。
+   */
   async delete(id: string): Promise<void> {
-    await this.prisma.project.delete({
-      where: { id },
+    // ApiKey.projectId（複数紐付けキーでは先頭の1件）も Cascade なので、ほかのプロジェクトにも
+    // 紐付くキーまで消えないよう、残る紐付けへ付け替えておく。
+    const keys = await this.prisma.apiKey.findMany({
+      where: { projectId: id },
+      select: { id: true, projects: { select: { projectId: true } } },
     });
+    const repointKeys = keys.flatMap((key) => {
+      const rest = key.projects.find((p) => p.projectId !== id);
+      return rest
+        ? [this.prisma.apiKey.update({ where: { id: key.id }, data: { projectId: rest.projectId } })]
+        : [];
+    });
+
+    await this.prisma.$transaction([
+      ...repointKeys,
+      // Project への外部キーを持たない表は自動では消えない
+      this.prisma.projectKnowledgeSettings.deleteMany({ where: { projectId: id } }),
+      this.prisma.project.delete({ where: { id } }),
+    ]);
   }
 
   generateId(): string {

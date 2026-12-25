@@ -8,12 +8,60 @@ import {
   IIssueNodeRepository,
 } from '../../../domain';
 import { PrismaService } from '../prisma/prisma.service';
+import { ChangeTracker } from './changed-columns';
 import {
   IssueNodeKind as PrismaIssueNodeKind,
   NodeVerification as PrismaNodeVerification,
   NodeRecommendation as PrismaNodeRecommendation,
   Prisma,
 } from '@prisma/client';
+
+function toColumns(node: IssueNode) {
+  return {
+    treeId: node.treeId,
+    parentId: node.parentId,
+    depth: node.depth,
+    order: node.order,
+    label: node.label,
+    kind: node.kind as PrismaIssueNodeKind,
+    verification: node.verification as PrismaNodeVerification,
+    recommendation: node.recommendation as PrismaNodeRecommendation,
+    evidence: node.evidence,
+    rootCauseNodeId: node.rootCauseNodeId,
+    metadata: node.metadata as Prisma.InputJsonValue,
+  };
+}
+
+const tracker = new ChangeTracker<IssueNode, ReturnType<typeof toColumns>>();
+
+/**
+ * ノード1件の保存処理（$transaction に渡せる形）。
+ * 読み込んだノードは変更した列だけを更新し、新規ノードは作成する。
+ */
+export function issueNodeSaveOp(
+  prisma: PrismaService,
+  node: IssueNode,
+): Prisma.PrismaPromise<unknown> {
+  const columns = toColumns(node);
+  const changed = tracker.changed(node, columns);
+  tracker.loaded(node, columns);
+  if (changed) {
+    return prisma.issueNode.update({
+      where: { id: node.id },
+      data: { ...changed, updatedAt: node.updatedAt },
+    });
+  }
+  return prisma.issueNode.upsert({
+    where: { id: node.id },
+    create: {
+      id: node.id,
+      createdAt: node.createdAt,
+      updatedAt: node.updatedAt,
+      ...columns,
+    },
+    update: { ...columns, updatedAt: node.updatedAt },
+  });
+}
 
 /**
  * イシューノードリポジトリ実装
@@ -35,40 +83,20 @@ export class IssueNodeRepositoryImpl implements IIssueNodeRepository {
   async findByTreeId(treeId: string): Promise<IssueNode[]> {
     const data = await this.prisma.issueNode.findMany({
       where: { treeId },
-      orderBy: [{ depth: 'asc' }, { order: 'asc' }],
+      orderBy: [{ depth: 'asc' }, { order: 'asc' }, { createdAt: 'asc' }],
     });
 
     return data.map((n) => this.toDomain(n));
   }
 
   async save(node: IssueNode): Promise<void> {
-    const data = {
-      treeId: node.treeId,
-      parentId: node.parentId,
-      depth: node.depth,
-      order: node.order,
-      label: node.label,
-      kind: node.kind as PrismaIssueNodeKind,
-      verification: node.verification as PrismaNodeVerification,
-      recommendation: node.recommendation as PrismaNodeRecommendation,
-      evidence: node.evidence,
-      rootCauseNodeId: node.rootCauseNodeId,
-      metadata: node.metadata as Prisma.InputJsonValue,
-    };
+    await issueNodeSaveOp(this.prisma, node);
+  }
 
-    await this.prisma.issueNode.upsert({
-      where: { id: node.id },
-      create: {
-        id: node.id,
-        createdAt: node.createdAt,
-        updatedAt: node.updatedAt,
-        ...data,
-      },
-      update: {
-        ...data,
-        updatedAt: node.updatedAt,
-      },
-    });
+  async saveMany(nodes: IssueNode[]): Promise<void> {
+    await this.prisma.$transaction(
+      nodes.map((node) => issueNodeSaveOp(this.prisma, node)),
+    );
   }
 
   async delete(id: string): Promise<void> {
@@ -97,7 +125,7 @@ export class IssueNodeRepositoryImpl implements IIssueNodeRepository {
     createdAt: Date;
     updatedAt: Date;
   }): IssueNode {
-    return IssueNode.reconstruct({
+    const node = IssueNode.reconstruct({
       id: record.id,
       treeId: record.treeId,
       parentId: record.parentId,
@@ -113,5 +141,7 @@ export class IssueNodeRepositoryImpl implements IIssueNodeRepository {
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
     });
+    tracker.loaded(node, toColumns(node));
+    return node;
   }
 }

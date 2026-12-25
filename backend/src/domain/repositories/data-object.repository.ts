@@ -78,6 +78,8 @@ export interface IDataObjectRepository {
   findObjectRefs(objectId: string): Promise<{ tables: ObjectTableRef[]; dfdNodes: ObjectDfdNodeRef[] }>;
   /** 既存最大 order + 1（オブジェクトが無ければ 0） */
   nextOrder(projectId: string): Promise<number>;
+  /** 既存のオブジェクトに重ならない配置（座標の指定が無い新規オブジェクト用） */
+  nextFreePosition(projectId: string): Promise<{ positionX: number; positionY: number }>;
   save(o: DataObject): Promise<void>;
   /**
    * 同名オブジェクトの get-or-create（import-from-dfd 用・冪等）。

@@ -48,4 +48,16 @@ describe('classifyDriveFetchError', () => {
     const r = classifyDriveFetchError('');
     expect(r.kind).toBe('unknown');
   });
+
+  it('共有されていないファイルでは、招待するアカウントを案内に含める', () => {
+    const r = classifyDriveFetchError('Drive files.get(meta) に失敗しました（404）', ['reader@example.com']);
+    expect(r.kind).toBe('forbidden');
+    expect(r.userMessage).toContain('reader@example.com');
+    expect(r.userMessage).toContain('閲覧者');
+  });
+
+  it('未連携でも招待できるアカウントがあれば、連携ではなく招待を案内する', () => {
+    const r = classifyDriveFetchError('Docs documents.get に失敗しました（403）', ['reader@example.com']);
+    expect(r.userMessage).toContain('reader@example.com');
+  });
 });

@@ -1,10 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
-import Anthropic from '@anthropic-ai/sdk';
 import {
   LlmUsageRecorder,
   LlmUsageContext,
 } from './llm-usage-recorder.service';
 import { PromptService } from '../prompts/prompt.service';
+import { AnthropicTransport } from './llm-transport';
+import { LlmRequestError } from './llm-error';
 
 /**
  * 抽出結果の共通シェイプ（Build エージェント間で合意済み）。
@@ -29,8 +30,7 @@ export interface ExtractResult {
  * Claude(Anthropic)を使って、ソースコードやスキーマテキストから
  * API エンドポイント / テーブル(カラム・ステータス) / ロール を抽出する。
  *
- * SDK 0.71.2 では messages.parse / zodOutputFormat が使えないため、
- * claude.service.ts と同じく messages.create でテキストを得て、
+ * claude.service.ts と同じ AnthropicTransport でテキストを得て、
  * ```json フェンスを許容しつつ JSON.parse する。
  */
 @Injectable()
@@ -41,10 +41,6 @@ export class CodeExtractionService {
     private readonly usageRecorder: LlmUsageRecorder,
     private readonly prompts: PromptService,
   ) {}
-
-  private getClient(apiKey: string): Anthropic {
-    return new Anthropic({ apiKey });
-  }
 
   /** ソースファイル群（path + content）から抽出する。 */
   async extractFromCode(
@@ -88,7 +84,6 @@ export class CodeExtractionService {
     apiKey: string,
     usage?: LlmUsageContext,
   ): Promise<ExtractResult> {
-    const client = this.getClient(apiKey);
     const prompt = await this.prompts.resolve(
       'code-extract',
       usage?.projectId,
@@ -98,20 +93,24 @@ export class CodeExtractionService {
       ? { ...usage, promptVersionId: prompt.promptVersionId ?? usage.promptVersionId ?? null }
       : undefined;
 
-    const response = await client.messages.create({
+    const run = await new AnthropicTransport(apiKey).run({
       model: prompt.model,
-      max_tokens: 8192,
+      maxTokens: 8192,
       system: prompt.systemPrompt,
       messages: [{ role: 'user', content: userContent }],
+      taskType: usage?.area ?? 'CODE_EXTRACTION',
     });
-    if (usageCtx) await this.usageRecorder.record(usageCtx, prompt.model, (response as any).usage);
-
-    const textContent = response.content.find((c) => c.type === 'text');
-    if (!textContent || textContent.type !== 'text') {
+    if (usageCtx) await this.usageRecorder.record(usageCtx, run.model, run.usage);
+    if (run.stopReason === 'max_tokens') {
+      throw new LlmRequestError(
+        '抽出結果が長すぎて途中で切れました。対象のファイルやスキーマを分けて実行してください。',
+      );
+    }
+    if (!run.text) {
       throw new Error('Claude APIからの応答が不正です（テキストなし）');
     }
 
-    return this.parseResult(textContent.text);
+    return this.parseResult(run.text);
   }
 
   /** ```json フェンスを許容しつつ JSON をパースし、ExtractResult に正規化する。 */

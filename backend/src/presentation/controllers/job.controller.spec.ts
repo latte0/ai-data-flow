@@ -1,5 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
-import { ProjectJobController } from './job.controller';
+import { JobByIdController, ProjectJobController } from './job.controller';
 
 describe('ProjectJobController hierarchy', () => {
   const user = { id: 'u1' } as never;
@@ -154,5 +154,44 @@ describe('ProjectJobController hierarchy', () => {
       controller.resume(user, 'project-1', 'root-1'),
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(jobs.resumeIngestionParent).not.toHaveBeenCalled();
+  });
+});
+
+describe('JobByIdController', () => {
+  // JobService は「メッセージ＋スタックトレース」で保存する
+  const failure = new Error('接続に失敗しました\nURL を確認してください');
+  const stored = `${failure.message}\n${failure.stack}`;
+  const row = {
+    id: 'j1',
+    projectId: 'p1',
+    type: 'WEBHOOK_DELIVERY',
+    status: 'FAILED',
+    error: stored,
+    result: null,
+    payload: { targetUrl: 'https://hooks.example.com/secret-token' },
+    createdById: 'someone',
+    attemptRecords: [
+      { id: 'a1', attemptNo: 1, status: 'FAILED', error: stored },
+      { id: 'a2', attemptNo: 2, status: 'FAILED', error: 'スタックの無い失敗' },
+    ],
+  };
+  const controller = new JobByIdController(
+    { backgroundJob: { findUnique: async () => row } } as never,
+    { assertPrincipalAccess: async () => undefined } as never,
+    { retry: async () => row } as never,
+  );
+
+  it.each([
+    ['取得', () => controller.getById({ id: 'viewer' } as never, 'j1')],
+    ['再実行', () => controller.retry({ id: 'editor' } as never, 'j1')],
+  ])('%s: 入力とスタックトレースは返さず、失敗理由だけを返す', async (_label, run) => {
+    const job = await run();
+    expect(JSON.stringify(job)).not.toContain('secret-token');
+    expect(JSON.stringify(job)).not.toContain('job.controller.spec');
+    expect(job.error).toBe('接続に失敗しました\nURL を確認してください');
+    expect(job.attemptRecords?.map((a) => a.error)).toEqual([
+      '接続に失敗しました\nURL を確認してください',
+      'スタックの無い失敗',
+    ]);
   });
 });

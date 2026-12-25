@@ -3,6 +3,11 @@ import { IproBotGatewayError } from './llm-transport';
 import { defaultModelFor, getPromptDefinition } from '../prompts/prompt-registry';
 
 const mockCreate = jest.fn();
+// 送信先の検証で DNS を引くため、名前解決を差し替える
+jest.mock('node:dns/promises', () => ({
+  lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+}));
+
 jest.mock('@anthropic-ai/sdk', () => ({
   __esModule: true,
   default: jest.fn().mockImplementation(() => ({ messages: { create: mockCreate } })),
@@ -132,5 +137,21 @@ describe('ClaudeService runLlm（parseRequirements 経由）', () => {
     );
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mockCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['refusal', /回答を控えました.*プロンプト設定/],
+    ['max_tokens', /途中で切れました/],
+  ])('%s で終わった応答は、使用量を記録したうえで理由つきで失敗する', async (stop_reason, message) => {
+    mockCreate.mockResolvedValue({
+      content: [{ type: 'text', text: '{"requirements":[' }],
+      usage: { input_tokens: 1, output_tokens: 2 },
+      stop_reason,
+    });
+    const svc = new ClaudeService(usageRecorder, makeGateway(null), promptStub);
+    await expect(
+      svc.parseRequirements('text', 'sk-key', { projectId: 'p1', area: 'REQUIREMENT' }),
+    ).rejects.toThrow(message);
+    expect(usageRecorder.record).toHaveBeenCalledTimes(1);
   });
 });

@@ -13,6 +13,8 @@ import {
   ForbiddenError,
   ValidationError,
 } from '../../../domain';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
 
 /**
  * asisFlowId が指定された場合、その業務フローが
@@ -95,6 +97,7 @@ export class CreateTobeVisionUseCase {
     private readonly organizationRepository: OrganizationRepository,
     @Inject(BUSINESS_FLOW_REPOSITORY)
     private readonly businessFlowRepository: IBusinessFlowRepository,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: CreateTobeVisionInput): Promise<TobeVisionOutput> {
@@ -119,6 +122,9 @@ export class CreateTobeVisionUseCase {
       input.asisFlowId,
       input.projectId,
     );
+    await assertProjectReferences(this.prisma, input.projectId, [
+      { subProjectId: input.subProjectId },
+    ]);
 
     // 3. ID生成
     const id = this.tobeVisionRepository.generateId();

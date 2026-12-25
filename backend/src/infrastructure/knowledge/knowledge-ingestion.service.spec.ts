@@ -891,3 +891,79 @@ describe('KnowledgeIngestionService paged documents', () => {
     expect(fixture.prisma.backgroundJob.updateMany).not.toHaveBeenCalled();
   });
 });
+
+describe('KnowledgeIngestionService キャンセル・スキップされたファイル', () => {
+  it('待機中にスキップされたファイルは、ジョブが届いても処理しない', async () => {
+    const fixture = makeService();
+    fixture.file.skip('バッチキャンセルによりスキップ');
+
+    await expect(fixture.service.processFile('file-1', 'parent-1')).resolves.toEqual({ skipped: true });
+    await expect(fixture.service.expandArchive('file-1')).resolves.toEqual({ children: 0, truncated: false });
+
+    expect(fixture.file.status).toBe('SKIPPED');
+    expect(fixture.blob.read).not.toHaveBeenCalled();
+    expect(fixture.fileRepository.save).not.toHaveBeenCalled();
+  });
+
+  it('ページ処理の途中でスキップされたら、残りのページは AI を呼ばずに止め、あとで再開できる形に戻す', async () => {
+    const page = pageRow(2, { status: 'PENDING', jobId: 'child-1' });
+    const fixture = makeService({ pages: [page] });
+    fixture.file.skip('バッチキャンセルによりスキップ');
+    const updatePages = jest.fn(async () => ({ count: 1 }));
+    (fixture.prisma as any).knowledgeDocumentPage = { updateMany: updatePages };
+
+    await expect(fixture.service.processPage('page-2', 'child-1')).resolves.toEqual({
+      mergeQueued: false,
+      obsolete: true,
+    });
+
+    expect(fixture.claude.extractPageKnowledge).not.toHaveBeenCalled();
+    expect(fixture.pageRepository.markProcessing).not.toHaveBeenCalled();
+    // jobId を外さないと、再開したときに「担当ジョブあり」と見なされて二度と処理されない
+    expect(updatePages).toHaveBeenCalledWith({
+      where: { id: 'page-2', projectId: 'p1', jobId: 'child-1', status: { in: ['PENDING', 'FAILED'] } },
+      data: { status: 'PENDING', jobId: null, error: null },
+    });
+    expect(fixture.prisma.backgroundJob.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'parent-1', status: 'RUNNING' }),
+        data: expect.objectContaining({ status: 'FAILED' }),
+      }),
+    );
+  });
+
+  it('ジョブを諦めたとき、完了・スキップ済みのファイルは失敗に変えない', async () => {
+    const fixture = makeService();
+    fixture.file.update({ status: 'SUCCEEDED' });
+    await fixture.service.failStalledFile('file-1', null, '中断');
+    expect(fixture.file.status).toBe('SUCCEEDED');
+
+    fixture.file.update({ status: 'EXTRACTING' });
+    await fixture.service.failStalledFile('file-1', null, '中断');
+    expect(fixture.file.status).toBe('FAILED');
+    expect(fixture.file.error).toBe('中断');
+  });
+
+  it('展開中にバッチがキャンセルされたら、子ファイルをスキップにしてジョブを起票しない', async () => {
+    const fixture = makeService({ file: makeFile('docs.zip') });
+    const saved = new Map<string, IngestionFile>();
+    (fixture.fileRepository as any).generateId = () => 'child-1';
+    (fixture.fileRepository as any).saveMany = jest.fn(async (rows: IngestionFile[]) =>
+      rows.forEach((row) => saved.set(row.id, row)),
+    );
+    (fixture.prisma as any).ingestionFile = { deleteMany: jest.fn(async () => ({ count: 0 })) };
+    (fixture.service as any).extraction.expand = () => ({
+      entries: [{ path: 'a.txt', bytes: Buffer.from('a') }], skipped: [], truncated: false,
+    });
+    fixture.batchRepository.findById.mockResolvedValue({
+      id: 'batch-1', projectId: 'p1', createdById: 'u1', options: {}, status: 'CANCELLED',
+      finishedAt: new Date(Date.now() + 1000), update: jest.fn(),
+    } as any);
+
+    await fixture.service.expandArchive('file-1');
+
+    expect([...saved.values()].map((f) => f.status)).toEqual(['SKIPPED']);
+    expect(fixture.jobService.enqueue).not.toHaveBeenCalled();
+  });
+});
+

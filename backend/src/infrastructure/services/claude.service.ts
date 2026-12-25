@@ -20,6 +20,7 @@ import {
   RagSourceItem,
 } from '../rag/rag.types';
 import { PromptService, ResolvedPrompt } from '../prompts/prompt.service';
+import { LlmRequestError } from './llm-error';
 import { renderPromptTemplate } from '../prompts/prompt-registry';
 
 export interface RequirementParseResult {
@@ -299,6 +300,28 @@ export class ClaudeService {
   }
 
   /**
+   * 応答を使う前の共通処理。使用量は失敗でも課金されるため先に記録し、
+   * 回答として使えない終わり方（拒否・途切れ）を理由つきの失敗にする。
+   */
+  private async settleRun(
+    run: LlmRunResult,
+    usage: LlmUsageContext | undefined,
+    options: { allowPartial?: boolean } = {},
+  ): Promise<void> {
+    if (usage) await this.usageRecorder.record(usage, run.model, run.usage);
+    if (run.stopReason === 'refusal') {
+      throw new LlmRequestError(
+        `モデル「${run.model}」が安全上の判定で回答を控えました。入力の表現を変えるか、「プロンプト設定」で別のモデルを選んでください。`,
+      );
+    }
+    if (run.stopReason === 'max_tokens' && !options.allowPartial) {
+      throw new LlmRequestError(
+        'AI の回答が長すぎて途中で切れました。入力を小さく分けてもう一度お試しください。',
+      );
+    }
+  }
+
+  /**
    * 自然言語を要求定義に変換
    */
   async parseRequirements(
@@ -324,7 +347,7 @@ ${naturalLanguageText}`,
       ],
       usage: usageCtx,
     });
-    if (usageCtx) await this.usageRecorder.record(usageCtx, run.model, run.usage);
+    await this.settleRun(run, usageCtx);
 
     if (!run.text) {
       throw new Error('Claude APIからの応答が不正です');
@@ -374,7 +397,7 @@ ${naturalLanguageText}`,
       ],
       usage: usageCtx,
     });
-    if (usageCtx) await this.usageRecorder.record(usageCtx, run.model, run.usage);
+    await this.settleRun(run, usageCtx);
 
     if (!run.text) {
       throw new Error('Claude APIからの応答が不正です');
@@ -420,7 +443,7 @@ ${mermaid}`,
       ],
       usage: usageCtx,
     });
-    if (usageCtx) await this.usageRecorder.record(usageCtx, run.model, run.usage);
+    await this.settleRun(run, usageCtx);
 
     if (!run.text) {
       throw new Error('Claude APIからの応答が不正です');
@@ -471,7 +494,7 @@ ${mermaid}`,
       ],
       usage: usageCtx,
     });
-    if (usageCtx) await this.usageRecorder.record(usageCtx, run.model, run.usage);
+    await this.settleRun(run, usageCtx);
 
     if (!run.text) {
       throw new Error('Claude APIからの応答が不正です');
@@ -527,7 +550,7 @@ ${description}`,
       usage: usageCtx,
       skill: flowKind === 'TOBE' ? 'tobe-flow' : 'asis-flow',
     });
-    if (usageCtx) await this.usageRecorder.record(usageCtx, run.model, run.usage);
+    await this.settleRun(run, usageCtx);
 
     if (!run.text) {
       throw new Error('Claude APIからの応答が不正です');
@@ -576,7 +599,7 @@ ${description}`,
       usage: usageCtx,
       skill: 'system-landscape',
     });
-    if (usageCtx) await this.usageRecorder.record(usageCtx, run.model, run.usage);
+    await this.settleRun(run, usageCtx);
 
     if (!run.text) {
       throw new Error('Claude APIからの応答が不正です');
@@ -624,13 +647,10 @@ ${description}`,
         : undefined,
       skill: 'birdseye',
     });
-    if (usage) {
-      await this.usageRecorder.record(
-        { ...usage, promptVersionId: config.promptVersionId },
-        run.model,
-        run.usage,
-      );
-    }
+    await this.settleRun(
+      run,
+      usage ? { ...usage, promptVersionId: config.promptVersionId } : undefined,
+    );
     if (!run.text) throw new Error('Claude APIからRAG圧縮結果が返りませんでした');
 
     return {
@@ -799,7 +819,7 @@ ${description}`,
         messages: [{ role: 'user', content }],
         usage: usageCtx,
       });
-      if (usageCtx) await this.usageRecorder.record(usageCtx, run.model, run.usage);
+      await this.settleRun(run, usageCtx, { allowPartial: true });
       await heartbeat?.();
       if (!run.text) throw new Error('ページ全文書き起こしの応答が空です');
       const markerAt = run.text.lastIndexOf(marker);
@@ -919,7 +939,7 @@ ${description}`,
       messages: [{ role: 'user', content }],
       usage: usageCtx,
     });
-    if (usageCtx) await this.usageRecorder.record(usageCtx, run.model, run.usage);
+    await this.settleRun(run, usageCtx);
 
     if (!run.text) {
       throw new Error('Claude APIからの応答が不正です');
@@ -1038,7 +1058,7 @@ ${description}`,
       ],
       usage: usageCtx,
     });
-    if (usageCtx) await this.usageRecorder.record(usageCtx, run.model, run.usage);
+    await this.settleRun(run, usageCtx);
 
     if (!run.text) {
       throw new Error('Claude APIからの応答が不正です');
@@ -1144,7 +1164,7 @@ ${description}`,
       ],
       usage: usageCtx,
     });
-    if (usageCtx) await this.usageRecorder.record(usageCtx, run.model, run.usage);
+    await this.settleRun(run, usageCtx);
 
     if (!run.text) {
       throw new Error('Claude APIからの応答が不正です');
@@ -1215,7 +1235,7 @@ ${description}`,
       messages: [{ role: 'user', content: userText }],
       usage: usageCtx,
     });
-    if (usageCtx) await this.usageRecorder.record(usageCtx, run.model, run.usage);
+    await this.settleRun(run, usageCtx);
 
     if (!run.text) {
       throw new Error('Claude APIからの応答が不正です');
@@ -1289,7 +1309,7 @@ ${description}`,
       messages: [{ role: 'user', content: lines.join('\n') }],
       usage: usageCtx,
     });
-    if (usageCtx) await this.usageRecorder.record(usageCtx, run.model, run.usage);
+    await this.settleRun(run, usageCtx);
 
     if (!run.text) {
       throw new Error('Claude APIからの応答が不正です');

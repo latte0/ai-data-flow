@@ -48,6 +48,7 @@ function makeService() {
     handlePageJobTerminalFailure: jest.fn(async () => undefined),
     resumePagedFile: jest.fn(async () => false),
     expandArchive: jest.fn(),
+    failStalledFile: jest.fn(async () => undefined),
   };
   const importExternalMaterial = {
     verifyAndBatch: jest.fn(async () => ({
@@ -476,5 +477,134 @@ describe('JobService page ingestion jobs', () => {
         data: expect.objectContaining({ status: 'SUCCEEDED' }),
       }),
     );
+  });
+});
+
+describe('JobService 利用者が起票できる種別', () => {
+  it('他プロジェクトのファイルを処理できてしまう取り込み系の内部ジョブは起票できない', () => {
+    for (const type of ['KG_INGEST_FILE', 'KG_INGEST_PAGE', 'KG_MERGE_INGEST_FILE', 'KG_EXPAND_ARCHIVE', 'TRACKER_IMPORT', 'WEBHOOK_DELIVERY']) {
+      expect(JobService.isAllowedType(type)).toBe(false);
+    }
+    for (const type of ['AI_MERMAID_OBJECTMAP', 'AI_MERMAID_FLOW', 'AI_KPI', 'AI_ISSUE_SUGGEST', 'AI_RAG_SUMMARIZE']) {
+      expect(JobService.isAllowedType(type)).toBe(true);
+    }
+  });
+});
+
+describe('JobService.sweepStuckJobs', () => {
+  const now = new Date('2026-12-25T12:00:00.000Z');
+  const minutesAgo = (m: number) => new Date(now.getTime() - m * 60_000);
+
+  /** findMany の where を実際に解釈し、期限の境目まで確かめられるようにする。 */
+  function setup(rows: Array<Partial<BackgroundJob> & { childCount?: number }>) {
+    const fixture = makeService();
+    const jobs = rows.map(({ childCount = 0, ...row }) => ({
+      ...jobRow({ type: 'AI_KPI', payload: {}, createdAt: minutesAgo(60), ...row }),
+      _count: { children: childCount },
+    }));
+    fixture.prisma.backgroundJob.findMany = jest.fn(async ({ where }: any) =>
+      jobs.filter(
+        (j) =>
+          j.status === where.status &&
+          j.updatedAt < where.updatedAt.lt &&
+          (!where.startedAt || (j.startedAt !== null && j.startedAt < where.startedAt.lt)),
+      ),
+    );
+    fixture.prisma.knowledgeDocumentPage = {
+      updateMany: jest.fn(async () => ({ count: 1 })),
+      findUnique: jest.fn(async () => ({ ingestionFileId: 'file-1' })),
+    };
+    return fixture;
+  }
+  const running = (over: Partial<BackgroundJob> & { childCount?: number } = {}) => ({
+    status: 'RUNNING' as const, startedAt: minutesAgo(20), updatedAt: minutesAgo(20), ...over,
+  });
+
+  it('時間切れで止まった RUNNING を、試行回数の上限内で待機に戻して再実行する', async () => {
+    const { service, prisma, qstash } = setup([running({ id: 'j1', attempts: 0 })]);
+    await expect(service.sweepStuckJobs(now)).resolves.toEqual({ requeued: 1, republished: 0, failed: 0 });
+    const { where, data } = prisma.backgroundJob.updateMany.mock.calls[0][0];
+    // 開始時刻と更新時刻が読んだときのままの場合だけ奪う（動いているジョブには触れない）
+    expect(where).toEqual({ id: 'j1', status: 'RUNNING', startedAt: minutesAgo(20), updatedAt: minutesAgo(20) });
+    expect(data).toMatchObject({ status: 'QUEUED', attempts: { increment: 1 }, startedAt: null });
+    expect(data.maxAttempts).toBeUndefined(); // 上限は増やさない（毎回時間切れになるジョブを止める）
+    expect(qstash.publishJob).toHaveBeenCalledWith('j1');
+  });
+
+  it('まだ動いている可能性があるジョブ（15分未満、または進捗が最近更新された）には触れない', async () => {
+    const { service, prisma, qstash } = setup([
+      running({ id: 'recent', startedAt: minutesAgo(14), updatedAt: minutesAgo(14) }),
+      running({ id: 'heartbeat', startedAt: minutesAgo(40), updatedAt: minutesAgo(1) }),
+    ]);
+    await expect(service.sweepStuckJobs(now)).resolves.toEqual({ requeued: 0, republished: 0, failed: 0 });
+    expect(prisma.backgroundJob.updateMany).not.toHaveBeenCalled();
+    expect(qstash.publishJob).not.toHaveBeenCalled();
+  });
+
+  it('試行回数を使い切ったジョブは失敗で確定し、再実行しない', async () => {
+    const { service, prisma, qstash } = setup([running({ id: 'j1', attempts: 3, maxAttempts: 4 })]);
+    await expect(service.sweepStuckJobs(now)).resolves.toEqual({ requeued: 0, republished: 0, failed: 1 });
+    expect(prisma.backgroundJob.updateMany.mock.calls[0][0].data).toMatchObject({ status: 'FAILED', finishedAt: now });
+    expect(qstash.publishJob).not.toHaveBeenCalled();
+  });
+
+  it('1日より前に作られたジョブは、今さら実行せず失敗にする', async () => {
+    const old = minutesAgo(60 * 25);
+    const { service, qstash } = setup([
+      running({ id: 'r', createdAt: old }),
+      { id: 'q', status: 'QUEUED', createdAt: old, updatedAt: old },
+    ]);
+    await expect(service.sweepStuckJobs(now)).resolves.toEqual({ requeued: 0, republished: 0, failed: 2 });
+    expect(qstash.publishJob).not.toHaveBeenCalled();
+  });
+
+  it('ページの子ジョブを待っている取り込みの親は、長く RUNNING でも止めない', async () => {
+    const { service, prisma } = setup([running({ id: 'parent', type: 'KG_INGEST_FILE', childCount: 12 })]);
+    await expect(service.sweepStuckJobs(now)).resolves.toEqual({ requeued: 0, republished: 0, failed: 0 });
+    expect(prisma.backgroundJob.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('配信されなかった QUEUED を出し直し、続けて二重に出さないよう更新時刻を進める', async () => {
+    const { service, prisma, qstash } = setup([
+      { id: 'lost', status: 'QUEUED', updatedAt: minutesAgo(16) },
+      { id: 'fresh', status: 'QUEUED', updatedAt: minutesAgo(5) },
+    ]);
+    await expect(service.sweepStuckJobs(now)).resolves.toEqual({ requeued: 0, republished: 1, failed: 0 });
+    expect(prisma.backgroundJob.updateMany).toHaveBeenCalledWith({
+      where: { id: 'lost', status: 'QUEUED', updatedAt: minutesAgo(16) },
+      data: { updatedAt: now },
+    });
+    expect(qstash.publishJob.mock.calls).toEqual([['lost']]);
+  });
+
+  it('ほかの実行が先に拾ったジョブは数えず、配信もしない', async () => {
+    const { service, prisma, qstash } = setup([running({ id: 'j1' })]);
+    prisma.backgroundJob.updateMany.mockResolvedValue({ count: 0 });
+    await expect(service.sweepStuckJobs(now)).resolves.toEqual({ requeued: 0, republished: 0, failed: 0 });
+    expect(qstash.publishJob).not.toHaveBeenCalled();
+  });
+
+  it('止まったページは、同じジョブで再実行できる状態に戻す', async () => {
+    const { service, prisma } = setup([running({ id: 'pg', type: 'KG_INGEST_PAGE', payload: { pageId: 'page-1' }, parentJobId: 'parent' })]);
+    await service.sweepStuckJobs(now);
+    expect(prisma.knowledgeDocumentPage.updateMany).toHaveBeenCalledWith({
+      where: { jobId: 'pg', status: 'PROCESSING' },
+      data: expect.objectContaining({ status: 'FAILED' }),
+    });
+  });
+
+  it('取り込みジョブを諦めたら、ファイル側も失敗にして画面から再開できるようにする', async () => {
+    const { service, knowledgeIngestion } = setup([
+      running({ id: 'f', type: 'KG_INGEST_FILE', payload: { fileId: 'file-9' }, attempts: 3 }),
+    ]);
+    await service.sweepStuckJobs(now);
+    expect(knowledgeIngestion.failStalledFile).toHaveBeenCalledWith('file-9', null, expect.any(String));
+  });
+
+  it('その場実行（QStash 無し）の環境では何もしない', async () => {
+    const { service, prisma, qstash } = setup([running({ id: 'j1' })]);
+    qstash.publishEnabled = false;
+    await expect(service.sweepStuckJobs(now)).resolves.toEqual({ requeued: 0, republished: 0, failed: 0 });
+    expect(prisma.backgroundJob.findMany).not.toHaveBeenCalled();
   });
 });

@@ -13,6 +13,7 @@ export interface OrganizationDto {
   name: string;
   slug: string;
   description: string | null;
+  status: string;
 }
 
 /**
@@ -35,6 +36,7 @@ export class GetOrganizationsUseCase {
       name: org.name,
       slug: org.slug,
       description: org.description,
+      status: org.status,
     }));
   }
 }

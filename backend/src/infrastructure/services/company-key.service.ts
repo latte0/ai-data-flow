@@ -1,13 +1,14 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../persistence/prisma/prisma.service';
 import { CryptoService } from './crypto.service';
+import { openUserSecret } from './user-secret';
 
 /**
  * 会社（Organization）単位の Anthropic APIキー解決サービス。
  *
  * AI機能はこのサービスで使用する鍵を解決する。解決順序:
  *   1. Organization.anthropicApiKeyEnc（AES-256-GCM 暗号化を復号）
- *   2. userId が渡されていれば UserSetting.anthropicApiKey（個人設定・平文）
+ *   2. userId が渡されていれば UserSetting.anthropicApiKey（個人設定。暗号化済み。旧データは平文）
  *   3. process.env.ANTHROPIC_API_KEY（グローバルのフォールバック）
  *   4. いずれも無ければ null
  *
@@ -49,15 +50,10 @@ export class CompanyKeyService {
       }
     }
 
-    // 2. 個人設定（平文保存）
+    // 2. 個人設定
     if (userId) {
-      const setting = await this.prisma.userSetting.findUnique({
-        where: { userId },
-        select: { anthropicApiKey: true },
-      });
-      if (setting?.anthropicApiKey) {
-        return setting.anthropicApiKey;
-      }
+      const personalKey = await this.resolvePersonalKey(userId);
+      if (personalKey) return personalKey;
     }
 
     // 3. グローバルのフォールバック
@@ -82,17 +78,25 @@ export class CompanyKeyService {
     if (!project) {
       // プロジェクトが見つからない場合でもグローバルへフォールバック
       if (userId) {
-        const setting = await this.prisma.userSetting.findUnique({
-          where: { userId },
-          select: { anthropicApiKey: true },
-        });
-        if (setting?.anthropicApiKey) {
-          return setting.anthropicApiKey;
-        }
+        const personalKey = await this.resolvePersonalKey(userId);
+        if (personalKey) return personalKey;
       }
       return process.env.ANTHROPIC_API_KEY ?? null;
     }
 
     return this.resolveForOrg(project.organizationId, userId);
+  }
+
+  /** 個人設定の Anthropic APIキー（復号済み）。未設定・復号できないときは null。 */
+  private async resolvePersonalKey(userId: string): Promise<string | null> {
+    const setting = await this.prisma.userSetting.findUnique({
+      where: { userId },
+      select: { anthropicApiKey: true },
+    });
+    const key = openUserSecret(this.cryptoService, setting?.anthropicApiKey);
+    if (!key && setting?.anthropicApiKey) {
+      this.logger.error(`Failed to decrypt personal anthropicApiKey for user ${userId}`);
+    }
+    return key;
   }
 }

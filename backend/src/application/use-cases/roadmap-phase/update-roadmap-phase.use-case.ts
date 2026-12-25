@@ -13,7 +13,11 @@ import {
   ProjectAccessService,
   AccessPrincipal,
 } from '../../../infrastructure/services/project-access.service';
-import { RoadmapPhaseOutput, toRoadmapPhaseOutput } from './roadmap-phase.output';
+import {
+  RoadmapPhaseOutput,
+  assertPhaseNameAvailable,
+  toRoadmapPhaseOutput,
+} from './roadmap-phase.output';
 
 export interface UpdateRoadmapPhaseInput {
   userId: string;
@@ -66,6 +70,14 @@ export class UpdateRoadmapPhaseUseCase {
       phase.projectId,
       'edit',
     );
+
+    if (input.name !== undefined) {
+      assertPhaseNameAvailable(
+        input.name,
+        await this.roadmapPhaseRepository.findByProjectId(phase.projectId),
+        phase.id,
+      );
+    }
 
     phase.update({
       name: input.name,

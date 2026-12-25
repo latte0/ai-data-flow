@@ -40,7 +40,8 @@ class UpdateKnowledgeSettingsDto {
   @IsBoolean()
   ocrEnabled?: boolean;
 
-  @ApiPropertyOptional({ description: '既定モデル（未設定なら EXTRACTION_MODEL）' })
+  @ApiPropertyOptional({ description:
+      '旧・既定モデル。指定すると、プロンプト設定の「ナレッジグラフ抽出」「ページ全文転記」のモデルへ引き継がれる（以後は /projects/:id/prompts で変更する）' })
   @IsOptional()
   @IsString()
   defaultModel?: string | null;

@@ -37,7 +37,7 @@ export class KnowledgeLibraryService {
       const folderCount = await this.prisma.knowledgeFolder.count({
         where: { id: input.folderId, projectId },
       });
-      if (folderCount !== 1) throw new NotFoundException('folder not found in project');
+      if (folderCount !== 1) throw new NotFoundException('フォルダが見つかりません');
     }
     const enabled = new Set(input.itemTypes?.length ? input.itemTypes : ALL_TYPES);
     const textFilter = q
@@ -46,6 +46,21 @@ export class KnowledgeLibraryService {
           mode: Prisma.QueryMode.insensitive,
         }
       : undefined;
+
+    // フォルダ・未分類の絞り込みは、件数を切る前に DB 側で行う。
+    // 新しい順の上位だけ取ってから絞ると、古い項目しか無いフォルダが空に見えてしまう。
+    const memberships =
+      input.folderId || input.unclassified
+        ? await this.prisma.knowledgeFolderItem.findMany({
+            where: { projectId, ...(input.folderId ? { folderId: input.folderId } : {}) },
+            select: { itemType: true, itemId: true, folderId: true },
+          })
+        : [];
+    const folderFilter = (...types: KnowledgeLibraryItemType[]) => {
+      if (!input.folderId && !input.unclassified) return {};
+      const ids = memberships.filter((m) => types.includes(m.itemType)).map((m) => m.itemId);
+      return { id: input.folderId ? { in: ids } : { notIn: ids } };
+    };
 
     const jobs: Array<{
       source: KnowledgeLibrarySearchWarning['source'];
@@ -59,6 +74,7 @@ export class KnowledgeLibraryService {
           const rows = await this.prisma.ragDocument.findMany({
             where: {
               projectId,
+              ...folderFilter('RAG'),
               ...(input.ragFeatureType ? { featureType: input.ragFeatureType } : {}),
               ...(input.ragScopeLevel ? { scopeLevel: input.ragScopeLevel } : {}),
               ...(textFilter
@@ -95,6 +111,7 @@ export class KnowledgeLibraryService {
           const rows = await this.prisma.knowledgeDocument.findMany({
             where: {
               projectId,
+              ...folderFilter('KNOWLEDGE_DOCUMENT'),
               ...(textFilter
                 ? { OR: [{ title: textFilter }, { summary: textFilter }, { contentText: textFilter }] }
                 : {}),
@@ -125,6 +142,7 @@ export class KnowledgeLibraryService {
           const rows = await this.prisma.knowledgeNode.findMany({
             where: {
               projectId,
+              ...folderFilter('KNOWLEDGE_NODE'),
               ...(textFilter ? { OR: [{ label: textFilter }, { description: textFilter }] } : {}),
             },
             orderBy: { updatedAt: 'desc' },
@@ -155,6 +173,7 @@ export class KnowledgeLibraryService {
           const rows = await this.prisma.iproActivityDocument.findMany({
             where: {
               projectId,
+              ...folderFilter('CHAT', 'RESOURCE'),
               source: { in: allowedSources },
               ...(textFilter ? { OR: [{ title: textFilter }, { content: textFilter }] } : {}),
             },
@@ -190,19 +209,10 @@ export class KnowledgeLibraryService {
       else warnings.push({ source: jobs[index].source, message: this.errorMessage(result.reason) });
     });
 
-    const memberships = await this.prisma.knowledgeFolderItem.findMany({
-      where: {
-        projectId,
-        ...(input.folderId ? { folderId: input.folderId } : {}),
-      },
+    const allMemberships = await this.prisma.knowledgeFolderItem.findMany({
+      where: { projectId, itemId: { in: candidates.map((item) => item.itemId) } },
       select: { itemType: true, itemId: true, folderId: true },
     });
-    const allMemberships = input.folderId
-      ? await this.prisma.knowledgeFolderItem.findMany({
-          where: { projectId, itemId: { in: candidates.map((item) => item.itemId) } },
-          select: { itemType: true, itemId: true, folderId: true },
-        })
-      : memberships;
     const folderIdsByItem = new Map<string, string[]>();
     for (const membership of allMemberships) {
       const key = this.itemKey(membership.itemType, membership.itemId);

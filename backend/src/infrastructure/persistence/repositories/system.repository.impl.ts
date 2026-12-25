@@ -80,7 +80,11 @@ export class SystemRepositoryImpl implements ISystemRepository {
   }
 
   async delete(id: string): Promise<void> {
-    await this.prisma.system.delete({ where: { id } });
+    // 導入状況の system は SetNull なので、先に消さないと「全体（プロジェクト共通）」の行として残ってしまう。
+    await this.prisma.$transaction([
+      this.prisma.adoptionStatus.deleteMany({ where: { systemId: id } }),
+      this.prisma.system.delete({ where: { id } }),
+    ]);
   }
 
   generateId(): string {

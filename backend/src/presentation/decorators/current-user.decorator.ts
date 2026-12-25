@@ -15,7 +15,8 @@ export interface CurrentUserPayload {
   projectId?: string | null;
   // GENERAL_USER キーが紐付く全プロジェクト（複数可）。空/未設定なら projectId（単一）にフォールバック。
   projectIds?: string[] | null;
-  // 会社スコープ（管理者発行の user-api トークン）。null/undefined=全社追従（従来どおり）。
+  // 会社スコープ（管理者発行の user-api トークン）。null=全社追従の user-api トークン。
+  // 画面ログインでは undefined（assertInteractiveLogin がこの違いで見分ける）。
   scopeOrgId?: string | null;
 }
 

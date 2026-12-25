@@ -18,7 +18,7 @@ import {
   ApiQuery,
   ApiResponse,
 } from '@nestjs/swagger';
-import { DriveService } from '../../infrastructure/knowledge/drive.service';
+import { DriveService, GoogleShareAccount } from '../../infrastructure/knowledge/drive.service';
 import { ProjectAccessService } from '../../infrastructure/services/project-access.service';
 import { CurrentUser, CurrentUserPayload } from '../decorators/current-user.decorator';
 import { Public } from '../decorators/public.decorator';
@@ -165,6 +165,23 @@ export class DriveController {
         HttpStatus.BAD_GATEWAY,
       );
     }
+  }
+
+  @Get('projects/:projectId/google-share-accounts')
+  @ApiBearerAuth()
+  @ProjectScopedAccess()
+  @UseGuards(ProjectAccessGuard)
+  @ApiOperation({
+    summary: 'Google のファイルを読み込めるように、共有（閲覧者として招待）するアカウント',
+  })
+  @ApiParam({ name: 'projectId', description: 'プロジェクトID' })
+  @ApiResponse({ status: 200, description: '{ accounts: { kind, email }[] }' })
+  async shareAccounts(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('projectId') projectId: string,
+  ): Promise<{ accounts: GoogleShareAccount[] }> {
+    await this.projectAccess.assertPrincipalAccess(user, projectId, 'view');
+    return { accounts: await this.drive.shareAccounts(projectId) };
   }
 
   @Delete('projects/:projectId/drive/connection')

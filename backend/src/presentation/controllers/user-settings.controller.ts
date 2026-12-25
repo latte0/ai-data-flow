@@ -7,7 +7,10 @@ import {
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { IsString, IsOptional, IsObject } from 'class-validator';
 import { PrismaService } from '../../infrastructure/persistence/prisma/prisma.service';
+import { CryptoService } from '../../infrastructure/services/crypto.service';
+import { openUserSecret, sealUserSecret } from '../../infrastructure/services/user-secret';
 import { CurrentUser, CurrentUserPayload } from '../decorators';
+import { assertInteractiveLogin } from '../guards/interactive-login';
 import { v4 as uuid } from 'uuid';
 
 class UpdateApiKeysDto {
@@ -30,7 +33,10 @@ class UpdateSettingsDto {
 @ApiBearerAuth()
 @Controller('user-settings')
 export class UserSettingsController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly cryptoService: CryptoService,
+  ) {}
 
   @Get()
   @ApiOperation({ summary: 'ユーザー設定を取得' })
@@ -68,6 +74,8 @@ export class UserSettingsController {
     @CurrentUser() user: CurrentUserPayload,
     @Body() dto: UpdateApiKeysDto,
   ) {
+    assertInteractiveLogin(user);
+
     // 設定を取得または作成
     let settings = await this.prisma.userSetting.findUnique({
       where: { userId: user.id },
@@ -75,12 +83,16 @@ export class UserSettingsController {
 
     const data: any = {};
     
-    // 空文字の場合はnullに、それ以外は値をセット
+    // 空文字の場合はnullに、それ以外は暗号化してセット
     if (dto.anthropicApiKey !== undefined) {
-      data.anthropicApiKey = dto.anthropicApiKey || null;
+      data.anthropicApiKey = dto.anthropicApiKey
+        ? sealUserSecret(this.cryptoService, dto.anthropicApiKey)
+        : null;
     }
     if (dto.openaiApiKey !== undefined) {
-      data.openaiApiKey = dto.openaiApiKey || null;
+      data.openaiApiKey = dto.openaiApiKey
+        ? sealUserSecret(this.cryptoService, dto.openaiApiKey)
+        : null;
     }
 
     if (!settings) {
@@ -155,15 +167,13 @@ export class UserSettingsController {
     if (settings?.anthropicApiKey) {
       try {
         const Anthropic = require('@anthropic-ai/sdk');
-        const client = new Anthropic({ apiKey: settings.anthropicApiKey });
-        
-        // 小さなリクエストでテスト
-        await client.messages.create({
-          model: 'claude-sonnet-4-20250514',
-          max_tokens: 10,
-          messages: [{ role: 'user', content: 'Hi' }],
-        });
-        
+        const apiKey = openUserSecret(this.cryptoService, settings.anthropicApiKey);
+        if (!apiKey) throw new Error('保存済みのAPIキーを読み出せませんでした。もう一度保存してください');
+        const client = new Anthropic({ apiKey });
+
+        // モデル一覧の取得で確かめる（料金がかからず、特定モデルの廃止にも影響されない）
+        await client.models.list({ limit: 1 });
+
         results.anthropic = true;
       } catch (err: any) {
         results.anthropic = err.message || 'Invalid API key';

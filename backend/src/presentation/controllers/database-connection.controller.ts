@@ -12,12 +12,18 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { IsString, IsOptional } from 'class-validator';
-import { ColumnDataType } from '@prisma/client';
 import { Client } from 'pg';
-import { createConnection } from 'mysql2/promise';
+import { createConnection, type Connection } from 'mysql2/promise';
 import { PrismaService } from '../../infrastructure/persistence/prisma/prisma.service';
 import { CryptoService } from '../../infrastructure/services/crypto.service';
 import { ProjectAccessService } from '../../infrastructure/services/project-access.service';
+import { toColumnDataType } from '../../infrastructure/services/column-data-type';
+import {
+  columnKeyUpdates,
+  IntrospectedKey,
+  MYSQL_KEYS_SQL,
+  POSTGRES_KEYS_SQL,
+} from '../../infrastructure/services/introspected-keys';
 import { CurrentUser, CurrentUserPayload } from '../decorators';
 import { ProjectScopedAccess } from '../decorators/project-scoped-access.decorator';
 import { ProjectAccessGuard } from '../guards/project-access.guard';
@@ -167,7 +173,7 @@ export class DatabaseConnectionController {
   @Post('database-connections/:id/introspect')
   @ApiOperation({
     summary:
-      'DBに接続してスキーマを取得し、テーブル/カラムをカタログにupsert（postgres/mysql）',
+      'DBに接続してスキーマを取得し、テーブル/カラム/キーをカタログにupsert（postgres/mysql）。表示名・説明は上書きしない',
   })
   async introspect(
     @CurrentUser() user: CurrentUserPayload,
@@ -198,6 +204,7 @@ export class DatabaseConnectionController {
     // BASE TABLE とそのカラムを取得（postgres / mysql 共通のフォーマットへ正規化）
     const tableNames: string[] = [];
     const columnRows: InformationSchemaColumn[] = [];
+    const keyRows: IntrospectedKey[] = [];
 
     if (connection.dialect === 'postgres') {
       // public スキーマの BASE TABLE とそのカラムを取得
@@ -228,6 +235,9 @@ export class DatabaseConnectionController {
             ORDER BY table_name, ordinal_position`,
         );
         columnRows.push(...columnsResult.rows);
+
+        const keysResult = await client.query<IntrospectedKey>(POSTGRES_KEYS_SQL);
+        keyRows.push(...keysResult.rows);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         throw new HttpException(
@@ -240,8 +250,9 @@ export class DatabaseConnectionController {
       }
     } else {
       // mysql: 現在のデータベース（DATABASE()）の BASE TABLE とそのカラムを取得
-      const conn = await createConnection(connString);
+      let conn: Connection | undefined;
       try {
+        conn = await createConnection(connString);
         const [tableRows] = await conn.query(
           `SELECT table_name AS table_name
              FROM information_schema.tables
@@ -278,6 +289,11 @@ export class DatabaseConnectionController {
             ordinal_position: Number(row.ordinal_position),
           });
         }
+
+        for (const sql of MYSQL_KEYS_SQL) {
+          const [keys] = await conn.query(sql);
+          keyRows.push(...(keys as unknown as IntrospectedKey[]));
+        }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         throw new HttpException(
@@ -286,7 +302,7 @@ export class DatabaseConnectionController {
         );
       } finally {
         // 接続は必ずクローズ
-        await conn.end();
+        await conn?.end().catch(() => undefined);
       }
     }
 
@@ -307,31 +323,30 @@ export class DatabaseConnectionController {
     }
 
     // カラムを upsert（[tableId, name]）
+    const keysByTable = columnKeyUpdates(keyRows);
     let columnCount = 0;
     for (const col of columnRows) {
       const tableId = tableIdByName.get(col.table_name);
       // BASE TABLE 以外（ビュー等）のカラムは対象テーブルが無いのでスキップ
       if (!tableId) continue;
 
-      const dataType = this.mapSqlType(col.data_type, col.column_type);
-      const isNullable = col.is_nullable === 'YES';
+      const fields = {
+        // MySQL は長さ付きの型（tinyint(1) 等）で判定する
+        dataType: toColumnDataType(col.column_type ?? col.data_type),
+        isNullable: col.is_nullable === 'YES',
+        defaultValue: col.column_default ?? undefined,
+        order: col.ordinal_position ?? 0,
+        ...keysByTable.get(col.table_name)?.get(col.column_name),
+      };
 
       await this.prisma.column.upsert({
         where: { tableId_name: { tableId, name: col.column_name } },
         create: {
           tableId,
           name: col.column_name,
-          dataType,
-          isNullable,
-          defaultValue: col.column_default ?? undefined,
-          order: col.ordinal_position ?? 0,
+          ...fields,
         },
-        update: {
-          dataType,
-          isNullable,
-          defaultValue: col.column_default ?? undefined,
-          order: col.ordinal_position ?? 0,
-        },
+        update: fields,
       });
       columnCount += 1;
     }
@@ -361,80 +376,5 @@ export class DatabaseConnectionController {
       lastIntrospectedAt: c.lastIntrospectedAt,
       createdAt: c.createdAt,
     };
-  }
-
-  /**
-   * Postgres / MySQL の information_schema.columns.data_type を ColumnDataType enum に
-   * ベストエフォートでマッピングする。
-   *
-   * @param sqlType    information_schema.columns.data_type（長さ/精度なし）
-   * @param fullType   MySQL のみ: column_type（長さ/精度付き。例: tinyint(1), char(36)）。
-   *                   tinyint(1)→BOOLEAN, char(36)→UUID の判定に使う。
-   */
-  private mapSqlType(
-    sqlType: string,
-    fullType?: string | null,
-  ): ColumnDataType {
-    const t = sqlType.toLowerCase();
-    const full = (fullType ?? '').toLowerCase();
-
-    // MySQL: tinyint(1) は慣習的に boolean
-    if (full.startsWith('tinyint(1)')) return ColumnDataType.BOOLEAN;
-
-    // MySQL: char(36) は UUID 格納に使われることが多い
-    if (full.startsWith('char(36)')) return ColumnDataType.UUID;
-
-    // uuid（postgres ネイティブ型）
-    if (t === 'uuid') return ColumnDataType.UUID;
-
-    // json / jsonb
-    if (t.includes('json')) return ColumnDataType.JSON;
-
-    // boolean（postgres bool / mysql boolean エイリアス）
-    if (t.includes('bool')) return ColumnDataType.BOOLEAN;
-
-    // 整数系（integer, smallint, bigint, int, serial,
-    //         mysql: tinyint/smallint/mediumint/bigint/int）
-    if (t.includes('int') || t.includes('serial')) {
-      return ColumnDataType.INTEGER;
-    }
-
-    // 浮動小数・数値系
-    // （numeric, decimal, real, double precision, double, float, money）
-    if (
-      t.includes('numeric') ||
-      t.includes('decimal') ||
-      t.includes('real') ||
-      t.includes('double') ||
-      t.includes('float') ||
-      t.includes('money')
-    ) {
-      return ColumnDataType.FLOAT;
-    }
-
-    // 日時系（timestamp / mysql datetime は DATETIME、date は DATE）
-    if (
-      t.includes('timestamp') ||
-      t === 'datetime' ||
-      t === 'time' ||
-      t.startsWith('time ')
-    ) {
-      return ColumnDataType.DATETIME;
-    }
-    if (t === 'date') return ColumnDataType.DATE;
-
-    // テキスト系: text 系（text/tinytext/mediumtext/longtext）は TEXT、
-    //             varchar/char 等は STRING
-    if (t.includes('text')) return ColumnDataType.TEXT;
-    if (
-      t.includes('char') ||
-      t.includes('varchar') ||
-      t.includes('character')
-    ) {
-      return ColumnDataType.STRING;
-    }
-
-    // それ以外は STRING
-    return ColumnDataType.STRING;
   }
 }

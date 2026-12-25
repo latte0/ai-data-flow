@@ -39,7 +39,8 @@ export class RoleRepositoryImpl implements RoleRepository {
   async findByProjectId(projectId: string): Promise<Role[]> {
     const data = await this.prisma.role.findMany({
       where: { projectId },
-      orderBy: { order: 'asc' },
+      // 並び順が同じロール（以前の作成分は全部 0）でも、毎回同じ順で返す
+      orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
     });
 
     return data.map((r) =>

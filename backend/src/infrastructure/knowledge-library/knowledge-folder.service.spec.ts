@@ -73,6 +73,16 @@ describe('KnowledgeFolderService', () => {
     expect(prisma.knowledgeFolder.update).not.toHaveBeenCalled();
   });
 
+  it('並び順を省いた移動では、いまの並び順を変えない', async () => {
+    prisma.knowledgeFolder.findUnique
+      .mockResolvedValueOnce({ id: 'child', projectId: 'p1', parentId: null, order: 5 })
+      .mockResolvedValueOnce({ id: 'parent', projectId: 'p1', parentId: null, order: 0 });
+
+    await service.move('p1', 'child', 'parent');
+
+    expect(prisma.knowledgeFolder.update.mock.calls[0][0].data).toEqual({ parentId: 'parent', order: undefined });
+  });
+
   it('adds the same item to multiple folders without duplicate memberships', async () => {
     prisma.knowledgeFolder.findMany.mockResolvedValue([{ id: 'f1' }, { id: 'f2' }]);
     prisma.ragDocument.count.mockResolvedValue(1);

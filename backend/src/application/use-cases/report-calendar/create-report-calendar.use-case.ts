@@ -10,6 +10,8 @@ import {
   EntityNotFoundError,
   ForbiddenError,
 } from '../../../domain';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
 
 export interface CreateReportCalendarInput {
   userId: string;
@@ -85,6 +87,7 @@ export class CreateReportCalendarUseCase {
     private readonly projectRepository: ProjectRepository,
     @Inject(ORGANIZATION_REPOSITORY)
     private readonly organizationRepository: OrganizationRepository,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(
@@ -104,6 +107,10 @@ export class CreateReportCalendarUseCase {
     if (!isMember) {
       throw new ForbiddenError('You are not a member of this organization');
     }
+
+    await assertProjectReferences(this.prisma, input.projectId, [
+      { stakeholderId: input.stakeholderId, meetingId: input.meetingId },
+    ]);
 
     // 3. ID生成
     const id = this.reportCalendarRepository.generateId();

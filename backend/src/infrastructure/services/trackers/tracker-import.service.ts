@@ -72,6 +72,8 @@ export class TrackerImportService {
       throw new Error(`トラッカー接続が見つかりません: ${connectionId}`);
     }
 
+    // 次の差分同期の起点。取得中に更新された課題を取りこぼさないよう、開始時刻を使う。
+    const startedAt = new Date();
     const credential = this.crypto.decrypt(conn.credentialEnc);
     const updatedSince =
       mode === 'incremental' && conn.lastSyncedAt
@@ -254,9 +256,13 @@ export class TrackerImportService {
     await onProgress?.(95);
 
     // ===== 4. lastSyncedAt を更新 =====
+    // 取り込めなかった課題があるときは進めない（進めると、次の差分同期の対象から外れてしまう）。
     await this.prisma.issueTrackerConnection.update({
       where: { id: connectionId },
-      data: { lastSyncedAt: new Date(), status: 'active' },
+      data: {
+        ...(result.skipped === 0 ? { lastSyncedAt: startedAt } : {}),
+        status: 'active',
+      },
     });
 
     return result;

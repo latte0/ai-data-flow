@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { EntityNotFoundError } from '../../domain';
 import { PrismaService } from '../persistence/prisma/prisma.service';
 
 export interface RegisterBlobInput {
@@ -35,6 +36,7 @@ export class AttachmentRegisterService {
       where: { projectId: input.projectId, blobUrl: input.blobUrl },
     });
     if (existing) return existing;
+    await this.assertScopeInProject(input);
 
     const id = randomUUID();
     const order = await this.prisma.attachment.count({
@@ -66,5 +68,29 @@ export class AttachmentRegisterService {
         blobUrl: input.blobUrl,
       },
     });
+  }
+
+  /** 紐づけ先（フェーズ / タスク / フロー / 情報種別）が同じプロジェクトのものか確かめる。 */
+  private async assertScopeInProject(input: RegisterBlobInput): Promise<void> {
+    const { projectId, phaseId, taskId, flowId, informationTypeId } = input;
+    const check = async (name: string, id: string, count: Promise<number>) => {
+      if ((await count) === 0) throw new EntityNotFoundError(name, id);
+    };
+    if (phaseId) {
+      await check('Phase', phaseId, this.prisma.projectPhase.count({ where: { id: phaseId, projectId } }));
+    }
+    if (taskId) {
+      await check('Task', taskId, this.prisma.task.count({ where: { id: taskId, projectId } }));
+    }
+    if (flowId) {
+      await check('BusinessFlow', flowId, this.prisma.businessFlow.count({ where: { id: flowId, projectId } }));
+    }
+    if (informationTypeId) {
+      await check(
+        'InformationType',
+        informationTypeId,
+        this.prisma.informationType.count({ where: { id: informationTypeId, projectId } }),
+      );
+    }
   }
 }

@@ -192,10 +192,11 @@ export class Risk extends BaseEntity {
         status: props.status?.trim() || null,
         note: props.note?.trim() || null,
         order: props.order ?? 0,
-        categoryId: props.categoryId ?? null,
-        subProjectId: props.subProjectId ?? null,
-        ownerStakeholderId: props.ownerStakeholderId ?? null,
-        reviewMeetingId: props.reviewMeetingId ?? null,
+        // 参照 ID の空文字は未設定として扱う（そのまま保存すると外部キー違反になる）
+        categoryId: props.categoryId || null,
+        subProjectId: props.subProjectId || null,
+        ownerStakeholderId: props.ownerStakeholderId || null,
+        reviewMeetingId: props.reviewMeetingId || null,
         probabilityScore: Risk.normalizeScore(
           props.probabilityScore,
           'Probability score',
@@ -303,16 +304,16 @@ export class Risk extends BaseEntity {
       this._state.order = props.order;
     }
     if (props.categoryId !== undefined) {
-      this._state.categoryId = props.categoryId ?? null;
+      this._state.categoryId = props.categoryId || null;
     }
     if (props.subProjectId !== undefined) {
-      this._state.subProjectId = props.subProjectId ?? null;
+      this._state.subProjectId = props.subProjectId || null;
     }
     if (props.ownerStakeholderId !== undefined) {
-      this._state.ownerStakeholderId = props.ownerStakeholderId ?? null;
+      this._state.ownerStakeholderId = props.ownerStakeholderId || null;
     }
     if (props.reviewMeetingId !== undefined) {
-      this._state.reviewMeetingId = props.reviewMeetingId ?? null;
+      this._state.reviewMeetingId = props.reviewMeetingId || null;
     }
     if (props.probabilityScore !== undefined) {
       this._state.probabilityScore = Risk.normalizeScore(

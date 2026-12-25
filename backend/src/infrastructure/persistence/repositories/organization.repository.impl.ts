@@ -22,6 +22,7 @@ export class OrganizationRepositoryImpl implements OrganizationRepository {
       name: data.name,
       slug: data.slug,
       description: data.description,
+      status: data.status,
       createdAt: data.createdAt,
       updatedAt: data.updatedAt,
     });
@@ -39,6 +40,7 @@ export class OrganizationRepositoryImpl implements OrganizationRepository {
       name: data.name,
       slug: data.slug,
       description: data.description,
+      status: data.status,
       createdAt: data.createdAt,
       updatedAt: data.updatedAt,
     });
@@ -56,6 +58,7 @@ export class OrganizationRepositoryImpl implements OrganizationRepository {
         name: m.organization.name,
         slug: m.organization.slug,
         description: m.organization.description,
+        status: m.organization.status,
         createdAt: m.organization.createdAt,
         updatedAt: m.organization.updatedAt,
       }),

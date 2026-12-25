@@ -2,7 +2,7 @@ import {
   Body, Controller, Delete, Get, HttpCode, HttpStatus, NotFoundException,
   Param, Patch, Post, Query, UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { IsIn, IsInt, IsOptional, IsString } from 'class-validator';
 import { PrismaService } from '../../infrastructure/persistence/prisma/prisma.service';
 import { ProjectAccessService } from '../../infrastructure/services/project-access.service';
@@ -84,6 +84,7 @@ export class NodeAttachmentController {
   }
 
   @Get()
+  @ApiOperation({ summary: '図のノード・矢印に付けた添付の一覧' })
   async list(
     @Param('projectId') projectId: string,
     @Query('nodeKind') nodeKind: NodeKind,
@@ -100,6 +101,7 @@ export class NodeAttachmentController {
   }
 
   @Post()
+  @ApiOperation({ summary: '登録済みの添付を図のノード・矢印に付ける' })
   async create(@Param('projectId') projectId: string, @Body() dto: CreateNodeAttachmentDto) {
     const label = await this.resolveNode(projectId, dto.nodeKind, dto.nodeId);
     // 添付は URL の projectId 配下のもののみ許可（クロステナント混入防止）。
@@ -155,6 +157,7 @@ export class NodeAttachmentByIdController {
   }
 
   @Patch(':id')
+  @ApiOperation({ summary: 'ノード添付のメモ・並び順を更新' })
   async patch(@CurrentUser() user: CurrentUserPayload, @Param('id') id: string, @Body() dto: PatchNodeAttachmentDto) {
     await this.assert(id, user, 'edit');
     const data: { order?: number; caption?: string } = {};
@@ -167,6 +170,7 @@ export class NodeAttachmentByIdController {
   }
 
   @Delete(':id')
+  @ApiOperation({ summary: '図のノードから添付を外す' })
   @HttpCode(HttpStatus.NO_CONTENT)
   async remove(@CurrentUser() user: CurrentUserPayload, @Param('id') id: string) {
     await this.assert(id, user, 'edit');

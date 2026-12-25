@@ -10,10 +10,10 @@ import {
 import {
   ApiBearerAuth,
   ApiOperation,
-  ApiProperty,
+  ApiPropertyOptional,
   ApiTags,
 } from '@nestjs/swagger';
-import { IsString, Matches, MaxLength } from 'class-validator';
+import { IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import { PromptService } from '../../infrastructure/prompts/prompt.service';
 import {
   PROMPT_ALLOWED_MODELS,
@@ -28,16 +28,24 @@ import { ProjectAccessGuard } from '../guards/project-access.guard';
 
 export class UpdatePromptSettingsDto {
   // 許可リスト外でも環境変数の既定モデルは保存できるため、確定検証は PromptService が行う
-  @ApiProperty({ enum: PROMPT_ALLOWED_MODELS, description: 'このプロンプトで使うClaudeモデル' })
+  @ApiPropertyOptional({
+    enum: PROMPT_ALLOWED_MODELS,
+    description: 'このプロンプトで使うClaudeモデル（省略時は現在のモデルのまま）',
+  })
+  @IsOptional()
   @IsString()
   @MaxLength(100)
-  model!: string;
+  model?: string;
 
-  @ApiProperty({ description: 'システムプロンプト', maxLength: PROMPT_MAX_LENGTH })
+  @ApiPropertyOptional({
+    description: 'システムプロンプト（省略時は現在の本文のまま）',
+    maxLength: PROMPT_MAX_LENGTH,
+  })
+  @IsOptional()
   @IsString()
   @Matches(/\S/u, { message: 'systemPrompt を空にはできません' })
   @MaxLength(PROMPT_MAX_LENGTH)
-  systemPrompt!: string;
+  systemPrompt?: string;
 }
 
 @ApiTags('プロンプト設定')
@@ -65,7 +73,7 @@ export class PromptSettingsController {
   }
 
   @Put(':key')
-  @ApiOperation({ summary: '指定プロンプトのモデル・本文を新しい版として保存' })
+  @ApiOperation({ summary: '指定プロンプトのモデル・本文を新しい版として保存（片方だけの変更も可）' })
   update(
     @CurrentUser() user: CurrentUserPayload,
     @Param('projectId') projectId: string,

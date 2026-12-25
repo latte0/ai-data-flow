@@ -22,6 +22,7 @@ function makePrisma() {
   const tx = {
     iproWebhookReceipt: {
       createMany: jest.fn().mockResolvedValue({ count: 1 }),
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       update: jest.fn().mockResolvedValue({}),
     },
     iproWebhookSource: { update: jest.fn().mockResolvedValue({}) },
@@ -189,6 +190,27 @@ describe('IproActivityIngestService', () => {
       ),
     ).resolves.toEqual({ duplicate: true });
     expect(d.tx.iproActivityDocument.upsert).not.toHaveBeenCalled();
+  });
+
+  it('前回失敗した受信は、再送されたらもう一度処理する', async () => {
+    const d = makePrisma();
+    d.tx.iproWebhookReceipt.createMany.mockResolvedValue({ count: 0 });
+    d.tx.iproWebhookReceipt.updateMany.mockResolvedValue({ count: 1 });
+    const service = new IproActivityIngestService(d.prisma);
+
+    await expect(
+      service.ingest(SOURCE as any, event('document.updated', { documentId: 'doc-1', title: '議事録' }) as any),
+    ).resolves.toEqual({ duplicate: false });
+
+    expect(d.tx.iproWebhookReceipt.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { projectId: 'brain-project-1', eventId: 'evt-1', status: 'error' },
+      }),
+    );
+    expect(d.tx.iproActivityDocument.upsert).toHaveBeenCalledTimes(1);
+    expect(d.tx.iproWebhookReceipt.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'processed' }) }),
+    );
   });
 
   it('does not misclassify a normalization unique conflict as a duplicate receipt', async () => {

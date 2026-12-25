@@ -66,7 +66,19 @@ export class IproActivityIngestService {
           },
           skipDuplicates: true,
         });
-        if (receipt.count === 0) return { duplicate: true };
+        if (receipt.count === 0) {
+          // 前回失敗した受信は、再送されたときにやり直す（処理済み・処理中だけを重複とみなす）。
+          // 同時に再送されても、行ロックにより status を書き換えられた1件だけが処理する。
+          const retried = await tx.iproWebhookReceipt.updateMany({
+            where: {
+              projectId: source.projectId,
+              eventId: envelope.eventId,
+              status: 'error',
+            },
+            data: { status: 'received', error: null, processedAt: null },
+          });
+          if (retried.count === 0) return { duplicate: true };
+        }
 
         if (envelope.eventType === 'chat.message.created') {
           await this.normalizeChatMessage(tx, source.projectId, envelope);

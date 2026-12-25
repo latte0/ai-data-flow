@@ -8,8 +8,10 @@ import {
   ORGANIZATION_REPOSITORY,
   EntityNotFoundError,
   ForbiddenError,
+  TaskDependencyType,
   ValidationError,
 } from '../../../domain';
+import { findDependencyCycle, isAncestorOf } from './task-graph';
 import {
   TaskDependencyOutput,
   toTaskDependencyOutput,
@@ -26,11 +28,15 @@ export interface AddTaskDependencyInput {
   successorId: string;
   /** 先行タスク */
   predecessorId: string;
+  /** 依存タイプ（省略時は FS。既にある依存なら変更なし） */
+  type?: TaskDependencyType;
+  /** ラグ（日）。負値は前倒し */
+  lagDays?: number;
 }
 
 /**
  * タスク依存関係追加ユースケース（predecessor -> successor）。
- * 自己依存・直接循環（A->B かつ B->A）を防止する。
+ * 自己依存・循環（間接を含む）・親子間の依存を防止する。既にある組なら type / lagDays を更新する。
  */
 @Injectable()
 export class AddTaskDependencyUseCase {
@@ -83,24 +89,34 @@ export class AddTaskDependencyUseCase {
       throw new EntityNotFoundError('Task', input.predecessorId);
     }
 
-    // 直接の逆向き依存があれば循環になるので拒否
-    const existing = await this.taskRepository.findDependenciesByTaskId(
-      input.successorId,
-    );
-    const reverse = existing.find(
-      (d) =>
-        d.predecessorId === input.successorId &&
-        d.successorId === input.predecessorId,
-    );
-    if (reverse) {
-      throw new ValidationError(
-        'This dependency would create a direct cycle',
-      );
+    const [tasks, dependencies] = await Promise.all([
+      this.taskRepository.findByProjectId(successor.projectId),
+      this.taskRepository.findDependenciesByProjectId(successor.projectId),
+    ]);
+
+    // 親の期間は子から決まるので、親子のあいだに依存を張ると互いに押し合って日程が定まらない。
+    const parentOf = new Map(tasks.map((t) => [t.id, t.parentId]));
+    if (
+      isAncestorOf(parentOf, predecessor.id, successor.id) ||
+      isAncestorOf(parentOf, successor.id, predecessor.id)
+    ) {
+      throw new ValidationError('親子関係にあるタスクどうしに依存は設定できません');
+    }
+
+    const cycle = findDependencyCycle(dependencies, predecessor.id, successor.id);
+    if (cycle) {
+      const titleOf = new Map(tasks.map((t) => [t.id, t.title]));
+      const path = [...cycle, successor.id].map((id) => titleOf.get(id) ?? id).join(' → ');
+      throw new ValidationError(`この依存を追加すると循環します: ${path}`);
     }
 
     const dep = await this.taskRepository.addDependency(
       input.predecessorId,
       input.successorId,
+      {
+        ...(input.type !== undefined ? { type: input.type } : {}),
+        ...(input.lagDays !== undefined ? { lagDays: input.lagDays } : {}),
+      },
     );
 
     return toTaskDependencyOutput(dep);

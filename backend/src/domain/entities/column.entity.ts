@@ -142,11 +142,23 @@ export class Column extends BaseEntity {
 
   setForeignKey(table: string | null, column: string | null): void {
     if ((table && !column) || (!table && column)) {
-      throw new ValidationError('Both foreign key table and column must be provided or neither');
+      throw new ValidationError('外部キーの参照先は、テーブルとカラムの両方を指定してください');
     }
     this._isForeignKey = !!table;
     this._foreignKeyTable = table;
     this._foreignKeyColumn = column;
+  }
+
+  updateNullable(isNullable: boolean): void {
+    this._isNullable = isNullable;
+  }
+
+  updateUnique(isUnique: boolean): void {
+    this._isUnique = isUnique;
+  }
+
+  updateDefaultValue(defaultValue: string | null): void {
+    this._defaultValue = defaultValue;
   }
 
   updateOrder(order: number): void {

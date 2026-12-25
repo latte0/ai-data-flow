@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   Post,
@@ -67,17 +68,38 @@ export class SubProjectController {
     private readonly projectAccess: ProjectAccessService,
   ) {}
 
-  /** subProjectId から所属プロジェクトを引いて edit 権限を強制する（:id 書込用） */
+  /** subProjectId から所属プロジェクトを引いて edit 権限を強制し、その projectId を返す（:id 書込用） */
   private async assertSubProjectEditAccess(
     id: string,
     principal: CurrentUserPayload,
-  ): Promise<void> {
+  ): Promise<string> {
     const row = await this.prisma.subProject.findUnique({
       where: { id },
       select: { projectId: true },
     });
     if (!row) throw new EntityNotFoundError('SubProject', id);
     await this.projectAccess.assertPrincipalAccess(principal, row.projectId, 'edit');
+    return row.projectId;
+  }
+
+  /**
+   * 親にする領域が同じプロジェクトにあり、入れ子が輪にならないことを確かめる。
+   * 輪になると、一覧の木からたどれず、削除も連鎖して全部消えてしまう。
+   */
+  private async assertParent(projectId: string, parentId: string, selfId?: string): Promise<void> {
+    const rows = await this.prisma.subProject.findMany({
+      where: { projectId },
+      select: { id: true, parentId: true },
+    });
+    const parentOf = new Map(rows.map((r) => [r.id, r.parentId]));
+    if (!parentOf.has(parentId)) throw new EntityNotFoundError('SubProject', parentId);
+    const seen = new Set<string>();
+    for (let id: string | null | undefined = parentId; id && !seen.has(id); id = parentOf.get(id)) {
+      if (id === selfId) {
+        throw new BadRequestException('領域を、自分自身やその下のサブ領域の中へは移せません');
+      }
+      seen.add(id);
+    }
   }
 
   @Get('projects/:projectId/sub-projects')
@@ -99,6 +121,7 @@ export class SubProjectController {
     @Param('projectId') projectId: string,
     @Body() dto: CreateSubProjectDto,
   ) {
+    if (dto.parentId) await this.assertParent(projectId, dto.parentId);
     const created = await this.prisma.subProject.create({
       data: {
         id: uuid(),
@@ -121,7 +144,8 @@ export class SubProjectController {
     @Param('id') id: string,
     @Body() dto: UpdateSubProjectDto,
   ) {
-    await this.assertSubProjectEditAccess(id, user);
+    const projectId = await this.assertSubProjectEditAccess(id, user);
+    if (dto.parentId) await this.assertParent(projectId, dto.parentId, id);
     const data: {
       name?: string;
       description?: string;

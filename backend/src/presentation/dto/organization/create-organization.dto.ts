@@ -42,5 +42,8 @@ export class OrganizationResponseDto {
 
   @ApiProperty({ example: '会社の説明', nullable: true })
   description: string | null;
+
+  @ApiPropertyOptional({ example: 'active', description: '稼働状態（active / suspended）。一覧でのみ返す' })
+  status?: string;
 }
 

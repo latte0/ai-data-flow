@@ -1,3 +1,4 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -27,6 +28,7 @@ export class SearchKnowledgeLibraryDto {
     const values = Array.isArray(value) ? value : [value];
     return values.flatMap((item) => String(item).split(',')).filter(Boolean);
   })
+  @ApiPropertyOptional({ enum: KnowledgeLibraryItemType, isArray: true })
   @IsArray()
   @IsEnum(KnowledgeLibraryItemType, { each: true })
   itemTypes?: KnowledgeLibraryItemType[];
@@ -47,10 +49,12 @@ export class SearchKnowledgeLibraryDto {
   @Max(100)
   limit?: number;
 
+  @ApiPropertyOptional({ enum: RagFeatureType })
   @IsOptional()
   @IsEnum(RagFeatureType)
   ragFeatureType?: RagFeatureType;
 
+  @ApiPropertyOptional({ enum: RagScopeLevel })
   @IsOptional()
   @IsEnum(RagScopeLevel)
   ragScopeLevel?: RagScopeLevel;
@@ -97,6 +101,7 @@ export class ReplaceKnowledgeItemFoldersDto {
 }
 
 export class KnowledgeFolderItemDto {
+  @ApiProperty({ enum: KnowledgeLibraryItemType })
   @IsEnum(KnowledgeLibraryItemType)
   itemType!: KnowledgeLibraryItemType;
 

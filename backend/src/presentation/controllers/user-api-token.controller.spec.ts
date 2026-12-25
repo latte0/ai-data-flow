@@ -1,4 +1,5 @@
 import { UserApiTokenController } from './user-api-token.controller';
+import { ForbiddenError } from '../../domain';
 
 describe('UserApiTokenController', () => {
   const user = { id: 'user-1', email: 'a@b.c' } as any;
@@ -25,5 +26,18 @@ describe('UserApiTokenController', () => {
     const out = await ctl.revoke(user, 'tok-1');
     expect(svc.revoke).toHaveBeenCalledWith('user-1', 'tok-1');
     expect(out).toEqual({ success: true });
+  });
+
+  it.each([
+    ['APIキー', { id: 'user-1', email: '', apiKeyId: 'k1', apiKeyRole: 'GENERAL_USER', organizationId: 'org-1' }],
+    ['会社スコープトークン', { id: 'user-1', scopeOrgId: 'org-1' }],
+    ['スコープ無しトークン', { id: 'user-1', scopeOrgId: null }],
+  ])('%s では発行・一覧・失効できない（範囲の広いトークンへの作り替え防止）', async (_label, principal) => {
+    jest.clearAllMocks();
+    await expect(ctl.create(principal as any, { name: 'x' } as any)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(ctl.list(principal as any)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(ctl.revoke(principal as any, 'tok-1')).rejects.toBeInstanceOf(ForbiddenError);
+    expect(svc.mint).not.toHaveBeenCalled();
+    expect(svc.revoke).not.toHaveBeenCalled();
   });
 });

@@ -20,6 +20,9 @@ export interface ReconstructUserProps {
   updatedAt: Date;
 }
 
+const MAX_AVATAR_URL_LENGTH = 500;
+const MAX_AVATAR_DATA_URL_LENGTH = 200_000;
+
 /**
  * ユーザーエンティティ
  * ビジネスルールをカプセル化
@@ -135,8 +138,10 @@ export class User extends BaseEntity {
    * アバターURLを変更
    */
   changeAvatarUrl(url: string | null): void {
-    if (url && url.length > 500) {
-      throw new ValidationError('Avatar URL is too long');
+    // 設定画面は選んだ画像を128pxに縮小して data URL で送る（数KB〜数十KB）。
+    const max = url?.startsWith('data:image/') ? MAX_AVATAR_DATA_URL_LENGTH : MAX_AVATAR_URL_LENGTH;
+    if (url && url.length > max) {
+      throw new ValidationError('アイコン画像が大きすぎます。小さい画像を選んでください');
     }
     this._avatarUrl = url;
     this.touch();

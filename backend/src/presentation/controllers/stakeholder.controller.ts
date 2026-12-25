@@ -405,7 +405,7 @@ export class StakeholderByIdController {
       select: { id: true, projectId: true },
     });
     if (!stakeholder) {
-      throw new NotFoundException(`Stakeholder not found: ${id}`);
+      throw new NotFoundException(`ステークホルダーが見つかりません（ID: ${id}）`);
     }
 
     // 組織メンバーシップ認可（stakeholder.projectId → project.organizationId）
@@ -414,7 +414,7 @@ export class StakeholderByIdController {
       select: { organizationId: true },
     });
     if (!project) {
-      throw new NotFoundException(`Project not found: ${stakeholder.projectId}`);
+      throw new NotFoundException(`プロジェクトが見つかりません（ID: ${stakeholder.projectId}）`);
     }
     await assertOrganizationMember(this.prisma, project.organizationId, user.id);
     // プロジェクト単位 RBAC: 担当領域の置換は書込のため edit 強制
@@ -441,7 +441,7 @@ export class StakeholderByIdController {
       for (const subProjectId of subProjectIds) {
         const projectId = found.get(subProjectId);
         if (projectId === undefined) {
-          throw new NotFoundException(`SubProject not found: ${subProjectId}`);
+          throw new NotFoundException(`領域が見つかりません（ID: ${subProjectId}）`);
         }
         if (projectId !== stakeholder.projectId) {
           throw new BadRequestException(
@@ -534,7 +534,7 @@ export class StakeholderAssignmentController {
       select: { organizationId: true },
     });
     if (!project) {
-      throw new NotFoundException(`Project not found: ${projectId}`);
+      throw new NotFoundException(`プロジェクトが見つかりません（ID: ${projectId}）`);
     }
     await assertOrganizationMember(this.prisma, project.organizationId, user.id);
 

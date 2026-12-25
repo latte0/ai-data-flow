@@ -12,26 +12,36 @@ interface Mocks {
   prisma: {
     githubConnection: { findMany: jest.Mock };
     issueTrackerConnection: { findMany: jest.Mock };
+    syncRun: { findFirst: jest.Mock };
+    backgroundJob: { findFirst: jest.Mock };
   };
   syncService: { runSync: jest.Mock };
   companyKeyService: { resolveForProject: jest.Mock };
-  jobService: { enqueue: jest.Mock };
+  jobService: { enqueue: jest.Mock; sweepStuckJobs: jest.Mock };
 }
 
-function build(trackerConnections: Record<string, unknown>[]): {
+function build(
+  trackerConnections: Record<string, unknown>[],
+  githubConnections: Record<string, unknown>[] = [],
+): {
   service: SyncSchedulerService;
   mocks: Mocks;
 } {
   const mocks: Mocks = {
     prisma: {
-      githubConnection: { findMany: jest.fn().mockResolvedValue([]) },
+      githubConnection: { findMany: jest.fn().mockResolvedValue(githubConnections) },
+      syncRun: { findFirst: jest.fn().mockResolvedValue(null) },
+      backgroundJob: { findFirst: jest.fn().mockResolvedValue(null) },
       issueTrackerConnection: {
         findMany: jest.fn().mockResolvedValue(trackerConnections),
       },
     },
     syncService: { runSync: jest.fn().mockResolvedValue(undefined) },
     companyKeyService: { resolveForProject: jest.fn().mockResolvedValue('key') },
-    jobService: { enqueue: jest.fn().mockResolvedValue(undefined) },
+    jobService: {
+      enqueue: jest.fn().mockResolvedValue(undefined),
+      sweepStuckJobs: jest.fn().mockResolvedValue({ requeued: 0, republished: 0, failed: 0 }),
+    },
   };
   const service = new SyncSchedulerService(
     mocks.prisma as never,
@@ -110,6 +120,42 @@ describe('SyncSchedulerService.runAutoSync (tracker backstop)', () => {
     const result = await service.runAutoSync();
 
     expect(mocks.jobService.enqueue).toHaveBeenCalledTimes(1);
+    expect(result.trackers.synced).toBe(1);
+  });
+});
+
+describe('SyncSchedulerService.runAutoSync の間隔', () => {
+  const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
+  const github = { id: 'gh-1', projectId: 'p1', repoFullName: 'a/b', autoSync: true, syncIntervalMinutes: 60, lastSyncedAt: minutesAgo(600) };
+  const tracker = { id: 'tr-1', provider: 'BACKLOG', projectId: 'p1', autoSync: true, syncIntervalMinutes: 60, webhookSecretEnc: null, lastSyncedAt: minutesAgo(600) };
+
+  it('GitHub: 失敗や「変更なし」でも、前回試した時刻から間隔を空ける', async () => {
+    const { service, mocks } = build([], [github]);
+    mocks.prisma.syncRun.findFirst.mockResolvedValue({ startedAt: minutesAgo(10) });
+    await expect(service.runAutoSync()).resolves.toMatchObject({ synced: 0, skipped: 1 });
+    expect(mocks.syncService.runSync).not.toHaveBeenCalled();
+
+    mocks.prisma.syncRun.findFirst.mockResolvedValue({ startedAt: minutesAgo(61) });
+    await expect(service.runAutoSync()).resolves.toMatchObject({ synced: 1, skipped: 0 });
+  });
+
+  it('トラッカー: 前回の取り込みジョブから間隔を空ける（待機中・実行中・失敗のどれでも積み増さない）', async () => {
+    const { service, mocks } = build([tracker]);
+    mocks.prisma.backgroundJob.findFirst.mockResolvedValue({ createdAt: minutesAgo(10) });
+    await expect(service.runAutoSync()).resolves.toMatchObject({ trackers: { synced: 0, skipped: 1 } });
+    expect(mocks.jobService.enqueue).not.toHaveBeenCalled();
+    expect(mocks.prisma.backgroundJob.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { type: 'TRACKER_IMPORT', projectId: 'p1', payload: { path: ['connectionId'], equals: 'tr-1' } },
+      }),
+    );
+  });
+
+  it('同期の前に、止まったジョブを片付ける。片付けに失敗しても同期は続ける', async () => {
+    const { service, mocks } = build([tracker]);
+    mocks.jobService.sweepStuckJobs.mockRejectedValue(new Error('db'));
+    const result = await service.runAutoSync();
+    expect(mocks.jobService.sweepStuckJobs).toHaveBeenCalledTimes(1);
     expect(result.trackers.synced).toBe(1);
   });
 });

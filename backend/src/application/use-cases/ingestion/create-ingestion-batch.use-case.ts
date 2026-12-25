@@ -61,6 +61,27 @@ function isArchiveFile(spec: CreateIngestionFileSpec): boolean {
 }
 
 /**
+ * client から渡された blobUrl が、このプロジェクトの取り込み領域を指すか。
+ *   - Vercel Blob … https で、パスが `/ingestion/<projectId>/` で始まる
+ *   - ディスク fallback（BlobStorage が区切りを `_` に潰す）… ファイル名が `ingestion_<projectId>_` で始まる
+ * 途中に含まれるだけでは認めない（他プロジェクトの URL に自分の ID を書き足せてしまうため）。
+ */
+export function isOwnIngestionBlobUrl(projectId: string, blobUrl: string): boolean {
+  if (/^https?:/i.test(blobUrl)) {
+    try {
+      const url = new URL(blobUrl); // `..` はここで解決される
+      return url.protocol === 'https:' && url.pathname.startsWith(`/ingestion/${projectId}/`);
+    } catch {
+      return false;
+    }
+  }
+  if (!blobUrl.startsWith('file://') && /^[a-z][a-z0-9+.-]*:/i.test(blobUrl)) return false;
+  const segments = blobUrl.replace(/^file:\/\//, '').split(/[/\\]+/);
+  if (segments.includes('..')) return false;
+  return segments[segments.length - 1].startsWith(`ingestion_${projectId}_`);
+}
+
+/**
  * 取り込みバッチ作成ユースケース。
  * ソース指定 → Batch＋File 群作成 → 各 File に Job を enqueue する。
  *   - 通常ファイル: KG_INGEST_FILE
@@ -83,7 +104,7 @@ export class CreateIngestionBatchUseCase {
 
   /**
    * client 由来の files[] を検証する（SSRF/LFI・クロスプロジェクト流出の入口防御）。
-   *   - UPLOAD: blobUrl は `ingestion/<projectId>/` を含む形のみ許可
+   *   - UPLOAD: blobUrl は当該プロジェクトの取り込み領域だけ許可（isOwnIngestionBlobUrl）
    *     （`file:///etc/passwd` や内部 URL を弾く。実体の read 側でも二重に防御）。
    *   - ATTACHMENT: sourceRef(attachmentId) が当該 projectId に属すかを検証
    *     （他プロジェクトの添付を sourceRef に詰める横取りを弾く）。
@@ -92,16 +113,9 @@ export class CreateIngestionBatchUseCase {
     projectId: string,
     files: CreateIngestionFileSpec[],
   ): Promise<void> {
-    // UPLOAD: blobUrl が当該プロジェクトの取り込み領域を指すことを要求する。
-    //   - Vercel Blob / segment 維持: `ingestion/<projectId>/` を含む
-    //   - ディスク fallback（BlobStorage が区切りを `_` に潰す）: `ingestion_<projectId>_` を含む
-    // どちらでもなければ `file:///etc/passwd` や内部 URL・他プロジェクト領域とみなして拒否。
-    const segmentForm = `ingestion/${projectId}/`;
-    const flattenedForm = `ingestion_${projectId}_`;
     for (const spec of files) {
       if (spec.sourceType === 'UPLOAD') {
-        const url = spec.blobUrl ?? '';
-        if (!url || (!url.includes(segmentForm) && !url.includes(flattenedForm))) {
+        if (!isOwnIngestionBlobUrl(projectId, spec.blobUrl ?? '')) {
           throw new ValidationError(
             `アップロードファイルの保存先が不正です（${spec.filename}）`,
           );
@@ -203,7 +217,8 @@ export class CreateIngestionBatchUseCase {
           displayName: spec.displayName ?? null,
           mimeType: spec.mimeType ?? null,
           size: spec.size ?? null,
-          blobUrl: spec.blobUrl ?? null,
+          // UPLOAD 以外の原本はサーバーが sourceRef から取得する。渡された blobUrl は未検証なので使わない。
+          blobUrl: spec.sourceType === 'UPLOAD' ? (spec.blobUrl ?? null) : null,
           isArchive: isArchiveFile(spec),
         },
         this.fileRepository.generateId(),

@@ -6,7 +6,7 @@ import { CompanyKeyService } from './company-key.service';
 import { JobService } from './job.service';
 
 /**
- * autoSync が有効な GithubConnection を定期的に同期するスケジューラ。
+ * autoSync が有効な GithubConnection を定期的に同期し、途中で止まったジョブも片付けるスケジューラ。
  * 5分ごとに走り、各コネクションの syncIntervalMinutes を尊重して間引く。
  */
 @Injectable()
@@ -42,7 +42,14 @@ export class SyncSchedulerService {
     synced: number;
     skipped: number;
     trackers: { checked: number; synced: number; skipped: number };
+    stuckJobs: { requeued: number; republished: number; failed: number } | null;
   }> {
+    // 時間のかかる同期より先に、止まったジョブを片付ける（失敗しても同期は続ける）。
+    const stuckJobs = await this.jobService.sweepStuckJobs().catch((err: unknown) => {
+      this.logger.error(`Stuck job sweep failed: ${(err as Error)?.message ?? String(err)}`);
+      return null;
+    });
+
     const connections = await this.prisma.githubConnection.findMany({
       where: { autoSync: true },
     });
@@ -53,9 +60,14 @@ export class SyncSchedulerService {
     for (const connection of connections) {
       try {
         const intervalMs = (connection.syncIntervalMinutes || 30) * 60_000;
-        const due =
-          !connection.lastSyncedAt ||
-          now - connection.lastSyncedAt.getTime() >= intervalMs;
+        // 失敗や「変更なし」では lastSyncedAt が進まないため、前回試した時刻も見る。
+        // （見ないと5分ごとに走り続け、失敗のたびに AI の料金がかかる）
+        const lastRun = await this.prisma.syncRun.findFirst({
+          where: { connectionId: connection.id },
+          orderBy: { startedAt: 'desc' },
+          select: { startedAt: true },
+        });
+        const due = this.isDue(now, intervalMs, connection.lastSyncedAt, lastRun?.startedAt);
         if (!due) {
           skipped++;
           continue;
@@ -86,7 +98,12 @@ export class SyncSchedulerService {
     }
 
     const trackers = await this.runTrackerAutoSync(now);
-    return { checked: connections.length, synced, skipped, trackers };
+    return { checked: connections.length, synced, skipped, trackers, stuckJobs };
+  }
+
+  /** 前回の成功と前回の試行の、どちらからも間隔が空いていれば true。 */
+  private isDue(now: number, intervalMs: number, ...lastTimes: (Date | null | undefined)[]): boolean {
+    return lastTimes.every((t) => !t || now - t.getTime() >= intervalMs);
   }
 
   /**
@@ -114,9 +131,17 @@ export class SyncSchedulerService {
           ? Math.max(conn.syncIntervalMinutes || 60, 1440)
           : conn.syncIntervalMinutes || 60;
         const intervalMs = effectiveIntervalMinutes * 60_000;
-        const due =
-          !conn.lastSyncedAt ||
-          now - conn.lastSyncedAt.getTime() >= intervalMs;
+        // 待機中・実行中・失敗のジョブがあるうちに、同じ取り込みを積み増さない。
+        const lastJob = await this.prisma.backgroundJob.findFirst({
+          where: {
+            type: 'TRACKER_IMPORT',
+            projectId: conn.projectId,
+            payload: { path: ['connectionId'], equals: conn.id },
+          },
+          orderBy: { createdAt: 'desc' },
+          select: { createdAt: true },
+        });
+        const due = this.isDue(now, intervalMs, conn.lastSyncedAt, lastJob?.createdAt);
         if (!due) {
           skipped++;
           continue;

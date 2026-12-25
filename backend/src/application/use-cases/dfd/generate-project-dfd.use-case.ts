@@ -8,6 +8,7 @@ import {
   DfdDiagram, DfdNode, DfdFlow,
 } from '../../../domain';
 import { DfdDiagramOutput, toDfdDiagramOutput } from './dfd.output';
+import { nextFreeY } from '../../../domain/services/free-placement';
 
 export interface GenerateProjectDfdInput { userId: string; projectId: string; }
 
@@ -75,7 +76,8 @@ export class GenerateProjectDfdUseCase {
     // 不足: 新規 BusinessFlow を FUNCTION ノードとして追加
     const dfdNodeByFlow = new Map<string, DfdNode>(existingFnByRef);
     let seq = maxSeq;
-    let posY = 80;
+    // 既にあるノードに重ねないよう、いちばん下のノードの下から並べる
+    let posY = nextFreeY(graph.nodes, 80, 120);
     for (const f of flows) {
       if (dfdNodeByFlow.has(f.id)) continue;
       seq += 1;

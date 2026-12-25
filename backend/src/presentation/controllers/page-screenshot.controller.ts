@@ -15,8 +15,10 @@ import {
   UploadedFile,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Prisma } from '@prisma/client';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiConsumes } from '@nestjs/swagger';
 import { IsString, IsOptional, IsIn, IsNumber } from 'class-validator';
+import { normalizeScreenSlug } from '../../application';
 import { PrismaService } from '../../infrastructure/persistence/prisma/prisma.service';
 import { ProjectAccessService } from '../../infrastructure/services/project-access.service';
 import { ScreenshotImportService } from '../../infrastructure/services/screenshot-import.service';
@@ -24,21 +26,13 @@ import { BlobStorageService } from '../../infrastructure/services/blob-storage.s
 import { CurrentUser, CurrentUserPayload } from '../decorators/current-user.decorator';
 import { ProjectScopedAccess } from '../decorators/project-scoped-access.decorator';
 import { ProjectAccessGuard } from '../guards/project-access.guard';
+import { decodeUploadFilename } from './upload-filename.util';
 
 const LINK_SOURCES = ['IMAGE_URL', 'FIGMA'] as const;
 type LinkSource = (typeof LINK_SOURCES)[number];
 
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024; // Vercel Functions のボディ上限対策（~4.5MB）
 const UPLOAD_OPTIONS = { limits: { fileSize: MAX_UPLOAD_BYTES } };
-
-// slug を正規化（先頭スラッシュ付与・末尾スラッシュ除去・空なら "/"）。
-function normalizeSlug(raw: string): string {
-  let s = (raw ?? '').trim();
-  if (!s) return '/';
-  if (!s.startsWith('/')) s = '/' + s;
-  if (s.length > 1) s = s.replace(/\/+$/, '');
-  return s;
-}
 
 class CreateLinkDto {
   @IsIn(LINK_SOURCES)
@@ -164,13 +158,13 @@ export class PageScreenshotController {
       throw new BadRequestException('Figma の共有URL（figma.com）を指定してください');
     }
     const order = await this.prisma.pageScreenshot.count({
-      where: { projectId, slug: normalizeSlug(dto.slug) },
+      where: { projectId, slug: normalizeScreenSlug(dto.slug) },
     });
     const row = await this.prisma.pageScreenshot.create({
       data: {
         projectId,
         source: dto.source,
-        slug: normalizeSlug(dto.slug),
+        slug: normalizeScreenSlug(dto.slug),
         caption: dto.caption?.trim() || '',
         linkUrl: url,
         order,
@@ -192,8 +186,8 @@ export class PageScreenshotController {
     if (!file.mimetype.startsWith('image/')) {
       throw new BadRequestException('画像ファイルをアップロードしてください');
     }
-    const slug = normalizeSlug(body.slug ?? '/');
-    const filename = file.originalname || 'upload.png';
+    const slug = normalizeScreenSlug(body.slug ?? '/');
+    const filename = decodeUploadFilename(file.originalname || 'upload.png');
     const key = `screenshots/${projectId}/upload/${Date.now()}-${filename}`;
     const { url } = await this.blob.save(key, file.buffer, file.mimetype);
     const order = await this.prisma.pageScreenshot.count({ where: { projectId, slug } });
@@ -232,18 +226,25 @@ export class PageScreenshotByIdController {
     @Param('id') id: string,
     @Body() dto: UpdateScreenshotDto,
   ) {
-    await this.assertAccess(id, user, 'edit');
+    const current = await this.assertAccess(id, user, 'edit');
     const data: {
       slug?: string;
       caption?: string;
       linkUrl?: string;
       order?: number;
     } = {};
-    if (dto.slug !== undefined) data.slug = normalizeSlug(dto.slug);
+    if (dto.slug !== undefined) data.slug = normalizeScreenSlug(dto.slug);
     if (dto.caption !== undefined) data.caption = dto.caption;
     if (dto.linkUrl !== undefined) data.linkUrl = dto.linkUrl;
     if (dto.order !== undefined) data.order = dto.order;
-    const updated = await this.prisma.pageScreenshot.update({ where: { id }, data });
+    const nextSlug = data.slug;
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.pageScreenshot.update({ where: { id }, data });
+      if (nextSlug !== undefined && nextSlug !== current.slug) {
+        await this.followRenamedSlug(tx, current.projectId, current.slug, nextSlug);
+      }
+      return row;
+    });
     return toResponse(updated as Row);
   }
 
@@ -258,9 +259,32 @@ export class PageScreenshotByIdController {
   private async assertAccess(id: string, principal: CurrentUserPayload, required: 'view' | 'edit') {
     const row = await this.prisma.pageScreenshot.findUnique({
       where: { id },
-      select: { projectId: true },
+      select: { projectId: true, slug: true },
     });
     if (!row) throw new NotFoundException('スクリーンショットが見つかりません');
     await this.projectAccess.assertPrincipalAccess(principal, row.projectId, required);
+    return row;
+  }
+
+  /**
+   * ページの slug が変わったら、業務フローの工程からの紐づけも新しい slug へ移す。
+   * 元の slug に別の画像が残っている間は、その画面がまだあるとみなして動かさない。
+   */
+  private async followRenamedSlug(
+    tx: Prisma.TransactionClient,
+    projectId: string,
+    from: string,
+    to: string,
+  ) {
+    if ((await tx.pageScreenshot.count({ where: { projectId, slug: from } })) > 0) return;
+    const inProject = { flow: { projectId } };
+    // 既に新しい slug も紐づいている工程では、重複になるので古い方を消すだけにする。
+    await tx.flowNodeScreen.deleteMany({
+      where: { slug: from, node: { ...inProject, screens: { some: { slug: to } } } },
+    });
+    await tx.flowNodeScreen.updateMany({
+      where: { slug: from, node: inProject },
+      data: { slug: to },
+    });
   }
 }

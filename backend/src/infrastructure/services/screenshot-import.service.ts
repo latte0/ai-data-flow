@@ -109,15 +109,13 @@ export class ScreenshotImportService {
       const filename = f.path.split('/').pop() ?? 'screenshot';
       const key = `screenshots/${connection.projectId}/${f.sha}-${filename}`;
       const { url } = await this.blob.save(key, bytes, mime);
-      const { slug, caption } = ScreenshotImportService.deriveSlugCaption(f.path);
 
       if (prev) {
+        // slug・caption はパスから決めた初期値で、パスは変わっていない。画面で直した内容を消さないよう触らない。
         await this.prisma.pageScreenshot.update({
           where: { id: prev.id },
           data: {
             connectionId: connection.id,
-            slug,
-            caption,
             fileSha: f.sha,
             blobUrl: url,
             mimeType: mime,
@@ -127,6 +125,7 @@ export class ScreenshotImportService {
         });
         updated++;
       } else {
+        const { slug, caption } = ScreenshotImportService.deriveSlugCaption(f.path);
         await this.prisma.pageScreenshot.create({
           data: {
             projectId: connection.projectId,

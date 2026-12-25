@@ -1,7 +1,13 @@
+import { EntityNotFoundError } from '../../domain';
 import { AttachmentRegisterService } from './attachment-register.service';
 
-function makePrisma(existing?: any) {
+function makePrisma(existing?: any, inProject = true) {
+  const scope = () => ({ count: jest.fn(async () => (inProject ? 1 : 0)) });
   return {
+    projectPhase: scope(),
+    task: scope(),
+    businessFlow: scope(),
+    informationType: scope(),
     attachment: {
       findFirst: jest.fn(async () => existing ?? null),
       count: jest.fn(async () => 0),
@@ -57,4 +63,14 @@ describe('AttachmentRegisterService', () => {
     expect(arg.flowId).toBe('f3');
     expect(arg.phaseId).toBeNull();
   });
+
+  it.each(['phaseId', 'taskId', 'flowId', 'informationTypeId'])(
+    '別プロジェクトの %s には紐づけない',
+    async (key) => {
+      const prisma = makePrisma(null, false);
+      const svc = new AttachmentRegisterService(prisma);
+      await expect(svc.register({ ...input, [key]: 'other' })).rejects.toThrow(EntityNotFoundError);
+      expect(prisma.attachment.create).not.toHaveBeenCalled();
+    },
+  );
 });

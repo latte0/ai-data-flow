@@ -18,7 +18,11 @@ export interface DriveFetchErrorInfo {
   userMessage: string;
 }
 
-export function classifyDriveFetchError(rawMessage: string): DriveFetchErrorInfo {
+/** @param shareWith Google 側の「共有」で招待するアカウント（分かっているとき） */
+export function classifyDriveFetchError(
+  rawMessage: string,
+  shareWith: string[] = [],
+): DriveFetchErrorInfo {
   const m = rawMessage ?? '';
 
   // 未連携 / トークン失効（再連携で解決）。
@@ -52,8 +56,9 @@ export function classifyDriveFetchError(rawMessage: string): DriveFetchErrorInfo
   if (/files\.get|（401）|（403）|（404）|not found|forbidden|permission/i.test(m)) {
     return {
       kind: 'forbidden',
-      userMessage:
-        '対象ファイルにアクセスできませんでした。連携した Google アカウントにそのファイルが共有されているか（少なくとも閲覧権限があるか）をご確認ください。',
+      userMessage: shareWith.length
+        ? `対象ファイルにアクセスできませんでした。Google でファイルの「共有」を開き、次のアカウントを「閲覧者」として追加してください: ${shareWith.join(' / ')}`
+        : '対象ファイルにアクセスできませんでした。連携した Google アカウントにそのファイルが共有されているか（少なくとも閲覧権限があるか）をご確認ください。',
     };
   }
 

@@ -9,6 +9,10 @@ import { catchError, tap } from 'rxjs/operators';
 import { PrismaService } from '../../infrastructure/persistence/prisma/prisma.service';
 import { DomainError } from '../../domain';
 import { domainErrorToStatusAndCode } from '../filters/domain-exception.filter';
+import {
+  isPrismaRequestError,
+  prismaErrorToResponse,
+} from '../filters/prisma-exception.filter';
 
 /** 記録対象の HTTP メソッド */
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -75,12 +79,28 @@ interface RequestUserLike {
   email?: string;
 }
 
-/** 全テーブルの id は @default(uuid()) なので UUID（＋念のため数値のみ）を ID とみなす */
+/** id は uuid() か cuid()（ナレッジ・取り込み系）。念のため数値のみも ID とみなす */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CUID_RE = /^c[a-z0-9]{24}$/;
 
 function isIdLike(segment: string): boolean {
-  return UUID_RE.test(segment) || /^\d+$/.test(segment);
+  return UUID_RE.test(segment) || CUID_RE.test(segment) || /^\d+$/.test(segment);
 }
+
+/**
+ * 対象ではなく「操作」を表すパスの末尾（/page-screenshots/link・/gap-items/:id/resolve など）。
+ * 履歴に操作名が対象として残らないよう、ひとつ前のリソース名を採用する。
+ */
+const ACTION_SEGMENTS = new Set([
+  'accept', 'ai-suggest', 'analyze', 'analyze-schema', 'apply', 'apply-scope-links', 'approve',
+  'auto-layout', 'baseline', 'bulk', 'cancel', 'csv', 'data-object', 'disable', 'domain-assignments',
+  'enable', 'extract', 'fetch', 'finalize', 'generate', 'generate-from-issue-tree', 'google-tabs',
+  'graph', 'import', 'import-backlog', 'import-excel-ai', 'import-from-dfd', 'import-jira',
+  'initialize', 'introspect', 'items', 'json', 'lane-height', 'link', 'link-crud', 'link-flow',
+  'merge', 'ops', 'order', 'parse', 'position', 'prepare', 'project', 'refine', 'regenerate',
+  'register-blob', 'reopen', 'reset', 'resolve', 'resume', 'retry', 'rotate', 'skip', 'sub-project',
+  'sync', 'test', 'transition', 'upload', 'upsert', 'verification',
+]);
 
 /**
  * パスセグメントから entity（対象種別）を導出する。
@@ -90,13 +110,15 @@ function isIdLike(segment: string): boolean {
  * - POST /api/tasks/:id/attachments   → attachments
  * - POST /api/business-flows/:id/annotations → annotations
  * - PUT  /api/business-flows/:id/definition  → definition
- * のようにサブリソースが正しくラベルされる。
+ * のようにサブリソースが正しくラベルされる。末尾が操作名のときは読み飛ばす
+ * （POST /api/gap-items/:id/resolve → gap-items）。
  */
-function resolveEntity(segments: string[]): string | null {
-  for (let i = segments.length - 1; i >= 0; i -= 1) {
-    if (!isIdLike(segments[i])) return segments[i];
+export function resolveEntity(segments: string[]): string | null {
+  const names = segments.filter((segment) => !isIdLike(segment));
+  for (let i = names.length - 1; i > 0; i -= 1) {
+    if (!ACTION_SEGMENTS.has(names[i])) return names[i];
   }
-  return segments[0] ?? null;
+  return names[0] ?? segments[0] ?? null;
 }
 
 /**
@@ -430,12 +452,15 @@ export class ChangeLogInterceptor implements NestInterceptor {
 
 /**
  * エラーから HTTP ステータスコードを推定する。
- * ドメイン例外は DomainExceptionFilter と同じ対応表で変換する
+ * ドメイン例外と Prisma の入力エラーは、各 ExceptionFilter と同じ対応表で変換する
  * （EntityNotFoundError → 404, ForbiddenError → 403 等）。
  */
 function resolveErrorStatus(error: unknown): number {
   if (error instanceof DomainError) {
     return domainErrorToStatusAndCode(error).status;
+  }
+  if (isPrismaRequestError(error)) {
+    return prismaErrorToResponse(error).status;
   }
   if (error && typeof error === 'object') {
     const maybe = error as { getStatus?: () => number; status?: unknown };

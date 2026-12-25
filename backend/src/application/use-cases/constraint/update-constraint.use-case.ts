@@ -13,6 +13,8 @@ import {
   ProjectAccessService,
   AccessPrincipal,
 } from '../../../infrastructure/services/project-access.service';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
 import { ConstraintOutput, toConstraintOutput } from './constraint.output';
 
 export interface UpdateConstraintInput {
@@ -40,6 +42,7 @@ export class UpdateConstraintUseCase {
     @Inject(ORGANIZATION_REPOSITORY)
     private readonly organizationRepository: OrganizationRepository,
     private readonly projectAccess: ProjectAccessService,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: UpdateConstraintInput): Promise<ConstraintOutput> {
@@ -69,6 +72,10 @@ export class UpdateConstraintUseCase {
       constraint.projectId,
       'edit',
     );
+
+    await assertProjectReferences(this.prisma, constraint.projectId, [
+      { subProjectId: input.subProjectId },
+    ]);
 
     constraint.update({
       title: input.title,

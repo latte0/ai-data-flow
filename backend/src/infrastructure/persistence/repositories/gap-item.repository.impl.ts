@@ -8,6 +8,29 @@ import {
   FindGapItemsFilters,
 } from '../../../domain';
 import { PrismaService } from '../prisma/prisma.service';
+import { ChangeTracker } from './changed-columns';
+
+function toColumns(gapItem: GapItem) {
+  return {
+    phaseId: gapItem.phaseId,
+    businessArea: gapItem.businessArea,
+    asisDescription: gapItem.asisDescription,
+    tobeDescription: gapItem.tobeDescription,
+    gapDescription: gapItem.gapDescription,
+    priority: gapItem.priority,
+    status: gapItem.status,
+    ownerName: gapItem.ownerName,
+    order: gapItem.order,
+    outOfScope: gapItem.outOfScope,
+    asisFlowId: gapItem.asisFlowId,
+    asisNodeId: gapItem.asisNodeId,
+    tobeFlowId: gapItem.tobeFlowId,
+    tobeNodeId: gapItem.tobeNodeId,
+    issueTreeId: gapItem.issueTreeId,
+  };
+}
+
+const tracker = new ChangeTracker<GapItem, ReturnType<typeof toColumns>>();
 
 /**
  * GapItem リポジトリ実装
@@ -37,7 +60,7 @@ export class GapItemRepositoryImpl implements IGapItemRepository {
     createdAt: Date;
     updatedAt: Date;
   }): GapItem {
-    return GapItem.reconstruct({
+    const gapItem = GapItem.reconstruct({
       id: data.id,
       projectId: data.projectId,
       phaseId: data.phaseId,
@@ -58,6 +81,8 @@ export class GapItemRepositoryImpl implements IGapItemRepository {
       createdAt: data.createdAt,
       updatedAt: data.updatedAt,
     });
+    tracker.loaded(gapItem, toColumns(gapItem));
+    return gapItem;
   }
 
   async findById(id: string): Promise<GapItem | null> {
@@ -81,55 +106,34 @@ export class GapItemRepositoryImpl implements IGapItemRepository {
         ...(filters?.priority ? { priority: filters.priority } : {}),
         ...(filters?.status ? { status: filters.status } : {}),
       },
-      orderBy: { order: 'asc' },
+      orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
     });
 
     return data.map((g) => this.toDomain(g));
   }
 
   async save(gapItem: GapItem): Promise<void> {
-    await this.prisma.gapItem.upsert({
-      where: { id: gapItem.id },
-      create: {
-        id: gapItem.id,
-        projectId: gapItem.projectId,
-        phaseId: gapItem.phaseId,
-        businessArea: gapItem.businessArea,
-        asisDescription: gapItem.asisDescription,
-        tobeDescription: gapItem.tobeDescription,
-        gapDescription: gapItem.gapDescription,
-        priority: gapItem.priority,
-        status: gapItem.status,
-        ownerName: gapItem.ownerName,
-        order: gapItem.order,
-        outOfScope: gapItem.outOfScope,
-        asisFlowId: gapItem.asisFlowId,
-        asisNodeId: gapItem.asisNodeId,
-        tobeFlowId: gapItem.tobeFlowId,
-        tobeNodeId: gapItem.tobeNodeId,
-        issueTreeId: gapItem.issueTreeId,
-        createdAt: gapItem.createdAt,
-        updatedAt: gapItem.updatedAt,
-      },
-      update: {
-        phaseId: gapItem.phaseId,
-        businessArea: gapItem.businessArea,
-        asisDescription: gapItem.asisDescription,
-        tobeDescription: gapItem.tobeDescription,
-        gapDescription: gapItem.gapDescription,
-        priority: gapItem.priority,
-        status: gapItem.status,
-        ownerName: gapItem.ownerName,
-        order: gapItem.order,
-        outOfScope: gapItem.outOfScope,
-        asisFlowId: gapItem.asisFlowId,
-        asisNodeId: gapItem.asisNodeId,
-        tobeFlowId: gapItem.tobeFlowId,
-        tobeNodeId: gapItem.tobeNodeId,
-        issueTreeId: gapItem.issueTreeId,
-        updatedAt: gapItem.updatedAt,
-      },
-    });
+    const columns = toColumns(gapItem);
+    const changed = tracker.changed(gapItem, columns);
+    if (changed) {
+      await this.prisma.gapItem.update({
+        where: { id: gapItem.id },
+        data: { ...changed, updatedAt: gapItem.updatedAt },
+      });
+    } else {
+      await this.prisma.gapItem.upsert({
+        where: { id: gapItem.id },
+        create: {
+          id: gapItem.id,
+          projectId: gapItem.projectId,
+          createdAt: gapItem.createdAt,
+          updatedAt: gapItem.updatedAt,
+          ...columns,
+        },
+        update: { ...columns, updatedAt: gapItem.updatedAt },
+      });
+    }
+    tracker.loaded(gapItem, columns);
   }
 
   async delete(id: string): Promise<void> {

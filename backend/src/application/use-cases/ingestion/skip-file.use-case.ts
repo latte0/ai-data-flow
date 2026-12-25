@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, forwardRef } from '@nestjs/common';
 import {
   IIngestionFileRepository,
   INGESTION_FILE_REPOSITORY,
@@ -8,6 +8,7 @@ import {
   ProjectAccessService,
   AccessPrincipal,
 } from '../../../infrastructure/services/project-access.service';
+import { KnowledgeIngestionService } from '../../../infrastructure/knowledge/knowledge-ingestion.service';
 import {
   IngestionFileOutput,
   toIngestionFileOutput,
@@ -30,6 +31,8 @@ export class SkipFileUseCase {
     @Inject(INGESTION_FILE_REPOSITORY)
     private readonly fileRepository: IIngestionFileRepository,
     private readonly projectAccess: ProjectAccessService,
+    @Inject(forwardRef(() => KnowledgeIngestionService))
+    private readonly ingestion: KnowledgeIngestionService,
   ) {}
 
   async execute(input: SkipFileInput): Promise<IngestionFileOutput> {
@@ -45,6 +48,8 @@ export class SkipFileUseCase {
 
     file.skip(input.reason ?? '手動スキップ');
     await this.fileRepository.save(file);
+    // バッチの件数・状態を集計し直す（最後の1件をスキップしたときに「実行中」のまま残さない）
+    await this.ingestion.refreshBatch(file.batchId);
 
     return toIngestionFileOutput(file);
   }

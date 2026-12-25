@@ -111,6 +111,9 @@ export interface ReconstructTaskProps {
   acceptanceCriteria: string | null;
   /** 領域（SubProject）への紐付け。null は未設定。 */
   subProjectId: string | null;
+  /** ベースライン（承認時点の計画日程）。未設定は null / 省略。 */
+  baselineStartDate?: Date | null;
+  baselineDueDate?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -234,6 +237,9 @@ export class Task extends BaseEntity {
     acceptanceCriteria: string | null = null,
     subProjectId: string | null = null,
     gapItemId: string | null = null,
+    // ベースラインは専用の操作（setBaseline）でだけ変わるため、通常の更新では触らない。
+    readonly baselineStartDate: Date | null = null,
+    readonly baselineDueDate: Date | null = null,
   ) {
     super(id, createdAt, updatedAt);
     this._projectId = projectId;
@@ -425,6 +431,8 @@ export class Task extends BaseEntity {
       props.acceptanceCriteria ?? null,
       props.subProjectId ?? null,
       props.gapItemId ?? null,
+      props.baselineStartDate ?? null,
+      props.baselineDueDate ?? null,
     );
   }
 

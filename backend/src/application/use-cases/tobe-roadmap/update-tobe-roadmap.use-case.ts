@@ -2,6 +2,8 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   ITobeRoadmapRepository,
   TOBE_ROADMAP_REPOSITORY,
+  ITobeVisionRepository,
+  TOBE_VISION_REPOSITORY,
   ProjectRepository,
   PROJECT_REPOSITORY,
   OrganizationRepository,
@@ -13,8 +15,10 @@ import {
   ProjectAccessService,
   AccessPrincipal,
 } from '../../../infrastructure/services/project-access.service';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
 import {
   TobeRoadmapOutput,
+  assertTobeRoadmapReferences,
   toTobeRoadmapOutput,
 } from './create-tobe-roadmap.use-case';
 
@@ -46,6 +50,9 @@ export class UpdateTobeRoadmapUseCase {
     @Inject(ORGANIZATION_REPOSITORY)
     private readonly organizationRepository: OrganizationRepository,
     private readonly projectAccess: ProjectAccessService,
+    @Inject(TOBE_VISION_REPOSITORY)
+    private readonly tobeVisionRepository: ITobeVisionRepository,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: UpdateTobeRoadmapInput): Promise<TobeRoadmapOutput> {
@@ -77,6 +84,13 @@ export class UpdateTobeRoadmapUseCase {
       input.principal,
       tobeRoadmap.projectId,
       'edit',
+    );
+
+    await assertTobeRoadmapReferences(
+      this.prisma,
+      this.tobeVisionRepository,
+      tobeRoadmap.projectId,
+      input,
     );
 
     // 4. ドメインロジック適用

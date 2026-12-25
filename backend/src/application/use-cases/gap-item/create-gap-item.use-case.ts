@@ -12,6 +12,8 @@ import {
   EntityNotFoundError,
   ForbiddenError,
 } from '../../../domain';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertGapReferences } from './assert-gap-references';
 
 export interface CreateGapItemInput {
   userId: string;
@@ -89,6 +91,7 @@ export class CreateGapItemUseCase {
     private readonly projectRepository: ProjectRepository,
     @Inject(ORGANIZATION_REPOSITORY)
     private readonly organizationRepository: OrganizationRepository,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: CreateGapItemInput): Promise<GapItemOutput> {
@@ -107,6 +110,17 @@ export class CreateGapItemUseCase {
       throw new ForbiddenError('You are not a member of this organization');
     }
 
+    // 2.5 紐付け先（フロー・ノード・課題ツリー等）が同じプロジェクトのものか確認
+    await assertGapReferences(this.prisma, input.projectId, input);
+
+    // 表示順の省略時は末尾に置く（全件 0 だと並びが安定しない）
+    const order =
+      input.order ??
+      (await this.gapItemRepository.findByProjectId(input.projectId)).reduce(
+        (max, g) => Math.max(max, g.order + 1),
+        0,
+      );
+
     // 3. ID生成
     const id = this.gapItemRepository.generateId();
 
@@ -121,7 +135,7 @@ export class CreateGapItemUseCase {
         gapDescription: input.gapDescription,
         priority: input.priority,
         ownerName: input.ownerName,
-        order: input.order,
+        order,
         asisFlowId: input.asisFlowId,
         asisNodeId: input.asisNodeId,
         tobeFlowId: input.tobeFlowId,

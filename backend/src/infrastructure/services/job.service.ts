@@ -361,6 +361,182 @@ export class JobService {
   }
 
   /**
+   * これより長く動きの無い RUNNING は、サーバーの時間切れ等で止まったとみなす。
+   * 関数の実行上限（backend/vercel.json の maxDuration=300秒）より十分に長くし、
+   * まだ動いているジョブを二重に実行しない。上限を延ばすときはここも見直すこと。
+   */
+  static readonly STALE_RUNNING_MS = 15 * 60 * 1000;
+  /** これより長く待機のままの QUEUED は、配信が届かなかったとみなして出し直す。 */
+  static readonly STALE_QUEUED_MS = 10 * 60 * 1000;
+  /** これより前に作られたジョブは、今さら実行せず失敗で終える（古い内容での上書き・課金を防ぐ）。 */
+  static readonly SWEEP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+  private static readonly SWEEP_LIMIT = 50;
+
+  /**
+   * 途中で止まったジョブを片付ける（定期実行 /cron/auto-sync から呼ぶ）。
+   *   - 動きの無い RUNNING … 試行回数の上限内なら待機に戻して再実行、使い切っていれば FAILED。
+   *   - 配信が届いていない QUEUED … QStash へ出し直す（二重に届いても runJob が1回だけ実行する）。
+   * QStash の無い環境では実行時間の上限が無く、動作中かどうかを判定できないので何もしない。
+   */
+  async sweepStuckJobs(
+    now: Date = new Date(),
+  ): Promise<{ requeued: number; republished: number; failed: number }> {
+    const summary = { requeued: 0, republished: 0, failed: 0 };
+    if (!this.qstash.publishEnabled) return summary;
+
+    const staleRunningBefore = new Date(now.getTime() - JobService.STALE_RUNNING_MS);
+    const running = await this.prisma.backgroundJob.findMany({
+      where: {
+        status: 'RUNNING',
+        startedAt: { lt: staleRunningBefore },
+        // 進捗の更新や処理中の生存通知でも updatedAt が進む
+        updatedAt: { lt: staleRunningBefore },
+      },
+      include: { _count: { select: { children: true } } },
+      orderBy: { updatedAt: 'asc' },
+      take: JobService.SWEEP_LIMIT,
+    });
+    const queued = await this.prisma.backgroundJob.findMany({
+      where: {
+        status: 'QUEUED',
+        updatedAt: { lt: new Date(now.getTime() - JobService.STALE_QUEUED_MS) },
+      },
+      orderBy: { updatedAt: 'asc' },
+      take: JobService.SWEEP_LIMIT,
+    });
+
+    for (const job of running) {
+      // ページの子ジョブを待っている取り込みの親は、長く RUNNING なのが正常。
+      if (job.type === 'KG_INGEST_FILE' && job._count.children > 0) continue;
+      const outcome = await this.sweepOne(job, () => this.settleStaleRunning(job, now));
+      if (outcome) summary[outcome] += 1;
+    }
+    for (const job of queued) {
+      const outcome = await this.sweepOne(job, () => this.settleStaleQueued(job, now));
+      if (outcome) summary[outcome] += 1;
+    }
+    if (summary.requeued || summary.republished || summary.failed) {
+      this.logger.warn(`Stuck jobs settled: ${JSON.stringify(summary)}`);
+    }
+    return summary;
+  }
+
+  /** 1件の失敗で残りの片付けを止めない。 */
+  private async sweepOne<T>(job: BackgroundJob, run: () => Promise<T | null>): Promise<T | null> {
+    try {
+      return await run();
+    } catch (err) {
+      this.logger.error(
+        `Failed to settle stuck job ${job.id} (${job.type}): ${(err as Error)?.message ?? String(err)}`,
+      );
+      return null;
+    }
+  }
+
+  private isTooOldToRun(job: BackgroundJob, now: Date): boolean {
+    return job.createdAt.getTime() < now.getTime() - JobService.SWEEP_MAX_AGE_MS;
+  }
+
+  private async settleStaleRunning(
+    job: BackgroundJob,
+    now: Date,
+  ): Promise<'requeued' | 'failed' | null> {
+    const reason = '処理が途中で止まったため中断しました（サーバーの実行時間の上限など）';
+    const giveUp = this.isTooOldToRun(job, now) || job.attempts + 1 >= job.maxAttempts;
+
+    const claimed = await this.prisma.$transaction(async (tx) => {
+      // 読んだときのままの行だけを奪う（直前に完了・再開していたら何もしない）。
+      const claim = await tx.backgroundJob.updateMany({
+        where: {
+          id: job.id,
+          status: 'RUNNING',
+          startedAt: job.startedAt,
+          updatedAt: job.updatedAt,
+        },
+        data: {
+          status: giveUp ? 'FAILED' : 'QUEUED',
+          attempts: { increment: 1 },
+          error: reason,
+          ...(giveUp ? { finishedAt: now } : { progress: 0, startedAt: null }),
+        },
+      });
+      if (claim.count !== 1) return false;
+      await tx.backgroundJobAttempt.updateMany({
+        where: { jobId: job.id, status: 'RUNNING' },
+        data: {
+          status: 'FAILED',
+          error: reason,
+          finishedAt: now,
+          durationMs: Math.max(0, now.getTime() - (job.startedAt ?? now).getTime()),
+        },
+      });
+      if (job.type === 'KG_INGEST_PAGE') {
+        // PROCESSING のままだと、再実行したジョブがこのページを取得できない。
+        await tx.knowledgeDocumentPage.updateMany({
+          where: { jobId: job.id, status: 'PROCESSING' },
+          data: { status: 'FAILED', attempts: { increment: 1 }, error: reason },
+        });
+      }
+      return true;
+    });
+    if (!claimed) return null;
+
+    if (giveUp) {
+      await this.afterGivingUp(job, reason, now);
+      return 'failed';
+    }
+    await this.qstash.publishJob(job.id);
+    return 'requeued';
+  }
+
+  private async settleStaleQueued(
+    job: BackgroundJob,
+    now: Date,
+  ): Promise<'republished' | 'failed' | null> {
+    const reason = '開始されないまま長時間たったため中断しました';
+    const giveUp = this.isTooOldToRun(job, now);
+    const claim = await this.prisma.backgroundJob.updateMany({
+      where: { id: job.id, status: 'QUEUED', updatedAt: job.updatedAt },
+      data: giveUp
+        ? { status: 'FAILED', error: reason, finishedAt: now }
+        : { updatedAt: now },
+    });
+    if (claim.count !== 1) return null;
+    if (giveUp) {
+      await this.afterGivingUp(job, reason, now);
+      return 'failed';
+    }
+    await this.qstash.publishJob(job.id);
+    return 'republished';
+  }
+
+  /** 失敗で確定した取り込みジョブについて、ファイル側の表示も合わせる（画面から再開できるように）。 */
+  private async afterGivingUp(job: BackgroundJob, reason: string, now: Date): Promise<void> {
+    const payload = (job.payload ?? {}) as Record<string, unknown>;
+    if (job.type === 'KG_INGEST_PAGE' && typeof payload.pageId === 'string') {
+      if (!this.isTooOldToRun(job, now)) {
+        // 残りのページは続ける（自動試行の上限に達したときと同じ扱い）。
+        await this.knowledgeIngestion.handlePageJobTerminalFailure(payload.pageId, job.id);
+        return;
+      }
+      const page = await this.prisma.knowledgeDocumentPage.findUnique({
+        where: { id: payload.pageId },
+        select: { ingestionFileId: true },
+      });
+      if (page) {
+        await this.knowledgeIngestion.failStalledFile(page.ingestionFileId, job.parentJobId, reason);
+      }
+      return;
+    }
+    if (
+      ['KG_INGEST_FILE', 'KG_EXPAND_ARCHIVE', 'KG_MERGE_INGEST_FILE'].includes(job.type) &&
+      typeof payload.fileId === 'string'
+    ) {
+      await this.knowledgeIngestion.failStalledFile(payload.fileId, job.parentJobId, reason);
+    }
+  }
+
+  /**
    * 既定の最大試行回数（新規 enqueue でモデル既定 maxAttempts を上書きしたい場合の参考値）。
    * 実際の自動リトライ上限は各 job の BackgroundJob.maxAttempts を権威として使う。
    * QStash の publishJob(retries:3) と整合させ「初回 + リトライ3回 = 4」とする。
@@ -642,18 +818,17 @@ export class JobService {
     return String(err);
   }
 
-  /** ジョブ type を許可リスト（コントローラの起票検証に使う）。 */
+  /**
+   * 利用者が ai-jobs から起票できる type の許可リスト。
+   * 取り込み（KG_*）・トラッカー・Webhook 配信は payload の id だけで対象が決まり、
+   * 起票したプロジェクトと対象の一致を確かめないため、サーバー内部からの起票に限る。
+   */
   static readonly ALLOWED_TYPES = [
     'AI_MERMAID_OBJECTMAP',
     'AI_MERMAID_FLOW',
     'AI_KPI',
     'AI_ISSUE_SUGGEST',
     'AI_RAG_SUMMARIZE',
-    // ナレッジ取り込み（1ファイル=1ジョブ）。
-    'KG_INGEST_FILE',
-    'KG_INGEST_PAGE',
-    'KG_MERGE_INGEST_FILE',
-    'KG_EXPAND_ARCHIVE',
   ] as const;
 
   static isAllowedType(type: string): boolean {
@@ -977,7 +1152,6 @@ export class JobService {
       deliveryId,
       status,
       ms: Date.now() - startedAt,
-      url: webhook.targetUrl,
     };
   }
 

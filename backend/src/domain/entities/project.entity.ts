@@ -96,6 +96,11 @@ export class Project extends BaseEntity {
     this.touch();
   }
 
+  changeSlug(slug: string): void {
+    this._slug = Slug.create(slug);
+    this.touch();
+  }
+
   changeDescription(description: string | null): void {
     this._description = description?.trim() || null;
     this.touch();

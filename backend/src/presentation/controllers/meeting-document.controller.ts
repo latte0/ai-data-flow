@@ -10,6 +10,7 @@ import {
   HttpCode,
   HttpStatus,
   BadRequestException,
+  HttpException,
   NotFoundException,
   ServiceUnavailableException,
   UseGuards,
@@ -20,6 +21,7 @@ import {
   ApiBearerAuth,
   ApiParam,
   ApiPropertyOptional,
+  ApiQuery,
 } from '@nestjs/swagger';
 import { IsString, IsOptional, IsNumber, IsIn } from 'class-validator';
 import { Prisma } from '@prisma/client';
@@ -45,7 +47,7 @@ class CreateMeetingDocumentDto {
   @IsString()
   meetingId: string;
 
-  @ApiPropertyOptional({ description: 'INTERNAL | GOOGLE_DOC' })
+  @ApiPropertyOptional({ enum: DOC_KINDS })
   @IsOptional()
   @IsIn(DOC_KINDS)
   kind?: DocKind;
@@ -163,6 +165,7 @@ export class MeetingDocumentController {
   constructor(private readonly prisma: PrismaService) {}
 
   @Get()
+  @ApiQuery({ name: 'meetingId', required: false })
   @ApiOperation({ summary: 'ミーティングドキュメント一覧（会議別フィルタ可）' })
   @ApiParam({ name: 'projectId', description: 'プロジェクトID' })
   async list(
@@ -237,7 +240,7 @@ export class MeetingDocumentByIdController {
 
   @Post(':id/fetch')
   @ApiOperation({
-    summary: 'GOOGLE_DOC の本文を Drive 連携経由で取得し DB に保存（要プロジェクトの Drive 連携）',
+    summary: 'GOOGLE_DOC の本文を Drive 連携経由で取得し DB に保存（要プロジェクトの Drive 連携、またはサービスアカウントの招待）',
   })
   @ApiParam({ name: 'id', description: 'ドキュメントID' })
   async fetch(
@@ -258,16 +261,10 @@ export class MeetingDocumentByIdController {
     let download;
     try {
       // Google ネイティブ形式は DriveService が Office 形式（docx/xlsx/pptx）へ変換して返す。
-      download = await this.drive.downloadFile(projectId, fileId);
+      download = await this.drive.downloadFile(projectId, fileId, { allowServiceAccount: true });
     } catch (e) {
       // 生エラーを握りつぶさず、原因（未連携 / 未構成 / 共有漏れ）を具体化して返す。
-      const info = classifyDriveFetchError(
-        e instanceof Error ? e.message : String(e),
-      );
-      if (info.kind === 'unconfigured') {
-        throw new ServiceUnavailableException(info.userMessage);
-      }
-      throw new BadRequestException(info.userMessage);
+      throw await this.driveFailure(projectId, e);
     }
 
     const kind = this.fileExtraction.classify(download.mimeType, download.filename);
@@ -298,7 +295,7 @@ export class MeetingDocumentByIdController {
   @Post(':id/google-tabs')
   @ApiOperation({
     summary:
-      'GOOGLE_DOC のタブ構成（Docsのタブ / Sheetsのシート）を Google から再取得してキャッシュ（要プロジェクトの Drive 連携）',
+      'GOOGLE_DOC のタブ構成（Docsのタブ / Sheetsのシート）を Google から再取得してキャッシュ（要プロジェクトの Drive 連携、またはサービスアカウントの招待）',
   })
   @ApiParam({ name: 'id', description: 'ドキュメントID' })
   async refreshGoogleTabs(
@@ -323,16 +320,10 @@ export class MeetingDocumentByIdController {
       try {
         tabs =
           type === 'document'
-            ? await this.drive.listDocumentTabs(projectId, fileId)
-            : await this.drive.listSpreadsheetSheets(projectId, fileId);
+            ? await this.drive.listDocumentTabs(projectId, fileId, { allowServiceAccount: true })
+            : await this.drive.listSpreadsheetSheets(projectId, fileId, { allowServiceAccount: true });
       } catch (e) {
-        const info = classifyDriveFetchError(
-          e instanceof Error ? e.message : String(e),
-        );
-        if (info.kind === 'unconfigured') {
-          throw new ServiceUnavailableException(info.userMessage);
-        }
-        throw new BadRequestException(info.userMessage);
+        throw await this.driveFailure(projectId, e);
       }
     }
     // スライド/Drive ファイル等（other）もタブ0件として保存し、サイドバーが再取得を繰り返さないようにする。
@@ -360,9 +351,16 @@ export class MeetingDocumentByIdController {
     if (dto.title !== undefined) data.title = dto.title;
     if (dto.googleDocUrl !== undefined) {
       data.googleDocUrl = dto.googleDocUrl;
-      // URL が変わると旧ファイルのタブ構成キャッシュは無効。クリアしてフロントに再取得させる。
-      data.googleTabsJson = Prisma.DbNull;
-      data.googleTabsAt = null;
+      if (dto.googleDocUrl !== doc.googleDocUrl) {
+        // URL が変わると、旧ファイルから取り込んだ本文とタブ構成は無効。
+        // 残すと検索や AI が、新しい URL の内容として旧ファイルの本文を読んでしまう。
+        data.fetchedContent = null;
+        data.fetchedTitle = null;
+        data.fetchedMime = null;
+        data.fetchedAt = null;
+        data.googleTabsJson = Prisma.DbNull;
+        data.googleTabsAt = null;
+      }
     }
     if (dto.order !== undefined) data.order = dto.order;
     if (dto.meetingId !== undefined) {
@@ -394,14 +392,26 @@ export class MeetingDocumentByIdController {
   }
 
   /** doc をロードして projectId を求め、明示的に認可する。 */
+  /** Google から読めなかった理由（未連携 / 未構成 / 共有漏れ）と、次にすることを利用者向けに返す。 */
+  private async driveFailure(projectId: string, error: unknown): Promise<HttpException> {
+    const accounts = await this.drive.shareAccounts(projectId);
+    const info = classifyDriveFetchError(
+      error instanceof Error ? error.message : String(error),
+      accounts.map((account) => account.email),
+    );
+    return info.kind === 'unconfigured'
+      ? new ServiceUnavailableException(info.userMessage)
+      : new BadRequestException(info.userMessage);
+  }
+
   private async assertDocAccess(
     id: string,
     principal: CurrentUserPayload,
     required: 'view' | 'edit',
-  ): Promise<{ projectId: string }> {
+  ): Promise<{ projectId: string; googleDocUrl: string | null }> {
     const doc = await this.prisma.meetingDocument.findUnique({
       where: { id },
-      select: { projectId: true },
+      select: { projectId: true, googleDocUrl: true },
     });
     if (!doc) throw new NotFoundException('ドキュメントが見つかりません');
     await this.projectAccess.assertPrincipalAccess(principal, doc.projectId, required);

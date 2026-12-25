@@ -29,6 +29,7 @@ import {
 } from '../decorators/current-user.decorator';
 import { ProjectScopedAccess } from '../decorators/project-scoped-access.decorator';
 import { ProjectAccessGuard } from '../guards/project-access.guard';
+import { assertProjectReferences } from '../../application/use-cases/assert-project-references';
 
 const BOARD_KINDS = ['ASIS', 'TOBE'] as const;
 type BoardKind = (typeof BOARD_KINDS)[number];
@@ -36,7 +37,7 @@ type BoardKind = (typeof BOARD_KINDS)[number];
 // ========== DTOs ==========
 
 class CreateBoardDto {
-  @ApiPropertyOptional({ description: 'ASIS | TOBE（後方互換・UI未使用）' })
+  @ApiPropertyOptional({ enum: BOARD_KINDS, description: '後方互換・UI未使用' })
   @IsOptional()
   @IsIn(BOARD_KINDS)
   kind?: BoardKind;
@@ -63,7 +64,7 @@ class PatchBoardDto {
   @IsString()
   title?: string;
 
-  @ApiPropertyOptional({ description: 'ASIS | TOBE（後方互換・UI未使用）' })
+  @ApiPropertyOptional({ enum: BOARD_KINDS, description: '後方互換・UI未使用' })
   @IsOptional()
   @IsIn(BOARD_KINDS)
   kind?: BoardKind;
@@ -160,6 +161,7 @@ export class ImageBoardController {
     @Param('projectId') projectId: string,
     @Body() dto: CreateBoardDto,
   ) {
+    await assertProjectReferences(this.prisma, projectId, [{ subProjectId: dto.subProjectId }]);
     const board = await this.prisma.imageBoard.create({
       data: {
         projectId,
@@ -210,7 +212,8 @@ export class ImageBoardByIdController {
     @Param('boardId') boardId: string,
     @Body() dto: PatchBoardDto,
   ) {
-    await this.assertBoardAccess(boardId, user, 'edit');
+    const projectId = await this.assertBoardAccess(boardId, user, 'edit');
+    await assertProjectReferences(this.prisma, projectId, [{ subProjectId: dto.subProjectId }]);
     const data: Prisma.ImageBoardUpdateInput = {};
     if (dto.title !== undefined) data.title = dto.title;
     if (dto.kind !== undefined) data.kind = dto.kind;
@@ -246,12 +249,12 @@ export class ImageBoardByIdController {
     await this.prisma.imageBoard.delete({ where: { id: boardId } });
   }
 
-  /** board をロードして projectId を求め、明示的に認可する。 */
+  /** board をロードして projectId を求め、明示的に認可する。その projectId を返す。 */
   private async assertBoardAccess(
     boardId: string,
     principal: CurrentUserPayload,
     required: 'view' | 'edit',
-  ): Promise<void> {
+  ): Promise<string> {
     const board = await this.prisma.imageBoard.findUnique({
       where: { id: boardId },
       select: { projectId: true },
@@ -262,5 +265,6 @@ export class ImageBoardByIdController {
       board.projectId,
       required,
     );
+    return board.projectId;
   }
 }

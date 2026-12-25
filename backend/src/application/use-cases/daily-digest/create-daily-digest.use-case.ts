@@ -60,7 +60,7 @@ export class CreateDailyDigestUseCase {
       throw new EntityAlreadyExistsError(
         'DailyDigest',
         'date',
-        `${input.date.toISOString().slice(0, 10)}（daily_digest_update で既存分を更新してください）`,
+        input.date.toISOString().slice(0, 10),
       );
     }
 

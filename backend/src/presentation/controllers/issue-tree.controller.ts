@@ -43,6 +43,7 @@ import {
   NodeRecommendationDto,
   UpdateIssueTreeRequestDto,
   AddIssueNodeRequestDto,
+  ImportIssueNodesRequestDto,
   UpdateIssueNodeRequestDto,
   SetNodeVerificationRequestDto,
   IssueNodeResponseDto,
@@ -159,8 +160,8 @@ export class IssueTreeController {
     const result = await this.createIssueTreeUseCase.execute({
       userId: user.id,
       projectId,
-      type: dto.type ?? IssueTreeTypeDto.WHY,
-      pattern: dto.pattern ?? IssueTreePatternDto.ISSUE_POINT,
+      type: dto.type,
+      pattern: dto.pattern,
       name: dto.name,
       rootQuestion: dto.rootQuestion,
       gapItemId: dto.gapItemId,
@@ -283,6 +284,33 @@ export class IssueTreeController {
       verification: result.verification as NodeVerificationDto,
       recommendation: result.recommendation as NodeRecommendationDto,
     };
+  }
+
+  @Post('issue-trees/:treeId/import')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary:
+      'ノードの一括取り込み（全件成功か全件取り消し。最上位の項目は既存ルートの子になる。' +
+      'ルートだけのツリーに最上位1件なら、そのルートを埋める）',
+  })
+  @ApiParam({ name: 'treeId', description: 'イシューツリーID' })
+  @ApiResponse({ status: 201, description: '取り込み成功（保存したノード数）' })
+  @ApiResponse({ status: 400, description: 'バリデーションエラー' })
+  @ApiResponse({ status: 403, description: '権限がありません' })
+  @ApiResponse({ status: 404, description: 'イシューツリーが見つかりません' })
+  async importNodes(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('treeId') treeId: string,
+    @Body() dto: ImportIssueNodesRequestDto,
+  ): Promise<{ count: number }> {
+    const nodes = await this.addIssueNodeUseCase.importNodes({
+      userId: user.id,
+      principal: user,
+      treeId,
+      nodes: dto.nodes.map((n) => ({ ...n, parentIndex: n.parentIndex ?? null })),
+      rootQuestion: dto.rootQuestion,
+    });
+    return { count: nodes.length };
   }
 
   @Put('issue-trees/:treeId/nodes/:nodeId')

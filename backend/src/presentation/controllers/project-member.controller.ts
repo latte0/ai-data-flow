@@ -68,9 +68,10 @@ export class ProjectMemberController {
 
   /**
    * 管理者ゲート。super-admin or org OWNER/ADMIN でなければ ForbiddenError。
+   * APIキー/トークンは、そのキー自身の会社・ロールの範囲で判定する（MCP の project_member_* が使う）。
    */
-  private async assertAdmin(projectId: string, userId: string): Promise<void> {
-    const isAdmin = await this.projectAccess.isProjectAdmin(projectId, userId);
+  private async assertAdmin(projectId: string, user: CurrentUserPayload): Promise<void> {
+    const isAdmin = await this.projectAccess.isPrincipalProjectAdmin(user, projectId);
     if (!isAdmin) {
       throw new ForbiddenError('You are not allowed to manage project members');
     }
@@ -101,7 +102,7 @@ export class ProjectMemberController {
     @Param('projectId') projectId: string,
   ): Promise<ProjectMemberRow[]> {
     const project = await this.getProjectOrThrow(projectId);
-    await this.assertAdmin(projectId, user.id);
+    await this.assertAdmin(projectId, user);
 
     // その org の全ユーザー
     const orgMembers = await this.prisma.organizationMember.findMany({
@@ -153,7 +154,7 @@ export class ProjectMemberController {
     @Body() dto: SetMemberAccessDto,
   ): Promise<{ userId: string; accessLevel: ProjectAccessLevelValue }> {
     const project = await this.getProjectOrThrow(projectId);
-    await this.assertAdmin(projectId, user.id);
+    await this.assertAdmin(projectId, user);
 
     // 対象 user が org メンバーであることを検証
     const orgMember = await this.prisma.organizationMember.findUnique({
@@ -167,7 +168,7 @@ export class ProjectMemberController {
     });
     if (!orgMember) {
       throw new ValidationError(
-        'Target user is not a member of this organization',
+        '指定したユーザーは、この会社のメンバーではありません',
       );
     }
 
@@ -193,7 +194,7 @@ export class ProjectMemberController {
     @Param('userId') targetUserId: string,
   ): Promise<{ success: boolean }> {
     await this.getProjectOrThrow(projectId);
-    await this.assertAdmin(projectId, user.id);
+    await this.assertAdmin(projectId, user);
 
     await this.prisma.projectMember.deleteMany({
       where: { projectId, userId: targetUserId },
@@ -221,10 +222,7 @@ export class ProjectMyAccessController {
     @CurrentUser() user: CurrentUserPayload,
     @Param('projectId') projectId: string,
   ): Promise<{ accessLevel: ProjectAccessLevelValue | null }> {
-    const accessLevel = await this.projectAccess.resolveProjectAccess(
-      projectId,
-      user.id,
-    );
+    const accessLevel = await this.projectAccess.resolveForPrincipal(user, projectId);
     return { accessLevel };
   }
 }

@@ -1,4 +1,4 @@
-import { IssueTree, IssueTreeType } from '../entities';
+import { IssueNode, IssueTree, IssueTreeType } from '../entities';
 
 /**
  * イシューツリーリポジトリインターフェース
@@ -18,6 +18,11 @@ export interface IIssueTreeRepository {
    * 保存
    */
   save(tree: IssueTree): Promise<void>;
+
+  /**
+   * ツリーとノードをまとめて保存（すべて成功するか、何も保存しないか）
+   */
+  saveWithNodes(tree: IssueTree, nodes: IssueNode[]): Promise<void>;
 
   /**
    * 削除

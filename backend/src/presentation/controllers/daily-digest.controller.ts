@@ -29,6 +29,7 @@ import {
   ApproveDailyDigestUseCase,
   DailyDigestOutput,
 } from '../../application';
+import { toJstDay } from '../../domain';
 import {
   CurrentUser,
   CurrentUserPayload,
@@ -36,18 +37,11 @@ import {
 import { ProjectScopedAccess } from '../decorators/project-scoped-access.decorator';
 import { ProjectAccessGuard } from '../guards/project-access.guard';
 
-/** ISO 文字列 (YYYY-MM-DD or full ISO) を Date に変換。空/未指定はそのまま返す。 */
-function toDate(value?: string | null): Date | null | undefined {
-  if (value === undefined) return undefined;
-  if (value === null || value === '') return null;
-  return new Date(value);
-}
-
 // ========== DTOs ==========
 
 class CreateDailyDigestDto {
   @ApiProperty({
-    description: '対象日（ISO文字列。1プロジェクト1日1件）',
+    description: '対象日（YYYY-MM-DD。日時を渡すと日本時間の日付になる。1プロジェクト1日1件）',
     example: '2026-09-08',
   })
   @IsDateString()
@@ -141,8 +135,8 @@ export class DailyDigestController {
     return this.getDailyDigestsUseCase.execute({
       userId: user.id,
       projectId,
-      fromDate: toDate(fromDateStr) ?? undefined,
-      toDate: toDate(toDateStr) ?? undefined,
+      fromDate: toJstDay(fromDateStr) ?? undefined,
+      toDate: toJstDay(toDateStr) ?? undefined,
     });
   }
 
@@ -168,7 +162,7 @@ export class DailyDigestController {
     return this.createDailyDigestUseCase.execute({
       userId: user.id,
       projectId,
-      date: new Date(dto.date),
+      date: toJstDay(dto.date) as Date,
       title: dto.title,
       content: dto.content,
       sources: dto.sources,

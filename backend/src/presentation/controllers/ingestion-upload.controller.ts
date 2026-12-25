@@ -25,6 +25,7 @@ import {
 } from '../decorators/current-user.decorator';
 import { ProjectScopedAccess } from '../decorators/project-scoped-access.decorator';
 import { ProjectAccessGuard } from '../guards/project-access.guard';
+import { decodeUploadFilename } from './upload-filename.util';
 
 // バッチ取り込みのアップロード上限。1ファイルあたり 50MB / 1回 50 ファイルまで。
 // 原本は Blob/ディスクに保存し、IngestionFile.blobUrl だけ DB に持つ（Attachment の 4MB 制限とは別系統）。
@@ -83,13 +84,14 @@ export class IngestionUploadController {
     const uploads: IngestionUploadResult[] = [];
     for (const file of files) {
       const mimeType = file.mimetype || 'application/octet-stream';
+      const filename = decodeUploadFilename(file.originalname);
       const saved = await this.blob.save(
-        `ingestion/${projectId}/${uuid()}-${file.originalname}`,
+        `ingestion/${projectId}/${uuid()}-${filename}`,
         file.buffer,
         mimeType,
       );
       uploads.push({
-        filename: file.originalname,
+        filename,
         blobUrl: saved.url,
         mimeType,
         size: file.size ?? file.buffer.length,

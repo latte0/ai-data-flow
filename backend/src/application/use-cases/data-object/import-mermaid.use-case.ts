@@ -27,10 +27,6 @@ export interface ImportMermaidInput {
   description?: string;
 }
 
-/** グリッド配置パラメータ（import-from-dfd と同様の単純グリッド） */
-const GRID_COLS = 4;
-const GRID_DX = 280;
-const GRID_DY = 200;
 const VALID_CARDINALITIES: ObjectMapCardinality[] = [
   'ONE_TO_ONE',
   'ONE_TO_MANY',
@@ -39,7 +35,7 @@ const VALID_CARDINALITIES: ObjectMapCardinality[] = [
 
 /**
  * Mermaid（erDiagram / classDiagram / flowchart）を AI で解析し、
- * オブジェクトを get-or-create（グリッド配置）→ 関係を名前解決して作成（冪等）。
+ * オブジェクトを get-or-create（空いている場所へ配置）→ 関係を名前解決して作成（冪等）。
  * 鍵未設定時は ValidationError（コントローラで 400 に変換）。
  */
 @Injectable()
@@ -84,10 +80,9 @@ export class ImportMermaidUseCase {
       parsed = await this.claude.generateObjectMapFromText(description!, context, apiKey, usageCtx);
     }
 
-    // 1. オブジェクトを get-or-create（グリッド配置・order 連番）
+    // 1. オブジェクトを get-or-create（配置は repo が空いている場所を選ぶ・order 連番）
     let order = await this.repo.nextOrder(input.projectId);
     const objectByName = new Map<string, DataObject>();
-    let gridIndex = 0;
 
     for (const obj of parsed.objects) {
       const name = obj?.name?.trim();
@@ -95,18 +90,13 @@ export class ImportMermaidUseCase {
       if (objectByName.has(name)) continue;
 
       const result = await this.repo.getOrCreateByName(input.projectId, name, order);
-      let object = result.object;
+      const object = result.object;
       if (result.created) {
-        // グリッド配置 + 説明を反映して保存
-        const col = gridIndex % GRID_COLS;
-        const row = Math.floor(gridIndex / GRID_COLS);
-        object.updatePosition(col * GRID_DX, row * GRID_DY);
         if (obj.description && obj.description.trim()) {
           object.updateDescription(obj.description.trim());
+          await this.repo.save(object);
         }
-        await this.repo.save(object);
         order += 1;
-        gridIndex += 1;
       }
       objectByName.set(name, object);
     }

@@ -2,7 +2,7 @@ import {
   Body, Controller, Delete, Get, HttpCode, HttpStatus, NotFoundException,
   Param, Patch, Post, Put, Query, UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   IsArray, IsIn, IsNumber, IsOptional, IsString, ValidateNested,
 } from 'class-validator';
@@ -125,6 +125,7 @@ export class DiagramElementController {
   }
 
   @Get()
+  @ApiOperation({ summary: '図に置いた画像・アイコン・テキスト・図形の一覧' })
   async list(
     @Param('projectId') projectId: string,
     @Query('diagramKind') diagramKind: (typeof DIAGRAM_KINDS)[number],
@@ -140,6 +141,7 @@ export class DiagramElementController {
   }
 
   @Post()
+  @ApiOperation({ summary: '図に画像・アイコン・テキスト・図形を置く' })
   async create(@Param('projectId') projectId: string, @Body() dto: CreateDiagramElementDto) {
     // diagramId / attachmentId が URL の projectId 配下か検証（クロステナント混入防止）。
     await this.assertDiagramInProject(projectId, dto.diagramKind, dto.diagramId);
@@ -167,6 +169,7 @@ export class DiagramElementController {
   // - 各要素を id 指定で upsert（= undo で「削除」を取り消し＝同一 id で復活、移動/リサイズも復元）。
   // attachmentId は projectId 配下に実在するもののみ採用（削除済み添付は null に落として FK エラー回避）。
   @Put('restore')
+  @ApiOperation({ summary: '図の要素をまるごと元に戻す（Undo/Redo 用）' })
   async restore(@Param('projectId') projectId: string, @Body() dto: RestoreDiagramElementsDto) {
     await this.assertDiagramInProject(projectId, dto.diagramKind, dto.diagramId);
     const attIds = dto.elements
@@ -231,6 +234,7 @@ export class DiagramElementController {
   // race を生まない）。スコープ外/別テナントの id は update 対象にならず create に回り、
   // PK 衝突時はロールバックする（クロステナント書込み不可）。
   @Post('ops')
+  @ApiOperation({ summary: '図の要素をまとめて追加・更新・削除' })
   async applyOps(@Param('projectId') projectId: string, @Body() dto: ApplyDiagramElementOpsDto) {
     await this.assertDiagramInProject(projectId, dto.diagramKind, dto.diagramId);
     const attIds = dto.ops.flatMap((o) =>
@@ -309,6 +313,7 @@ export class DiagramElementByIdController {
   }
 
   @Patch(':id')
+  @ApiOperation({ summary: '図の要素を更新' })
   async patch(
     @CurrentUser() user: CurrentUserPayload,
     @Param('id') id: string,
@@ -324,6 +329,7 @@ export class DiagramElementByIdController {
   }
 
   @Delete(':id')
+  @ApiOperation({ summary: '図の要素を削除' })
   @HttpCode(HttpStatus.NO_CONTENT)
   async remove(@CurrentUser() user: CurrentUserPayload, @Param('id') id: string) {
     await this.assert(id, user, 'edit');

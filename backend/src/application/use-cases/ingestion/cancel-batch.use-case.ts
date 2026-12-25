@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  IngestionFile,
   IIngestionBatchRepository,
   INGESTION_BATCH_REPOSITORY,
   IIngestionFileRepository,
@@ -25,7 +26,8 @@ export interface CancelBatchInput {
 /**
  * キャンセルユースケース。
  * バッチを CANCELLED にし、未実行（PENDING）のファイルを SKIPPED にする。
- * 既に実行中/完了したファイルは尊重する（途中までの成果は残す）。
+ * ページごとに処理中の PDF/PPTX も SKIPPED にして、残りのページを止める（処理済みページは残り、再開できる）。
+ * それ以外の実行中/完了したファイルは尊重する（途中までの成果は残す）。
  */
 @Injectable()
 export class CancelBatchUseCase {
@@ -50,7 +52,7 @@ export class CancelBatchUseCase {
 
     const files = await this.fileRepository.findByBatchId(batch.id);
     for (const file of files) {
-      if (file.status === 'PENDING') {
+      if (file.status === 'PENDING' || this.isExtractingPages(file)) {
         file.skip('バッチキャンセルによりスキップ');
         await this.fileRepository.save(file);
       }
@@ -64,5 +66,13 @@ export class CancelBatchUseCase {
       ...toIngestionBatchOutput(batch),
       files: updated.map((f) => toIngestionFileOutput(f)),
     };
+  }
+
+  private isExtractingPages(file: IngestionFile): boolean {
+    return (
+      file.status === 'EXTRACTING' &&
+      (/\.(pdf|pptx)$/i.test(file.filename) ||
+        /application\/pdf|presentationml\.presentation/i.test(file.mimeType ?? ''))
+    );
   }
 }

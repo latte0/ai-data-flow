@@ -17,6 +17,8 @@ export interface GetCurrentUserOutput {
   name: string | null;
   avatarUrl: string | null;
   isSuperAdmin: boolean;
+  /** パスワード設定済みか（Google連携だけのアカウントは false）。変更画面の出し分けに使う。 */
+  hasPassword: boolean;
   organizations: {
     id: string;
     name: string;
@@ -67,6 +69,7 @@ export class GetCurrentUserUseCase {
       name: user.name,
       avatarUrl: user.avatarUrl,
       isSuperAdmin: user.isSuperAdmin,
+      hasPassword: !!user.password,
       organizations: orgsWithRoles,
     };
   }

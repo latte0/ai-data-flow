@@ -12,11 +12,14 @@ import {
   ORGANIZATION_REPOSITORY,
   EntityNotFoundError,
   ForbiddenError,
+  UpdateTaskProps,
+  parseJstDay,
 } from '../../../domain';
 import {
   ProjectAccessService,
   AccessPrincipal,
 } from '../../../infrastructure/services/project-access.service';
+import { isAncestorOf } from './task-graph';
 
 export interface ImportBacklogTasksInput {
   userId: string;
@@ -34,6 +37,8 @@ export interface ImportBacklogTasksRowError {
 
 export interface ImportBacklogTasksOutput {
   created: number;
+  /** 課題キーが一致した既存タスクの更新件数。 */
+  updated: number;
   skipped: number;
   errors: ImportBacklogTasksRowError[];
 }
@@ -50,8 +55,10 @@ const MAX_IMPORT_ROWS = 2000;
  *
  * - CSV はヘッダ行（日本語）から列インデックスを動的に特定する（列順非依存）。
  * - 状態/優先度の日本語値は対応表で enum に写像し、未知値は安全な既定にフォールバックする。
+ * - 課題キーのある行は sourceKey='BACKLOG:<課題キー>' で冪等に upsert する（再取込で重複しない）。
+ *   キーのない行は照合できないため、毎回新規作成する。
  * - 親課題はキー（例: PROJ-12）で参照されるため 2 パスで解決する:
- *     1) 全行を Task として作成し「キー → 新 TaskId」マップを作る
+ *     1) 全行を Task として作成 / 更新し「キー → TaskId」マップを作る
  *     2) 親課題キーがある行は parentId を設定して更新する（自己/循環/未知キーは無視）
  */
 @Injectable()
@@ -94,7 +101,7 @@ export class ImportBacklogTasksUseCase {
     // ===== CSV パース =====
     const rows = parseCsv(input.csv);
     if (rows.length === 0) {
-      return { created: 0, skipped: 0, errors: [] };
+      return { created: 0, updated: 0, skipped: 0, errors: [] };
     }
 
     const header = rows[0];
@@ -102,6 +109,7 @@ export class ImportBacklogTasksUseCase {
     if (col.title === undefined) {
       return {
         created: 0,
+        updated: 0,
         skipped: 0,
         errors: [
           {
@@ -120,6 +128,7 @@ export class ImportBacklogTasksUseCase {
     if (dataRows.length > MAX_IMPORT_ROWS) {
       return {
         created: 0,
+        updated: 0,
         skipped: 0,
         errors: [
           {
@@ -130,118 +139,114 @@ export class ImportBacklogTasksUseCase {
       };
     }
 
-    // ===== パス1: 全行を Task 作成し、キー→新 TaskId を記録 =====
-    /** Backlog の課題キー（例: PROJ-12）→ 作成された新 Task ID */
+    // ===== パス1: 全行を作成 / 更新し、キー→TaskId を記録 =====
+    const existingTasks = await this.taskRepository.findByProjectId(input.projectId);
+    const existingBySourceKey = new Map(
+      existingTasks.flatMap((t) => (t.sourceKey ? [[t.sourceKey, t] as const] : [])),
+    );
+    /** Backlog の課題キー（例: PROJ-12）→ Task ID */
     const keyToTaskId = new Map<string, string>();
-    /** 重複が検出された課題キー（親解決対象から除外する）。 */
-    const duplicateKeys = new Set<string>();
-    /** 各データ行の作成結果（親/Epic 解決パスで使う）。スキップ行は null。 */
-    const created: Array<{
+    /** 取り込んだ行（親/Epic 解決パスで使う）。 */
+    const imported: Array<{
       rowNo: number;
       taskId: string;
-      parentKey: string | null;
-      epicKey: string | null;
-    } | null> = [];
+      parentKey: string;
+      epicKey: string;
+    }> = [];
+    let created = 0;
+    let updated = 0;
 
     for (let i = 0; i < dataRows.length; i++) {
       const rowNo = i + 1; // 1始まり（ヘッダを除くデータ行番号）
       const fields = dataRows[i];
 
       // 完全な空行（全セル空）はスキップ（エラーにしない）
-      if (fields.every((f) => f.trim() === '')) {
-        created.push(null);
-        continue;
-      }
+      if (fields.every((f) => f.trim() === '')) continue;
 
       const title = cell(fields, col.title).trim();
       if (!title) {
         errors.push({ row: rowNo, message: '件名（title）が空のためスキップしました' });
-        created.push(null);
         continue;
       }
 
       try {
-        const id = this.taskRepository.generateId();
-        const task = Task.create(
-          {
-            projectId: input.projectId,
-            title,
-            description: optional(cell(fields, col.description)),
-            status: mapStatus(cell(fields, col.status)),
-            priority: mapPriority(cell(fields, col.priority)),
-            issueType: mapIssueType(cell(fields, col.issueType)),
-            storyPoints: parseStoryPoints(cell(fields, col.storyPoints)),
-            sprint: optional(cell(fields, col.sprint)),
-            assigneeName: optional(cell(fields, col.assigneeName)),
-            startDate: parseDate(cell(fields, col.startDate)),
-            dueDate: parseDate(cell(fields, col.dueDate)),
-            estimatedHours: parseHours(cell(fields, col.estimatedHours)),
-            actualHours: parseHours(cell(fields, col.actualHours)),
-            category: optional(cell(fields, col.category)),
-            milestone: optional(cell(fields, col.milestone)),
-          },
-          id,
-        );
+        const key = cell(fields, col.key).trim();
+        const sourceKey = key ? `BACKLOG:${key}` : null;
+        const existing = sourceKey ? existingBySourceKey.get(sourceKey) : undefined;
+        let task: Task;
+        if (existing) {
+          task = existing;
+          task.update(buildUpdateProps(fields, col, title));
+        } else {
+          task = Task.create(
+            {
+              projectId: input.projectId,
+              sourceKey,
+              title,
+              description: optional(cell(fields, col.description)),
+              status: mapStatus(cell(fields, col.status)),
+              priority: mapPriority(cell(fields, col.priority)),
+              issueType: mapIssueType(cell(fields, col.issueType)),
+              storyPoints: parseStoryPoints(cell(fields, col.storyPoints)),
+              sprint: optional(cell(fields, col.sprint)),
+              assigneeName: optional(cell(fields, col.assigneeName)),
+              startDate: parseJstDay(cell(fields, col.startDate)),
+              dueDate: parseJstDay(cell(fields, col.dueDate)),
+              estimatedHours: parseHours(cell(fields, col.estimatedHours)),
+              actualHours: parseHours(cell(fields, col.actualHours)),
+              category: optional(cell(fields, col.category)),
+              milestone: optional(cell(fields, col.milestone)),
+            },
+            this.taskRepository.generateId(),
+          );
+        }
         await this.taskRepository.save(task);
 
-        const key = cell(fields, col.key).trim();
-        if (key) {
-          // Backlog の課題キーは本来一意。重複（複数プロジェクトの連結貼付・
-          // 編集ミス・別名ヘッダの二重取得 等）を検出し、親解決の誤紐付け
-          // （後勝ち上書き）を防ぐ。最初の出現を採用し、以降は親解決の対象外とする。
-          if (keyToTaskId.has(key)) {
-            errors.push({
-              row: rowNo,
-              message: `課題キー「${key}」が重複しています。この行は親課題キーの解決対象から除外しました（タスク自体は作成済み）`,
-            });
-            duplicateKeys.add(key);
-          } else {
-            keyToTaskId.set(key, id);
-          }
+        if (key && keyToTaskId.has(key)) {
+          // 課題キーは本来一意。連結貼付などで重なったときは 1 件にまとめて知らせる。
+          errors.push({
+            row: rowNo,
+            message: `課題キー「${key}」が重複しています。前の行と同じタスクとして、この行の内容で上書きしました`,
+          });
+        } else if (existing) {
+          updated++;
+        } else {
+          created++;
         }
-        const parentKey = cell(fields, col.parentKey).trim();
-        const epicKey = cell(fields, col.epicKey).trim();
-        created.push({
+        if (sourceKey) {
+          existingBySourceKey.set(sourceKey, task);
+          keyToTaskId.set(key, task.id);
+        }
+        imported.push({
           rowNo,
-          taskId: id,
-          parentKey: parentKey || null,
-          epicKey: epicKey || null,
+          taskId: task.id,
+          parentKey: cell(fields, col.parentKey).trim(),
+          epicKey: cell(fields, col.epicKey).trim(),
         });
       } catch (e) {
         errors.push({
           row: rowNo,
           message: (e as Error)?.message ?? String(e),
         });
-        created.push(null);
       }
     }
 
     // ===== パス2: 親課題キーを解決して parentId を設定 =====
     //
     // 循環防止: parentId グラフはコードベース全体で「循環なし」を前提とする
-    // （UpdateTaskUseCase.wouldCreateCycle / rollupAncestorDates 等）。取込経路だけが
-    // この不変条件を破らないよう、確定済みの親リンク（childTaskId -> parentTaskId）の
-    // 上で祖先を辿り、循環を作るリンクは適用せずエラー行として記録する。
-    // 直接自己参照だけでなく推移的循環（A→B, B→A）も弾く。
-    const appliedParent = new Map<string, string>(); // childTaskId -> parentTaskId（確定分）
-    for (const entry of created) {
-      if (!entry || !entry.parentKey) continue;
+    // （UpdateTaskUseCase.wouldCreateCycle / rollupAncestorDates 等）。既存タスクは画面で
+    // 親子を付け替えられているかもしれないので、現在の親リンクも含めた上で祖先を辿り、
+    // 循環を作るリンクは適用せずエラー行として記録する。
+    const parentOf = new Map(existingTasks.map((t) => [t.id, t.parentId]));
+    for (const entry of imported) {
+      if (!entry.parentKey) continue;
       const parentId = keyToTaskId.get(entry.parentKey);
-      // 未知キー / 重複キー（曖昧）/ 自己参照は無視（親なしのまま）
+      // 未知キー / 自己参照は無視（親は変えない）
       if (!parentId || parentId === entry.taskId) continue;
-      if (duplicateKeys.has(entry.parentKey)) {
+      if (isAncestorOf(parentOf, entry.taskId, parentId)) {
         errors.push({
           row: entry.rowNo,
-          message: `親課題キー「${entry.parentKey}」が重複しており紐付け先が一意に定まらないため、親なしにしました`,
-        });
-        continue;
-      }
-
-      // 確定済みリンク上で parentId の祖先を辿り、entry.taskId に到達するなら循環。
-      if (wouldFormCycle(appliedParent, entry.taskId, parentId)) {
-        errors.push({
-          row: entry.rowNo,
-          message: `親課題「${entry.parentKey}」を設定すると循環参照になるため、親なしにしました`,
+          message: `親課題「${entry.parentKey}」を設定すると循環参照になるため、親を変更しませんでした`,
         });
         continue;
       }
@@ -251,7 +256,7 @@ export class ImportBacklogTasksUseCase {
         if (!task) continue;
         task.reparent(parentId);
         await this.taskRepository.save(task);
-        appliedParent.set(entry.taskId, parentId);
+        parentOf.set(entry.taskId, parentId);
       } catch (e) {
         errors.push({
           row: entry.rowNo,
@@ -261,18 +266,11 @@ export class ImportBacklogTasksUseCase {
     }
 
     // ===== パス3: Epic Link キーを解決して epicId を設定 =====
-    // 親課題（parentId）とは別系統の自己FK。未知キー/重複キー/自己参照は安全側で無視。
-    for (const entry of created) {
-      if (!entry || !entry.epicKey) continue;
+    // 親課題（parentId）とは別系統の自己FK。未知キー/自己参照は安全側で無視。
+    for (const entry of imported) {
+      if (!entry.epicKey) continue;
       const epicId = keyToTaskId.get(entry.epicKey);
       if (!epicId || epicId === entry.taskId) continue;
-      if (duplicateKeys.has(entry.epicKey)) {
-        errors.push({
-          row: entry.rowNo,
-          message: `Epic キー「${entry.epicKey}」が重複しており紐付け先が一意に定まらないため、Epic なしにしました`,
-        });
-        continue;
-      }
       try {
         const task = await this.taskRepository.findById(entry.taskId);
         if (!task) continue;
@@ -286,9 +284,7 @@ export class ImportBacklogTasksUseCase {
       }
     }
 
-    const createdCount = created.filter((c) => c !== null).length;
-    const skippedCount = dataRows.length - createdCount;
-    return { created: createdCount, skipped: skippedCount, errors };
+    return { created, updated, skipped: dataRows.length - created - updated, errors };
   }
 }
 
@@ -478,6 +474,37 @@ function optional(value: string): string | null {
   return t === '' ? null : t;
 }
 
+/**
+ * 既存タスクの更新用 props。CSV に列があり、セルが空でない項目だけを含める
+ * （列なし・空セル・読み取れない値で、画面で入れた内容を消さない）。
+ */
+function buildUpdateProps(
+  fields: string[],
+  col: ColumnIndex,
+  title: string,
+): UpdateTaskProps {
+  const read = <T>(index: number | undefined, parse: (raw: string) => T | null): T | undefined => {
+    const raw = cell(fields, index);
+    return raw.trim() === '' ? undefined : (parse(raw) ?? undefined);
+  };
+  return {
+    title,
+    description: read(col.description, optional),
+    status: read(col.status, mapStatus),
+    priority: read(col.priority, mapPriority),
+    issueType: read(col.issueType, mapIssueType),
+    storyPoints: read(col.storyPoints, parseStoryPoints),
+    sprint: read(col.sprint, optional),
+    assigneeName: read(col.assigneeName, optional),
+    startDate: read(col.startDate, parseJstDay),
+    dueDate: read(col.dueDate, parseJstDay),
+    estimatedHours: read(col.estimatedHours, parseHours),
+    actualHours: read(col.actualHours, parseHours),
+    category: read(col.category, optional),
+    milestone: read(col.milestone, optional),
+  };
+}
+
 // ========== enum 対応表 ==========
 
 /**
@@ -547,20 +574,6 @@ export function mapIssueType(raw: string): TaskIssueType {
 }
 
 // ========== 値パーサ ==========
-
-/**
- * 日付文字列を Date に変換。空や不正値は null。
- * Backlog は 'YYYY/MM/DD' or 'YYYY-MM-DD'（時刻付きもあり）で出力する。
- */
-function parseDate(raw: string): Date | null {
-  const v = (raw ?? '').trim();
-  if (!v) return null;
-  // YYYY/MM/DD → YYYY-MM-DD に正規化（Date のパース安定化）
-  const normalized = v.replace(/\//g, '-');
-  const d = new Date(normalized);
-  if (Number.isNaN(d.getTime())) return null;
-  return d;
-}
 
 /** 工数文字列を数値に変換。空や不正値は null。負値は 0 に丸めず null とする。 */
 function parseHours(raw: string): number | null {

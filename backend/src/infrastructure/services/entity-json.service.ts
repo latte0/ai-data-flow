@@ -1,7 +1,14 @@
-import { Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../persistence/prisma/prisma.service';
+import { deleteGeneratedDfdNodes } from '../persistence/generated-dfd-nodes';
+import { nextFreeSlot } from '../../domain/services/free-placement';
+import { normalizeNodeScreens } from '../../application/use-cases/flow-graph/screen-slug';
 
 /**
  * 単一エンティティ（業務フロー / DFD / イシューツリー）の「丸ごと自己完結 JSON」I/O。
@@ -11,13 +18,14 @@ import { PrismaService } from '../persistence/prisma/prisma.service';
  *           self-contained な Bundle として返す。名前参照（role / informationType /
  *           dataObject）は ID ではなく「名前」で返す（プロジェクトを跨いでも意味が保てる）。
  *  - upsert: Bundle を受け取り、対象の子（nodes/edges/定義/注釈/info リンク）を
- *           **丸ごと削除 → localId 参照で作り直す**（トランザクション）。
- *           localId→新規 DB uuid のマップで内部 FK を解決する。
+ *           **Bundle の内容に合わせる**（トランザクション）。Bundle に無い要素は削除する。
  *
  * localId の方針:
  *  - 入力 Bundle の localId はクライアント内ローカルな識別子（既存 DB id でも、t1/n1 等の
- *    任意文字列でも可）。再構築時に全要素へ新規 uuid を採番し、localId→uuid で内部参照を解決。
- *  - これにより「get した JSON をそのまま編集して PUT」しても、ID 衝突や残骸が出ない。
+ *    任意文字列でも可）。**置換先にある要素の id と一致すればその行を更新**し、それ以外は
+ *    新規 uuid を採番して、localId→uuid で内部参照を解決する。
+ *  - id を保つのは、Bundle に含まれないデータ（CRUD・GAP・タスク・IF定義・添付など）が
+ *    「get した JSON をそのまま編集して PUT」しただけで外れたり消えたりしないようにするため。
  *
  * 名前参照の解決方針（role / informationType / dataObject）:
  *  - すべて **get-or-create by name**（プロジェクトスコープ、@@unique(projectId,name) を利用）。
@@ -55,6 +63,10 @@ export interface FlowBundleFlow {
 export interface FlowBundleNode {
   localId: string;
   label: string;
+  /** 説明。キーが無ければ既存の値を残す（この項目を知らない古い JSON で消さないため） */
+  description?: string | null;
+  /** この工程で使う画面。キーが無ければ既存の紐づけを残す。[] で全解除 */
+  screens?: Array<{ slug: string; label?: string | null }>;
   type?: string; // FlowNodeType。既定 PROCESS
   /** スイムレーン担当ロール（名前参照, get-or-create） */
   roleName?: string | null;
@@ -76,6 +88,8 @@ export interface FlowBundleNode {
 }
 
 export interface FlowBundleEdge {
+  /** 矢印の id。置換先の矢印と一致すれば更新し、IF定義・API の紐づけを保つ。省略時は作り直す */
+  localId?: string;
   sourceLocalId: string;
   targetLocalId: string;
   label?: string | null;
@@ -150,7 +164,7 @@ export interface DfdBundleNode {
   /**
    * 自動生成 FUNCTION ノードが参照する BusinessFlow ID（第1レベル DFD）。
    * generate-project-dfd が refFlowId で冪等突合するため、get→PUT で保持する。
-   * （BusinessFlow への onDelete:SetNull の弱 FK。存在しない ID は保存時に解決不能で SetNull になる）
+   * （BusinessFlow への外部キー。このプロジェクトに無い ID は書き込み前に null にする）
    */
   refFlowId?: string | null;
   /**
@@ -247,6 +261,7 @@ export class EntityJsonService {
           orderBy: { createdAt: 'asc' },
           include: {
             role: { select: { name: true } },
+            screens: { orderBy: { order: 'asc' } },
             informationLinks: {
               orderBy: { order: 'asc' },
               include: { informationType: { select: { name: true } } },
@@ -265,6 +280,8 @@ export class EntityJsonService {
     const nodes: FlowBundleNode[] = flow.nodes.map((n) => ({
       localId: n.id,
       label: n.label,
+      description: n.description,
+      screens: n.screens.map((s) => ({ slug: s.slug, label: s.label })),
       type: n.type,
       roleName: n.role?.name ?? null,
       childFlowId: n.childFlowId ?? null,
@@ -280,6 +297,7 @@ export class EntityJsonService {
     }));
 
     const edges: FlowBundleEdge[] = flow.edges.map((e) => ({
+      localId: e.id,
       sourceLocalId: e.sourceNodeId,
       targetLocalId: e.targetNodeId,
       label: e.label,
@@ -369,10 +387,11 @@ export class EntityJsonService {
   async createFlowFromBundle(
     projectId: string,
     bundle: FlowBundle,
-  ): Promise<{ flowId: string }> {
-    this.assertVersion(bundle?.version, 'FlowBundle');
+  ): Promise<{ flowId: string; warnings: string[] }> {
+    this.assertVersion(bundle?.version, '業務フロー');
+    this.assertArrays(bundle, ['nodes', 'edges'], ['annotations', 'nodeInformationLinks']);
     const newFlowId = randomUUID();
-    await this.prisma.$transaction(
+    const warnings = await this.prisma.$transaction(
       async (tx) => {
         // 所属サブ領域/フォルダの round-trip 復元（名前 or id で解決。無ければ未設定）。
         const subProjectId = await this.resolveSubProjectIdByName(
@@ -401,21 +420,28 @@ export class EntityJsonService {
         return this.rebuildFlowChildren(tx, projectId, newFlowId, bundle);
       },
       { timeout: 120_000, maxWait: 20_000 },
-    ).then((warnings) => this.logBundleWarnings('createFlowFromBundle', newFlowId, warnings));
-    return { flowId: newFlowId };
+    );
+    this.logBundleWarnings('createFlowFromBundle', newFlowId, warnings);
+    return { flowId: newFlowId, warnings };
   }
 
   /**
    * 既存業務フローの中身を Bundle で丸ごと置換。flow メタ（name/kind/...）も更新する。
-   * 子（nodes/edges/定義/注釈/info リンク）は全削除 → localId 参照で作り直し。
+   * ノードと矢印は localId が既存の id と一致すれば更新、Bundle に無いものは削除。
+   * 定義/注釈/info リンクは作り直し。
+   * @returns 取り込めなかった紐づけの説明
    */
-  async replaceFlowFromBundle(flowId: string, bundle: FlowBundle): Promise<void> {
-    this.assertVersion(bundle?.version, 'FlowBundle');
+  async replaceFlowFromBundle(
+    flowId: string,
+    bundle: FlowBundle,
+  ): Promise<{ warnings: string[] }> {
+    this.assertVersion(bundle?.version, '業務フロー');
+    this.assertArrays(bundle, ['nodes', 'edges'], ['annotations', 'nodeInformationLinks']);
     const flow = await this.prisma.businessFlow.findUnique({
       where: { id: flowId },
       select: { projectId: true },
     });
-    if (!flow) throw new Error(`BusinessFlow not found: ${flowId}`);
+    if (!flow) throw new NotFoundException('業務フローが見つかりません');
     const projectId = flow.projectId;
 
     const warnings = await this.prisma.$transaction(
@@ -457,24 +483,56 @@ export class EntityJsonService {
           },
         });
 
-        // 子を全削除（edge → node 順で FK 整合。definition/annotation/infoLink は Cascade だが明示削除）。
+        // Bundle に残っているノード・矢印は行を保ち、無くなったものだけ削除する。
+        const nodes = await tx.flowNode.findMany({
+          where: { flowId },
+          select: { id: true },
+        });
+        const edges = await tx.flowEdge.findMany({
+          where: { flowId },
+          select: { id: true },
+        });
+        const keep = {
+          nodes: this.keptIds(bundle.nodes, nodes),
+          edges: this.keptIds(bundle.edges, edges),
+        };
+        const goneNodes = nodes.map((n) => n.id).filter((id) => !keep.nodes.has(id));
+        await tx.flowEdge.deleteMany({
+          where: { flowId, id: { notIn: [...keep.edges] } },
+        });
+        await deleteGeneratedDfdNodes(tx, { nodeIds: goneNodes });
+        await tx.flowNode.deleteMany({ where: { id: { in: goneNodes } } });
+        // childFlowId は @unique。付け替えの途中でぶつからないよう先に外す。
+        await tx.flowNode.updateMany({ where: { flowId }, data: { childFlowId: null } });
+
         await tx.nodeInformationLink.deleteMany({
           where: { node: { flowId } },
         });
-        await tx.flowEdge.deleteMany({ where: { flowId } });
-        await tx.flowNode.deleteMany({ where: { flowId } });
         await tx.flowAnnotation.deleteMany({ where: { flowId } });
         await tx.flowDefinition.deleteMany({ where: { flowId } });
 
-        return this.rebuildFlowChildren(tx, projectId, flowId, bundle);
+        return this.rebuildFlowChildren(tx, projectId, flowId, bundle, keep);
       },
       { timeout: 120_000, maxWait: 20_000 },
     );
     this.logBundleWarnings('replaceFlowFromBundle', flowId, warnings);
+    return { warnings };
+  }
+
+  /** Bundle の localId のうち、置換先に実在する id。 */
+  private keptIds(
+    items: Array<{ localId?: string }> | undefined,
+    existing: Array<{ id: string }>,
+  ): Set<string> {
+    const ids = new Set(existing.map((e) => e.id));
+    return new Set(
+      (items ?? []).flatMap((i) => (i.localId && ids.has(i.localId) ? [i.localId] : [])),
+    );
   }
 
   /**
-   * flow の子要素を localId 参照で作り直す共通処理（create / replace 双方で使用）。
+   * flow の子要素を localId 参照で書き込む共通処理（create / replace 双方で使用）。
+   * keep に含まれる id のノード・矢印は更新し、それ以外は新しい id で作る。
    * @returns 取り込み中に発生した警告（childFlowId 衝突による null 化など。取り込み自体は成功）。
    */
   private async rebuildFlowChildren(
@@ -482,15 +540,30 @@ export class EntityJsonService {
     projectId: string,
     flowId: string,
     bundle: FlowBundle,
+    keep: { nodes: Set<string>; edges: Set<string> } = {
+      nodes: new Set(),
+      edges: new Set(),
+    },
   ): Promise<string[]> {
     const warnings: string[] = [];
+    const childFlowIds = (bundle.nodes ?? []).flatMap((n) => n.childFlowId ?? []);
+    const liveFlows = new Set(
+      (
+        await tx.businessFlow.findMany({
+          where: { id: { in: childFlowIds }, projectId },
+          select: { id: true },
+        })
+      ).map((f) => f.id),
+    );
+    const usedChildFlows = new Set<string>();
     // ---- nodes（localId→新 uuid, roleName→roleId）----
     const nodeIdMap = new Map<string, string>();
     const roleCache = new Map<string, string>();
     for (const n of bundle.nodes ?? []) {
-      if (!n.localId) continue;
-      const newId = randomUUID();
-      nodeIdMap.set(n.localId, newId);
+      if (!n.localId || nodeIdMap.has(n.localId)) continue;
+      const kept = keep.nodes.has(n.localId);
+      const nodeId = kept ? n.localId : randomUUID();
+      nodeIdMap.set(n.localId, nodeId);
       const roleId = await this.resolveRoleIdByName(
         tx,
         projectId,
@@ -501,39 +574,52 @@ export class EntityJsonService {
       // 旧ノード（別フロー）が同じ childFlowId を保持していると P2002 で全 tx ロールバック
       // になる。衝突時は childFlowId を null 化して取り込み自体は成功させ、warnings に積む。
       let childFlowId = n.childFlowId ?? null;
-      if (childFlowId) {
+      const dropChild = (reason: string) => {
+        warnings.push(`ノード「${n.label || n.localId}」: ${reason}ため、詳細フローへのリンクを外しました`);
+        childFlowId = null;
+      };
+      if (childFlowId && !liveFlows.has(childFlowId)) {
+        dropChild('詳細フローがこのプロジェクトに無い');
+      } else if (childFlowId && usedChildFlows.has(childFlowId)) {
+        dropChild('同じ詳細フローを別のノードにも指定している');
+      } else if (childFlowId) {
         const owner = await tx.flowNode.findFirst({
           where: { childFlowId, NOT: { flowId } },
           select: { id: true },
         });
-        if (owner) {
-          warnings.push(
-            `node "${n.label ?? n.localId}": childFlowId ${childFlowId} は別フローのノードが保持済みのため、リンクを外して取り込みました（重複した親→子リンクは作れません）。`,
-          );
-          childFlowId = null;
+        if (owner) dropChild('詳細フローが別の業務フローのノードに紐づいている');
+        else usedChildFlows.add(childFlowId);
+      }
+      const data = {
+        type: (n.type as never) ?? 'PROCESS',
+        label: n.label ?? '',
+        positionX: n.positionX ?? 0,
+        positionY: n.positionY ?? 0,
+        width: n.width ?? null,
+        height: n.height ?? null,
+        order: n.order ?? 0,
+        roleId,
+        // ドリルダウン子フローの弱 FK を保持（親→子リンクの冪等性のため）。
+        childFlowId,
+        processingTime: n.processingTime ?? null,
+        handledCount: n.handledCount ?? null,
+        supplement: n.supplement ?? null,
+        metadata: (n.metadata ?? {}) as never,
+        // undefined（キーが無い）なら既存の値を残す
+        description: n.description,
+      };
+      if (kept) await tx.flowNode.update({ where: { id: nodeId }, data });
+      else await tx.flowNode.create({ data: { id: nodeId, flowId, ...data } });
+
+      if (n.screens !== undefined) {
+        const screens = Array.isArray(n.screens) ? n.screens : [];
+        if (kept) await tx.flowNodeScreen.deleteMany({ where: { nodeId } });
+        if (screens.length > 0) {
+          await tx.flowNodeScreen.createMany({
+            data: normalizeNodeScreens(screens).map((sc) => ({ ...sc, nodeId })),
+          });
         }
       }
-      await tx.flowNode.create({
-        data: {
-          id: newId,
-          flowId,
-          type: (n.type as never) ?? 'PROCESS',
-          label: n.label ?? '',
-          positionX: n.positionX ?? 0,
-          positionY: n.positionY ?? 0,
-          width: n.width ?? null,
-          height: n.height ?? null,
-          order: n.order ?? 0,
-          roleId,
-          // ドリルダウン子フローの弱 FK を保持（親→子リンクの冪等性のため）。
-          // 同一フロー内の旧ノードは tx 内で削除済み。他フローの保持は上で null 化済み。
-          childFlowId,
-          processingTime: n.processingTime ?? null,
-          handledCount: n.handledCount ?? null,
-          supplement: n.supplement ?? null,
-          metadata: (n.metadata ?? {}) as never,
-        },
-      });
     }
 
     // ---- edges（source/target localId→nodeId, informationTypeName→id）----
@@ -549,22 +635,23 @@ export class EntityJsonService {
         e.informationTypeName ?? null,
         infoCache,
       );
-      await tx.flowEdge.create({
-        data: {
-          id: randomUUID(),
-          flowId,
-          sourceNodeId,
-          targetNodeId,
-          sourceHandle: e.sourceHandle ?? null,
-          targetHandle: e.targetHandle ?? null,
-          label: e.label ?? null,
-          condition: e.condition ?? null,
-          informationTypeId,
-          pathStyle: e.pathStyle ?? null,
-          labelT: e.labelT ?? null,
-          infoT: e.infoT ?? null,
-        },
-      });
+      const data = {
+        sourceNodeId,
+        targetNodeId,
+        sourceHandle: e.sourceHandle ?? null,
+        targetHandle: e.targetHandle ?? null,
+        label: e.label ?? null,
+        condition: e.condition ?? null,
+        informationTypeId,
+        pathStyle: e.pathStyle ?? null,
+        labelT: e.labelT ?? null,
+        infoT: e.infoT ?? null,
+      };
+      if (e.localId && keep.edges.has(e.localId)) {
+        await tx.flowEdge.update({ where: { id: e.localId }, data });
+      } else {
+        await tx.flowEdge.create({ data: { id: randomUUID(), flowId, ...data } });
+      }
     }
 
     // ---- nodeInformationLinks ----
@@ -840,7 +927,8 @@ export class EntityJsonService {
 
   /**
    * DFD を Bundle で丸ごと置換（手動ノード/フローの全置換）。
-   * 図は get-or-create し、その配下の nodes/flows を全削除 → localId 参照で作り直す。
+   * 図は get-or-create し、ノードは localId が既存の id と一致すれば更新、Bundle に無いものは削除。
+   * フローは作り直す。このプロジェクトに無い refFlowId / refNodeId は外す。
    *
    * 自動生成分の扱い（安全側）: 手動・自動を区別する列が無いため、この PUT は
    * 「Bundle が DFD の唯一の正」として図全体を置換する。自動生成（generate*）と
@@ -850,8 +938,10 @@ export class EntityJsonService {
     projectId: string,
     flowId: string | null,
     bundle: DfdBundle,
-  ): Promise<{ diagramId: string }> {
-    this.assertVersion(bundle?.version, 'DfdBundle');
+  ): Promise<{ diagramId: string; warnings: string[] }> {
+    this.assertVersion(bundle?.version, 'DFD');
+    this.assertArrays(bundle, ['nodes', 'flows']);
+    const warnings: string[] = [];
     const diagramId = await this.prisma.$transaction(
       async (tx) => {
         // 図 get-or-create
@@ -878,17 +968,62 @@ export class EntityJsonService {
         }
         const dId = diagram.id;
 
-        // 配下 flows → nodes 順で全削除
+        // 配下 flows を全削除し、nodes は Bundle に無くなったものだけ削除
         await tx.dfdFlow.deleteMany({ where: { diagramId: dId } });
-        await tx.dfdNode.deleteMany({ where: { diagramId: dId } });
+        const keep = this.keptIds(
+          bundle.nodes,
+          await tx.dfdNode.findMany({
+            where: { diagramId: dId },
+            select: { id: true },
+          }),
+        );
+        await tx.dfdNode.deleteMany({
+          where: { diagramId: dId, id: { notIn: [...keep] } },
+        });
 
-        // nodes 作り直し（localId→新 uuid, dataObjectName→id）
+        // 自動生成ノードの参照先は外部キーなので、このプロジェクトにあるものだけ書き込む
+        const liveFlows = new Set(
+          (
+            await tx.businessFlow.findMany({
+              where: {
+                id: { in: (bundle.nodes ?? []).flatMap((n) => n.refFlowId ?? []) },
+                projectId,
+              },
+              select: { id: true },
+            })
+          ).map((f) => f.id),
+        );
+        const liveNodes = new Set(
+          (
+            await tx.flowNode.findMany({
+              where: {
+                id: { in: (bundle.nodes ?? []).flatMap((n) => n.refNodeId ?? []) },
+                flow: { projectId },
+              },
+              select: { id: true },
+            })
+          ).map((n) => n.id),
+        );
+        const unlinked: string[] = [];
+        const liveRef = (
+          n: DfdBundleNode,
+          ref: string | null | undefined,
+          live: Set<string>,
+        ): string | null => {
+          if (n.kind !== 'FUNCTION' || !ref) return null;
+          if (live.has(ref)) return ref;
+          unlinked.push(n.label || n.localId);
+          return null;
+        };
+
+        // nodes（localId→uuid, dataObjectName→id）
         const nodeIdMap = new Map<string, string>();
         const objectCache = new Map<string, string>();
         for (const n of bundle.nodes ?? []) {
-          if (!n.localId) continue;
-          const newId = randomUUID();
-          nodeIdMap.set(n.localId, newId);
+          if (!n.localId || nodeIdMap.has(n.localId)) continue;
+          const kept = keep.has(n.localId);
+          const nodeId = kept ? n.localId : randomUUID();
+          nodeIdMap.set(n.localId, nodeId);
           const dataObjectId =
             n.kind === 'DATA_STORE'
               ? await this.resolveDataObjectIdByName(
@@ -898,21 +1033,26 @@ export class EntityJsonService {
                   objectCache,
                 )
               : null;
-          await tx.dfdNode.create({
-            data: {
-              id: newId,
-              diagramId: dId,
-              kind: n.kind,
-              label: n.label ?? '',
-              number: n.number ?? null,
-              dataObjectId,
-              // 自動生成 FUNCTION ノードの弱 FK を保持（冪等突合のため）。FUNCTION 以外は無視。
-              refFlowId: n.kind === 'FUNCTION' ? n.refFlowId ?? null : null,
-              refNodeId: n.kind === 'FUNCTION' ? n.refNodeId ?? null : null,
-              positionX: n.positionX ?? 0,
-              positionY: n.positionY ?? 0,
-            },
-          });
+          const data = {
+            kind: n.kind,
+            label: n.label ?? '',
+            number: n.number ?? null,
+            dataObjectId,
+            // 自動生成 FUNCTION ノードの参照を保持（冪等突合のため）。FUNCTION 以外は無視。
+            refFlowId: liveRef(n, n.refFlowId, liveFlows),
+            refNodeId: liveRef(n, n.refNodeId, liveNodes),
+            positionX: n.positionX ?? 0,
+            positionY: n.positionY ?? 0,
+          };
+          if (kept) await tx.dfdNode.update({ where: { id: nodeId }, data });
+          else await tx.dfdNode.create({ data: { id: nodeId, diagramId: dId, ...data } });
+        }
+        if (unlinked.length > 0) {
+          warnings.push(
+            `元の業務フロー・ノードがこのプロジェクトに無いため、${unlinked.length} 件の自動生成リンクを外しました（${unlinked
+              .slice(0, 5)
+              .join('、')}${unlinked.length > 5 ? ' ほか' : ''}）`,
+          );
         }
 
         // flows 作り直し
@@ -950,7 +1090,7 @@ export class EntityJsonService {
       },
       { timeout: 120_000, maxWait: 20_000 },
     );
-    return { diagramId };
+    return { diagramId, warnings };
   }
 
   // =========================================================================
@@ -1002,7 +1142,8 @@ export class EntityJsonService {
     projectId: string,
     bundle: IssueTreeBundle,
   ): Promise<{ treeId: string }> {
-    this.assertVersion(bundle?.version, 'IssueTreeBundle');
+    this.assertVersion(bundle?.version, 'イシューツリー');
+    this.assertArrays(bundle, ['nodes']);
     const newTreeId = randomUUID();
     await this.prisma.$transaction(
       async (tx) => {
@@ -1016,24 +1157,28 @@ export class EntityJsonService {
             rootQuestion: bundle.tree?.rootQuestion ?? null,
           },
         });
-        await this.rebuildIssueNodes(tx, newTreeId, bundle);
+        await this.rebuildIssueNodes(tx, projectId, newTreeId, bundle, new Set());
       },
       { timeout: 120_000, maxWait: 20_000 },
     );
     return { treeId: newTreeId };
   }
 
-  /** 既存イシューツリーのノードを Bundle で丸ごと置換。tree メタも更新。 */
+  /**
+   * 既存イシューツリーのノードを Bundle で丸ごと置換。tree メタも更新。
+   * localId が既存の id と一致するノードは更新する（タスク等からの紐づけを保つため）。
+   */
   async replaceIssueTreeFromBundle(
     treeId: string,
     bundle: IssueTreeBundle,
   ): Promise<void> {
-    this.assertVersion(bundle?.version, 'IssueTreeBundle');
+    this.assertVersion(bundle?.version, 'イシューツリー');
+    this.assertArrays(bundle, ['nodes']);
     const tree = await this.prisma.issueTree.findUnique({
       where: { id: treeId },
-      select: { id: true },
+      select: { projectId: true },
     });
-    if (!tree) throw new Error(`IssueTree not found: ${treeId}`);
+    if (!tree) throw new NotFoundException('イシューツリーが見つかりません');
 
     await this.prisma.$transaction(
       async (tx) => {
@@ -1048,22 +1193,32 @@ export class EntityJsonService {
               : {}),
           },
         });
-        await tx.issueNode.deleteMany({ where: { treeId } });
-        await this.rebuildIssueNodes(tx, treeId, bundle);
+        const keep = this.keptIds(
+          bundle.nodes,
+          await tx.issueNode.findMany({ where: { treeId }, select: { id: true } }),
+        );
+        // 親の削除で残すノードまで連鎖削除されないよう、親子を外してから消す。
+        await tx.issueNode.updateMany({ where: { treeId }, data: { parentId: null } });
+        await tx.issueNode.deleteMany({
+          where: { treeId, id: { notIn: [...keep] } },
+        });
+        await this.rebuildIssueNodes(tx, tree.projectId, treeId, bundle, keep);
       },
       { timeout: 120_000, maxWait: 20_000 },
     );
   }
 
   /**
-   * ノードを localId 参照で作り直す。
+   * ノードを localId 参照で書き込む。keep に含まれる id は更新、それ以外は新しい id で作る。
    * parentLocalId / rootCauseLocalId は第2パスで UPDATE（自己/相互参照）。
    * depth は親子関係から導出して保存する。
    */
   private async rebuildIssueNodes(
     tx: PrismaTx,
+    projectId: string,
     treeId: string,
     bundle: IssueTreeBundle,
+    keep: Set<string>,
   ): Promise<void> {
     const rows = bundle.nodes ?? [];
     const idMap = new Map<string, string>();
@@ -1071,25 +1226,24 @@ export class EntityJsonService {
     // 第1パス: create（parentId/rootCauseNodeId は null）
     let idx = 0;
     for (const n of rows) {
-      if (!n.localId) continue;
-      const newId = randomUUID();
-      idMap.set(n.localId, newId);
-      await tx.issueNode.create({
-        data: {
-          id: newId,
-          treeId,
-          parentId: null,
-          depth: 0,
-          order: n.order ?? idx++,
-          label: n.label ?? '',
-          kind: (n.kind as never) ?? 'ISSUE',
-          verification: (n.verification as never) ?? 'NA',
-          recommendation: (n.recommendation as never) ?? 'NA',
-          evidence: n.evidence ?? null,
-          rootCauseNodeId: null,
-          metadata: (n.metadata ?? {}) as never,
-        },
-      });
+      if (!n.localId || idMap.has(n.localId)) continue;
+      const kept = keep.has(n.localId);
+      const nodeId = kept ? n.localId : randomUUID();
+      idMap.set(n.localId, nodeId);
+      const data = {
+        parentId: null,
+        depth: 0,
+        order: n.order ?? idx++,
+        label: n.label ?? '',
+        kind: (n.kind as never) ?? 'ISSUE',
+        verification: (n.verification as never) ?? 'NA',
+        recommendation: (n.recommendation as never) ?? 'NA',
+        evidence: n.evidence ?? null,
+        rootCauseNodeId: null,
+        metadata: (n.metadata ?? {}) as never,
+      };
+      if (kept) await tx.issueNode.update({ where: { id: nodeId }, data });
+      else await tx.issueNode.create({ data: { id: nodeId, treeId, ...data } });
     }
 
     // 第2パス: parentId / rootCauseNodeId を解決して UPDATE
@@ -1104,9 +1258,16 @@ export class EntityJsonService {
       }
       if (n.rootCauseLocalId) {
         // rootCauseNodeId は他ツリーの確定ノードを指す弱参照（Prisma FK なし）。
-        // 同梱ツリー内の localId なら新 uuid に解決し、見つからなければ
-        // 他ツリーの実 DB id とみなして原値をそのまま保持する（クロスツリー参照の維持）。
-        patch.rootCauseNodeId = idMap.get(n.rootCauseLocalId) ?? n.rootCauseLocalId;
+        // 同梱ツリー内の localId ならその id に解決し、見つからなければ他ツリーの実 DB id と
+        // みなす。同じプロジェクトにあるものだけ保持する（別プロジェクトの行を指させない）。
+        const inTree = idMap.get(n.rootCauseLocalId);
+        const other = inTree
+          ? null
+          : await tx.issueNode.findFirst({
+              where: { id: n.rootCauseLocalId, tree: { projectId } },
+              select: { id: true },
+            });
+        patch.rootCauseNodeId = inTree ?? other?.id ?? null;
       }
       if (Object.keys(patch).length > 0) {
         await tx.issueNode.update({ where: { id: newId }, data: patch });
@@ -1218,6 +1379,11 @@ export class EntityJsonService {
       orderBy: { order: 'desc' },
       select: { order: true },
     });
+    // 関係性マップで既存のオブジェクトに重ならない場所へ置く（create 分岐でのみ使用）。
+    const placed = await tx.dataObject.findMany({
+      where: { projectId },
+      select: { positionX: true, positionY: true },
+    });
     // 複合 @@unique([projectId, name]) 上の upsert で find-then-create の P2002 競合を排除。
     const row = await tx.dataObject.upsert({
       where: { projectId_name: { projectId, name: key } },
@@ -1226,6 +1392,7 @@ export class EntityJsonService {
         projectId,
         name: key,
         order: (last?.order ?? -1) + 1,
+        ...nextFreeSlot(placed),
       },
       update: {},
       select: { id: true },
@@ -1290,9 +1457,25 @@ export class EntityJsonService {
 
   private assertVersion(version: unknown, label: string): void {
     if (version !== ENTITY_JSON_VERSION) {
-      throw new Error(
-        `Unsupported ${label} version: ${String(version)} (expected ${ENTITY_JSON_VERSION})`,
+      throw new BadRequestException(
+        `${label}の JSON の版に対応していません（version: ${String(version)}。対応しているのは ${ENTITY_JSON_VERSION}）`,
       );
+    }
+  }
+
+  /**
+   * 必須の配列が無い JSON（別の種類のファイルなど）を「空」とみなすと中身を全部消してしまうため、
+   * 書き込む前にエラーにする。
+   */
+  private assertArrays(bundle: object, required: string[], optional: string[] = []): void {
+    for (const key of [...required, ...optional]) {
+      const value = (bundle as Record<string, unknown>)[key];
+      if (value == null && optional.includes(key)) continue;
+      if (!Array.isArray(value) || !value.every((v) => !!v && typeof v === 'object')) {
+        throw new BadRequestException(
+          `JSON の形式が正しくありません（${key} はオブジェクトの配列にしてください）`,
+        );
+      }
     }
   }
 
@@ -1311,7 +1494,7 @@ export class EntityJsonService {
       $id: 'https://iplot.local/schemas/flow-bundle.json',
       title: 'IPLoT Business Flow Bundle',
       description:
-        'Self-contained business flow. Edges reference nodes by sourceLocalId/targetLocalId. role/informationType are referenced by NAME (get-or-create within the project; empty name = unset). On PUT, the whole flow content is replaced (nodes/edges are deleted and recreated). WARNING: data attached to edges/nodes that is NOT part of this bundle is collateral-deleted on PUT — namely interface definitions (IF定義) + their columns, edge<->API links, and cross-flow input/output links (FlowNodeLink); CRUD mappings, GAP asis/tobe node refs, and L2-DFD FUNCTION node refs to these nodes are reset to null. childFlowId IS preserved (round-trip it unchanged). Avoid blind get->PUT if you only meant a small edit and those linkages exist; prefer targeted node/edge tools.',
+        'Self-contained business flow. Edges reference nodes by sourceLocalId/targetLocalId. role/informationType are referenced by NAME (get-or-create within the project; empty name = unset). On PUT, the whole flow content is made to match the bundle. Nodes/edges whose localId equals an existing id in this flow are UPDATED in place, so data attached to them but not part of this bundle (CRUD mappings, GAP refs, interface definitions, API links, cross-flow links, attachments) is kept: round-trip localId unchanged. Nodes/edges missing from the bundle are deleted together with that attached data (and the DFD functions auto-generated from them). Links that could not be written are reported in "warnings" of the response.',
       type: 'object',
       required: ['version', 'flow', 'nodes', 'edges'],
       additionalProperties: true,
@@ -1356,9 +1539,24 @@ export class EntityJsonService {
               localId: {
                 type: 'string',
                 description:
-                  'Local identifier unique within this bundle; remapped to a fresh uuid on write.',
+                  'Local identifier unique within this bundle. Keep the value from GET to update that node in place; any other value creates a new node with a fresh uuid.',
               },
               label: { type: 'string' },
+              description: {
+                ...nullableString,
+                description: 'Omit the key to leave the stored description untouched.',
+              },
+              screens: {
+                type: 'array',
+                description:
+                  'Screens (page slugs) used in this step. Omit the key to leave them untouched; [] clears them.',
+                items: {
+                  type: 'object',
+                  required: ['slug'],
+                  additionalProperties: false,
+                  properties: { slug: { type: 'string' }, label: nullableString },
+                },
+              },
               type: {
                 type: 'string',
                 enum: [
@@ -1379,7 +1577,7 @@ export class EntityJsonService {
               childFlowId: {
                 ...nullableString,
                 description:
-                  'Drill-down child BusinessFlow id (GLOBALLY unique weak FK). Keep the value from GET unchanged to preserve the parent->child link; do not invent or reassign. On write into a DIFFERENT flow, if another flow node already owns this childFlowId the link is dropped (set to null) and a warning is logged so the import still succeeds.',
+                  'Drill-down child BusinessFlow id (GLOBALLY unique weak FK). Keep the value from GET unchanged to preserve the parent->child link; do not invent or reassign. On write into a DIFFERENT flow, if another flow node already owns this childFlowId, or the flow is not in this project, the link is dropped (set to null) and reported in "warnings".',
               },
               positionX: { type: 'number' },
               positionY: { type: 'number' },
@@ -1400,6 +1598,11 @@ export class EntityJsonService {
             required: ['sourceLocalId', 'targetLocalId'],
             additionalProperties: false,
             properties: {
+              localId: {
+                type: 'string',
+                description:
+                  'Optional. Keep the value from GET to update that edge in place (keeps its interface definitions / API links). Omit for new edges.',
+              },
               sourceLocalId: { type: 'string' },
               targetLocalId: { type: 'string' },
               label: nullableString,
@@ -1481,7 +1684,7 @@ export class EntityJsonService {
       $id: 'https://iplot.local/schemas/dfd-bundle.json',
       title: 'IPLoT DFD Bundle',
       description:
-        'Self-contained DFD. level=1 is the project-wide (L1) diagram (flowId null), level=2 is per-business-flow (L2). Flows reference nodes by sourceLocalId/targetLocalId. dataObject/informationType referenced by NAME (get-or-create). On PUT the whole diagram content is replaced (manual + previously generated nodes alike).',
+        'Self-contained DFD. level=1 is the project-wide (L1) diagram (flowId null), level=2 is per-business-flow (L2). Flows reference nodes by sourceLocalId/targetLocalId. dataObject/informationType referenced by NAME (get-or-create). On PUT the whole diagram content is replaced (manual + previously generated nodes alike); nodes whose localId equals an existing id are updated in place. refFlowId/refNodeId not in this project are reset to null.',
       type: 'object',
       required: ['version', 'level', 'nodes', 'flows'],
       additionalProperties: true,
@@ -1553,7 +1756,7 @@ export class EntityJsonService {
       $id: 'https://iplot.local/schemas/issue-tree-bundle.json',
       title: 'IPLoT Issue Tree Bundle',
       description:
-        'Self-contained issue tree. Nodes form a hierarchy via parentLocalId (null = root). rootCauseLocalId optionally references a node by localId in THIS tree, or the DB id of a confirmed node in ANOTHER tree (cross-tree root-cause link, kept as-is on write). depth is derived automatically on write. On PUT, all nodes are replaced.',
+        'Self-contained issue tree. Nodes form a hierarchy via parentLocalId (null = root). rootCauseLocalId optionally references a node by localId in THIS tree, or the DB id of a confirmed node in ANOTHER tree (cross-tree root-cause link, kept if it is in the same project). depth is derived automatically on write. On PUT, nodes whose localId equals an existing id are updated in place (links from tasks are kept) and nodes missing from the bundle are deleted.',
       type: 'object',
       required: ['version', 'tree', 'nodes'],
       additionalProperties: true,
@@ -1619,7 +1822,7 @@ export class EntityJsonService {
               rootCauseLocalId: {
                 ...nullableString,
                 description:
-                  'Root-cause reference: a localId in this tree, or the DB id of a confirmed node in another tree. Foreign ids are preserved as-is on write.',
+                  'Root-cause reference: a localId in this tree, or the DB id of a confirmed node in another tree. Ids of other trees are kept only if they belong to the same project.',
               },
               order: { type: 'integer' },
               metadata: { type: 'object' },

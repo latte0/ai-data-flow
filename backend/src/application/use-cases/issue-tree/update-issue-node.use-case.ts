@@ -11,6 +11,7 @@ import {
   PROJECT_REPOSITORY,
   OrganizationRepository,
   ORGANIZATION_REPOSITORY,
+  IssueNode,
   EntityNotFoundError,
   ForbiddenError,
   ValidationError,
@@ -123,11 +124,22 @@ export class UpdateIssueNodeUseCase {
       node.setRecommendation(input.recommendation);
     }
     if (input.rootCauseNodeId !== undefined) {
+      // 根本原因は別ツリー（WHY型）のノードも参照できるが、同じプロジェクトに限る
+      if (input.rootCauseNodeId) {
+        const cause = await this.issueNodeRepository.findById(input.rootCauseNodeId);
+        const causeTree =
+          cause && (await this.issueTreeRepository.findById(cause.treeId));
+        if (causeTree?.projectId !== tree.projectId) {
+          throw new EntityNotFoundError('IssueNode', input.rootCauseNodeId);
+        }
+      }
       node.setRootCauseNodeId(input.rootCauseNodeId);
     }
     if (input.metadata !== undefined) {
       node.updateMetadata(input.metadata);
     }
+    // 親を付け替えたときに depth を直す配下ノード
+    let descendants: IssueNode[] = [];
     if (input.parentId !== undefined) {
       let depth = 0;
       if (input.parentId) {
@@ -143,14 +155,30 @@ export class UpdateIssueNodeUseCase {
         }
         depth = parent.depth + 1;
       }
+      const subtree = collectDescendants(
+        node.id,
+        await this.issueNodeRepository.findByTreeId(tree.id),
+      );
+      if (subtree.some(({ node: n }) => n.id === input.parentId)) {
+        // 自分の子孫を親にすると循環し、画面の集計・配置が終わらなくなる
+        throw new ValidationError('A node cannot be moved under its own descendant');
+      }
       node.reparent(input.parentId, depth);
+      descendants = subtree.map(({ node: n, level }) => {
+        n.reparent(n.parentId, depth + level);
+        return n;
+      });
     }
     if (input.order !== undefined) {
       node.reorder(input.order);
     }
 
     // 6. 永続化
-    await this.issueNodeRepository.save(node);
+    if (descendants.length > 0) {
+      await this.issueNodeRepository.saveMany([node, ...descendants]);
+    } else {
+      await this.issueNodeRepository.save(node);
+    }
 
     // 7. 出力返却
     return {
@@ -168,4 +196,35 @@ export class UpdateIssueNodeUseCase {
       metadata: node.metadata,
     };
   }
+}
+
+/**
+ * nodeId の子孫を、nodeId からの段数（子=1）付きで集める。
+ * 既に循環しているデータでも止まるよう、訪問済みは辿らない。
+ */
+function collectDescendants(
+  nodeId: string,
+  nodes: IssueNode[],
+): Array<{ node: IssueNode; level: number }> {
+  const childrenOf = new Map<string, IssueNode[]>();
+  for (const n of nodes) {
+    if (n.parentId === null) continue;
+    childrenOf.set(n.parentId, [...(childrenOf.get(n.parentId) ?? []), n]);
+  }
+  const visited = new Set([nodeId]);
+  const out: Array<{ node: IssueNode; level: number }> = [];
+  let frontier = [nodeId];
+  for (let level = 1; frontier.length > 0; level += 1) {
+    const next: string[] = [];
+    for (const id of frontier) {
+      for (const child of childrenOf.get(id) ?? []) {
+        if (visited.has(child.id)) continue;
+        visited.add(child.id);
+        out.push({ node: child, level });
+        next.push(child.id);
+      }
+    }
+    frontier = next;
+  }
+  return out;
 }

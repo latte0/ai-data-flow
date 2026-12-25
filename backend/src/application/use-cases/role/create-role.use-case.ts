@@ -6,9 +6,9 @@ import {
   ROLE_REPOSITORY,
   ProjectRepository,
   PROJECT_REPOSITORY,
-  EntityAlreadyExistsError,
   EntityNotFoundError,
 } from '../../../domain';
+import { RoleNameTakenError } from './role-name-taken.error';
 
 export interface CreateRoleInput {
   projectId: string;
@@ -59,12 +59,10 @@ export class CreateRoleUseCase {
     }
 
     // 2. 名前重複チェック（プロジェクト内）
-    const exists = await this.roleRepository.existsByProjectIdAndName(
-      input.projectId,
-      input.name,
-    );
-    if (exists) {
-      throw new EntityAlreadyExistsError('Role', 'name', input.name);
+    const siblings = await this.roleRepository.findByProjectId(input.projectId);
+    const name = input.name?.trim();
+    if (siblings.some((r) => r.name === name)) {
+      throw new RoleNameTakenError(name);
     }
 
     // 3. ID生成
@@ -86,6 +84,8 @@ export class CreateRoleUseCase {
       },
       id,
     );
+    // 既存のレーンの間に割り込まないよう、並び順の最後に付ける
+    role.changeOrder(Math.max(-1, ...siblings.map((r) => r.order)) + 1);
 
     // 5. 永続化
     await this.roleRepository.save(role);

@@ -11,6 +11,8 @@ import {
   EntityNotFoundError,
   ForbiddenError,
 } from '../../../domain';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
 import { GlossaryTermOutput, toGlossaryTermOutput } from './glossary-term.output';
 
 export interface CreateGlossaryTermMappingInput {
@@ -51,6 +53,7 @@ export class CreateGlossaryTermUseCase {
     private readonly projectRepository: ProjectRepository,
     @Inject(ORGANIZATION_REPOSITORY)
     private readonly organizationRepository: OrganizationRepository,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: CreateGlossaryTermInput): Promise<GlossaryTermOutput> {
@@ -66,6 +69,10 @@ export class CreateGlossaryTermUseCase {
     if (!isMember) {
       throw new ForbiddenError('You are not a member of this organization');
     }
+
+    await assertProjectReferences(this.prisma, input.projectId, [
+      { subProjectId: input.subProjectId },
+    ]);
 
     const id = this.glossaryTermRepository.generateId();
     const term = GlossaryTerm.create(

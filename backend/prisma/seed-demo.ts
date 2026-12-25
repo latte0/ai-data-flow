@@ -36,6 +36,44 @@ import {
 } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 
+// ---------------------------------------------------------------
+// 日付: このファイルの日付は「2026年6月に開始した案件」として書いてあり、
+// 投入時に「今月に開始した案件」へずらす（いつ投入しても、進行中の案件に見えるように）
+// ---------------------------------------------------------------
+const now = new Date();
+const SHIFT_MONTHS = (now.getFullYear() - 2026) * 12 + now.getMonth() - 5;
+
+function shiftMonth(year: number, month: number): { year: number; month: number } {
+  const index = year * 12 + (month - 1) + SHIFT_MONTHS;
+  return { year: Math.floor(index / 12), month: (index % 12) + 1 };
+}
+
+/** 'YYYY-MM-DD' をずらす。月末は、ずらした先の月末に揃える。 */
+function day(ymd: string): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const to = shiftMonth(y, m);
+  const lastOf = (year: number, month: number) => new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const date = d === lastOf(y, m) ? lastOf(to.year, to.month) : Math.min(d, lastOf(to.year, to.month));
+  return `${to.year}-${String(to.month).padStart(2, '0')}-${String(date).padStart(2, '0')}`;
+}
+
+/** 'YYYY-MM' をずらして 'YYYY-MM' / 'YYYY/MM' にする。 */
+function ym(value: string, separator = '-'): string {
+  const to = shiftMonth(Number(value.slice(0, 4)), Number(value.slice(5, 7)));
+  return `${to.year}${separator}${String(to.month).padStart(2, '0')}`;
+}
+
+/** 'YYYY-MM' をずらして 'YYYY年M月' にする。 */
+function jaYm(value: string): string {
+  const to = shiftMonth(Number(value.slice(0, 4)), Number(value.slice(5, 7)));
+  return `${to.year}年${to.month}月`;
+}
+
+/** 2026年の月をずらして 'M月' にする。 */
+function mon(month: number): string {
+  return `${shiftMonth(2026, month).month}月`;
+}
+
 const prisma = new PrismaClient();
 
 const DEMO_MARKER = '[demo-seed]';
@@ -346,11 +384,13 @@ async function main() {
       confidence: FlowConfidence.CONFIRMED,
       version: 1,
       depth: 0,
+      // 購買部のレーンは、工程の下に付箋を置ける高さにする
+      laneHeights: { [rolePurchasing.id]: 240 },
     },
   });
 
   // ノード（レーン: 営業部 / 購買部 / 基幹システム の3ロール）
-  const yLane = { sales: 40, purchasing: 180, system: 320 };
+  const yLane = { sales: 40, purchasing: 170, system: 385 };
   const ax = (i: number) => 60 + i * 200;
 
   const an1 = await prisma.flowNode.create({
@@ -471,7 +511,7 @@ async function main() {
     data: {
       flowId: asisFlow.id, kind: FlowAnnotationKind.STICKY,
       text: '在庫の目視転記で月3〜5件の数え間違いが発生（発注ミスの主因）',
-      positionX: ax(2), positionY: yLane.purchasing + 130,
+      positionX: ax(2), positionY: yLane.purchasing + 75,
       color: '#FEF08A', order: 0,
     },
   });
@@ -479,7 +519,7 @@ async function main() {
     data: {
       flowId: asisFlow.id, kind: FlowAnnotationKind.STICKY,
       text: 'FAXの控え管理が属人化。担当不在時に発注状況が分からない',
-      positionX: ax(6), positionY: yLane.purchasing + 130,
+      positionX: ax(6), positionY: yLane.purchasing + 75,
       color: '#FECACA', order: 1,
     },
   });
@@ -731,11 +771,11 @@ async function main() {
 
   await prisma.gapLedger.createMany({
     data: [
-      { projectId: project.id, gapId: gap1.id, impact: '高', difficulty: '中', phase: 'Q', target: '2026-09', toComplete: '在庫連携IFの仕様確定（基幹側のテーブル定義開示）', order: 0 },
-      { projectId: project.id, gapId: gap2.id, impact: '高', difficulty: '中', phase: 'P2', target: '2026-12', toComplete: '仕入先のEDI対応状況の確認（30社アンケート）', order: 1 },
-      { projectId: project.id, gapId: gap3.id, impact: '中', difficulty: '高', phase: 'P2', target: '2027-03', toComplete: '需要予測モデルの精度検証（過去2年分の実績）', order: 2 },
-      { projectId: project.id, gapId: gap4.id, impact: '中', difficulty: '中', phase: 'P3', target: '2027-09', toComplete: 'ハンディターミナル導入の費用対効果試算', order: 3 },
-      { projectId: project.id, gapId: gap5.id, impact: '低', difficulty: '低', phase: 'Q', target: '2026-09', toComplete: '入荷予定データのフォーマット確認', order: 4 },
+      { projectId: project.id, gapId: gap1.id, impact: '高', difficulty: '中', phase: 'Q', target: ym('2026-09'), toComplete: '在庫連携IFの仕様確定（基幹側のテーブル定義開示）', order: 0 },
+      { projectId: project.id, gapId: gap2.id, impact: '高', difficulty: '中', phase: 'P2', target: ym('2026-12'), toComplete: '仕入先のEDI対応状況の確認（30社アンケート）', order: 1 },
+      { projectId: project.id, gapId: gap3.id, impact: '中', difficulty: '高', phase: 'P2', target: ym('2027-03'), toComplete: '需要予測モデルの精度検証（過去2年分の実績）', order: 2 },
+      { projectId: project.id, gapId: gap4.id, impact: '中', difficulty: '中', phase: 'P3', target: ym('2027-09'), toComplete: 'ハンディターミナル導入の費用対効果試算', order: 3 },
+      { projectId: project.id, gapId: gap5.id, impact: '低', difficulty: '低', phase: 'Q', target: ym('2026-09'), toComplete: '入荷予定データのフォーマット確認', order: 4 },
       { projectId: project.id, gapId: gap6.id, impact: '中', difficulty: '高', phase: 'P3', note: 'SFA導入は来期スコープ（スコープ外）', order: 5 },
     ],
   });
@@ -787,7 +827,7 @@ async function main() {
       label: '31件中20件（65%）が転記起因 → 主因と確定',
       kind: IssueNodeKind.RESULT,
       verification: NodeVerification.CONFIRMED,
-      evidence: '発注台帳と基幹システム在庫履歴の突合（2026年3〜5月分）',
+      evidence: `発注台帳と基幹システム在庫履歴の突合（${jaYm('2026-03')}〜${mon(5)}分）`,
     },
   });
   const ntHypA2 = await prisma.issueNode.create({
@@ -826,7 +866,7 @@ async function main() {
       label: '勘と経験頼みで需要変動に追従できていない',
       kind: IssueNodeKind.HYPOTHESIS,
       verification: NodeVerification.NEEDS_HEARING,
-      evidence: '担当者交代月（4月）にミスが2倍に増加している点は示唆的',
+      evidence: `担当者交代月（${mon(4)}）にミスが2倍に増加している点は示唆的`,
     },
   });
   await prisma.issueNode.create({
@@ -1083,11 +1123,11 @@ async function main() {
       impactScore: 4,
       riskType: 'THREAT',
       strategy: '軽減',
-      responsePlan: '保守ベンダーへの仕様開示依頼を6月中に発出。並行してDB直接参照のPoCを実施。',
-      contingencyPlan: '開示が7月末までに得られない場合はCSV夜間出力の暫定連携で先行する',
-      trigger: '7月第2週時点で仕様書が未入手',
+      responsePlan: `保守ベンダーへの仕様開示依頼を${mon(6)}中に発出。並行してDB直接参照のPoCを実施。`,
+      contingencyPlan: `開示が${mon(7)}末までに得られない場合はCSV夜間出力の暫定連携で先行する`,
+      trigger: `${mon(7)}第2週時点で仕様書が未入手`,
       countermeasure: '保守ベンダーとのNDA締結と仕様開示依頼（書面）',
-      deadline: '2026-07-31',
+      deadline: day('2026-07-31'),
       needsMtg: '要',
       status: '対応中',
       lifecycle: 'RESPONDING',
@@ -1109,9 +1149,9 @@ async function main() {
       impactScore: 4,
       riskType: 'THREAT',
       strategy: '軽減',
-      responsePlan: '7月中にマスタの重複調査を実施し、クレンジング工数を見積もる',
+      responsePlan: `${mon(7)}中にマスタの重複調査を実施し、クレンジング工数を見積もる`,
       trigger: '重複率が10%を超えた場合は移行計画を見直す',
-      deadline: '2026-08-15',
+      deadline: day('2026-08-15'),
       needsMtg: '要',
       status: '分析中',
       lifecycle: 'ANALYZED',
@@ -1123,7 +1163,7 @@ async function main() {
       projectId: project.id,
       code: 'R-03',
       type: 'ボトルネック',
-      event: '繁忙期（9月）と並行運用が重なり、購買部の工数が不足する',
+      event: `繁忙期（${mon(9)}）と並行運用が重なり、購買部の工数が不足する`,
       causeCategory: '人',
       categoryId: riskCategories.get('組織（体制・リソース）'),
       subProjectId: spOrdering.id,
@@ -1133,10 +1173,10 @@ async function main() {
       impactScore: 3,
       riskType: 'THREAT',
       strategy: '回避',
-      responsePlan: 'トライアル対象を主要5品目に絞り、全品目展開は10月に後ろ倒しする案を月次レビューで決定',
-      deadline: '2026-08-31',
+      responsePlan: `トライアル対象を主要5品目に絞り、全品目展開は${mon(10)}に後ろ倒しする案を月次レビューで決定`,
+      deadline: day('2026-08-31'),
       needsMtg: '要',
-      mtgDate: '2026-08-28',
+      mtgDate: day('2026-08-28'),
       status: '対応中',
       lifecycle: 'RESPONDING',
       order: 2,
@@ -1158,7 +1198,7 @@ async function main() {
       riskType: 'THREAT',
       strategy: '受容',
       responsePlan: '未対応先はシステムからのFAX自動送信で代替（手作業は発生させない）',
-      deadline: '2026-09-30',
+      deadline: day('2026-09-30'),
       needsMtg: '不要',
       status: '監視中',
       lifecycle: 'MONITORING',
@@ -1181,7 +1221,7 @@ async function main() {
       riskType: 'OPPORTUNITY',
       strategy: '活用',
       responsePlan: '過去2年分の実績で予測精度を検証し、効果見込みを月次レビューで報告する',
-      deadline: '2026-09-30',
+      deadline: day('2026-09-30'),
       needsMtg: '不要',
       status: '分析中',
       lifecycle: 'ANALYZED',
@@ -1201,8 +1241,8 @@ async function main() {
       status: TaskStatus.IN_PROGRESS,
       priority: TaskPriority.HIGH,
       assigneeName: '高橋 健（IPLoT）',
-      startDate: new Date('2026-06-01'),
-      dueDate: new Date('2026-06-30'),
+      startDate: new Date(day('2026-06-01')),
+      dueDate: new Date(day('2026-06-30')),
       progress: 70,
       category: '調査',
       order: 0,
@@ -1217,8 +1257,8 @@ async function main() {
       priority: TaskPriority.HIGH,
       assigneeName: '高橋 健（IPLoT）',
       assigneeRoleId: rolePurchasing.id,
-      startDate: new Date('2026-06-01'),
-      dueDate: new Date('2026-06-10'),
+      startDate: new Date(day('2026-06-01')),
+      dueDate: new Date(day('2026-06-10')),
       progress: 100,
       estimatedHours: 12,
       actualHours: 14,
@@ -1234,8 +1274,8 @@ async function main() {
       status: TaskStatus.RESOLVED,
       priority: TaskPriority.MEDIUM,
       assigneeName: '高橋 健（IPLoT）',
-      startDate: new Date('2026-06-05'),
-      dueDate: new Date('2026-06-15'),
+      startDate: new Date(day('2026-06-05')),
+      dueDate: new Date(day('2026-06-15')),
       progress: 100,
       estimatedHours: 16,
       actualHours: 12,
@@ -1252,8 +1292,8 @@ async function main() {
       status: TaskStatus.IN_PROGRESS,
       priority: TaskPriority.HIGH,
       assigneeName: '高橋 健（IPLoT）',
-      startDate: new Date('2026-06-16'),
-      dueDate: new Date('2026-06-30'),
+      startDate: new Date(day('2026-06-16')),
+      dueDate: new Date(day('2026-06-30')),
       progress: 60,
       estimatedHours: 20,
       category: '分析',
@@ -1269,8 +1309,8 @@ async function main() {
       status: TaskStatus.IN_PROGRESS,
       priority: TaskPriority.HIGH,
       assigneeName: '田中 誠',
-      startDate: new Date('2026-07-01'),
-      dueDate: new Date('2026-08-31'),
+      startDate: new Date(day('2026-07-01')),
+      dueDate: new Date(day('2026-08-31')),
       progress: 20,
       category: '導入',
       order: 1,
@@ -1285,8 +1325,8 @@ async function main() {
       status: TaskStatus.IN_PROGRESS,
       priority: TaskPriority.HIGH,
       assigneeName: '高橋 健（IPLoT）',
-      startDate: new Date('2026-07-01'),
-      dueDate: new Date('2026-07-22'),
+      startDate: new Date(day('2026-07-01')),
+      dueDate: new Date(day('2026-07-22')),
       progress: 40,
       estimatedHours: 40,
       milestone: '要件定義承認（7/31 月次レビュー）',
@@ -1303,8 +1343,8 @@ async function main() {
       status: TaskStatus.OPEN,
       priority: TaskPriority.HIGH,
       assigneeName: '山本 玲奈（未来ERP）',
-      startDate: new Date('2026-07-15'),
-      dueDate: new Date('2026-08-15'),
+      startDate: new Date(day('2026-07-15')),
+      dueDate: new Date(day('2026-08-15')),
       progress: 0,
       estimatedHours: 32,
       category: '導入',
@@ -1322,8 +1362,8 @@ async function main() {
       assigneeName: '佐藤 美咲',
       assigneeRoleId: rolePurchasing.id,
       riskId: risk2.id,
-      startDate: new Date('2026-08-01'),
-      dueDate: new Date('2026-08-31'),
+      startDate: new Date(day('2026-08-01')),
+      dueDate: new Date(day('2026-08-31')),
       progress: 0,
       estimatedHours: 24,
       category: '導入',
@@ -1339,8 +1379,8 @@ async function main() {
       status: TaskStatus.OPEN,
       priority: TaskPriority.MEDIUM,
       assigneeName: '田中 誠',
-      startDate: new Date('2026-09-01'),
-      dueDate: new Date('2026-09-30'),
+      startDate: new Date(day('2026-09-01')),
+      dueDate: new Date(day('2026-09-30')),
       progress: 0,
       category: 'トライアル',
       order: 2,
@@ -1355,8 +1395,8 @@ async function main() {
       priority: TaskPriority.MEDIUM,
       assigneeName: '山本 玲奈（未来ERP）',
       assigneeRoleId: rolePurchasing.id,
-      startDate: new Date('2026-09-01'),
-      dueDate: new Date('2026-09-12'),
+      startDate: new Date(day('2026-09-01')),
+      dueDate: new Date(day('2026-09-12')),
       progress: 0,
       estimatedHours: 8,
       category: 'トライアル',
@@ -1373,8 +1413,8 @@ async function main() {
       priority: TaskPriority.HIGH,
       assigneeName: '佐藤 美咲',
       assigneeRoleId: rolePurchasing.id,
-      startDate: new Date('2026-09-08'),
-      dueDate: new Date('2026-09-30'),
+      startDate: new Date(day('2026-09-08')),
+      dueDate: new Date(day('2026-09-30')),
       progress: 0,
       estimatedHours: 40,
       category: 'トライアル',
@@ -1431,7 +1471,7 @@ async function main() {
       {
         projectId: project.id,
         phase: '現状把握（Ph.1-2）',
-        duration: '2026/06',
+        duration: ym('2026-06', '/'),
         mainMeetings: '週次定例',
         fieldStaff: 'ヒアリング負担への配慮。業務を悪者にしない聞き方。',
         clientPm: '調査の網羅性とスケジュール遵守',
@@ -1441,7 +1481,7 @@ async function main() {
       {
         projectId: project.id,
         phase: '要件定義（Ph.6）',
-        duration: '2026/07-08',
+        duration: `${ym('2026-07', '/')}-${ym('2026-08', '/')}`,
         mainMeetings: '週次定例・IF設計分科会',
         fieldStaff: '新業務で自分の仕事がどう変わるか',
         clientPm: 'スコープ確定とベンダー間の調整',
@@ -1451,7 +1491,7 @@ async function main() {
       {
         projectId: project.id,
         phase: 'トライアル（Ph.7）',
-        duration: '2026/09',
+        duration: ym('2026-09', '/'),
         mainMeetings: '月次レビュー・朝会',
         fieldStaff: '並行運用の作業負荷と操作の習熟',
         clientPm: '効果測定（発注ミス件数・工数）の確実な取得',
@@ -1475,8 +1515,8 @@ async function main() {
         '未来ERP導入により転記・FAX・二重入力を廃止し、需要予測ベースの発注業務へ転換する。' +
         '発注ミスを月10件から2件以下へ削減し、購買部の発注関連工数を40%削減する。',
       successCriteria:
-        '①発注ミス 月2件以下（2027年3月時点） ②発注関連工数 40%削減 ③欠品率 3%→1.5%以下。' +
-        'トライアル（2026年9月）で効果測定し、月次レビューで全品目展開を判定する。',
+        `①発注ミス 月2件以下（${jaYm('2027-03')}時点） ②発注関連工数 40%削減 ③欠品率 3%→1.5%以下。` +
+        `トライアル（${jaYm('2026-09')}）で効果測定し、月次レビューで全品目展開を判定する。`,
       scopeIn: '調達（発注・検収）・在庫領域の業務とシステム。主要仕入先30社とのEDI接続。',
       scopeOut: '販売領域のSFA導入、生産計画システムとの連携（次期フェーズ）。',
       budgetNote: '初期導入費 1,800万円＋年間保守 240万円（承認済み枠 2,500万円）',
@@ -1514,9 +1554,9 @@ async function main() {
       {
         projectId: project.id,
         subProjectId: spOrdering.id,
-        title: '繁忙期（9月）は購買部の追加工数を確保できない',
+        title: `繁忙期（${mon(9)}）は購買部の追加工数を確保できない`,
         description:
-          '繁忙期は現行業務で手一杯。トライアルは主要5品目に限定し、全品目展開は10月以降とする。',
+          `繁忙期は現行業務で手一杯。トライアルは主要5品目に限定し、全品目展開は${mon(10)}以降とする。`,
         category: '組織',
         kind: 'CONSTRAINT',
         order: 2,
@@ -1841,12 +1881,12 @@ async function main() {
       {
         projectId: project.id, stakeholderId: stSato.id, systemId: sysMiraiErp.id,
         stage: 'TRAINED', nextAction: 'トライアル（主要5品目）で実発注を担当し操作を習熟する',
-        lastContactAt: new Date('2026-06-10'), order: 0,
+        lastContactAt: new Date(day('2026-06-10')), order: 0,
       },
       {
         projectId: project.id, stakeholderId: stTanaka.id, systemId: sysMiraiErp.id,
         stage: 'INFORMED', blockers: '承認ワークフローの権限設計が未確定',
-        nextAction: '承認フローのデモを7月の週次定例で実施', lastContactAt: new Date('2026-06-12'), order: 1,
+        nextAction: `承認フローのデモを${mon(7)}の週次定例で実施`, lastContactAt: new Date(day('2026-06-12')), order: 1,
       },
       {
         projectId: project.id, stakeholderId: stWatanabe.id, systemId: sysMiraiErp.id,
@@ -1955,10 +1995,10 @@ async function main() {
   // =============================================
   await prisma.analysisParetoRow.createMany({
     data: [
-      { projectId: project.id, code: '転記ミス（在庫数の数え間違い）', count: '20', amount: '約40万円', order: 0 },
-      { projectId: project.id, code: '発注量算定ミス（勘違い・桁ミス）', count: '6', amount: '約18万円', order: 1 },
-      { projectId: project.id, code: '二重入力時の入力漏れ', count: '3', amount: '約9万円', order: 2 },
-      { projectId: project.id, code: 'FAX送信漏れ・送り先誤り', count: '2', amount: '約6万円', order: 3 },
+      { projectId: project.id, code: '転記ミス（在庫数の数え間違い）', count: '20', amount: '400000', order: 0 },
+      { projectId: project.id, code: '発注量算定ミス（勘違い・桁ミス）', count: '6', amount: '180000', order: 1 },
+      { projectId: project.id, code: '二重入力時の入力漏れ', count: '3', amount: '90000', order: 2 },
+      { projectId: project.id, code: 'FAX送信漏れ・送り先誤り', count: '2', amount: '60000', order: 3 },
     ],
   });
   await prisma.analysisSensitivityRow.createMany({

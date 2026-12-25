@@ -225,6 +225,9 @@ export class UserController {
   （`api/index.js` / `dist/**`）はすべて backend 相対。プロジェクト: `brain-pro-api`。
 - **`DATABASE_URL` は Build 環境にも設定すること**。`buildCommand` 内で
   `prisma db push` が実行されるため、Runtime だけでは足りない。
+- `db push` はマイグレーション SQL を実行しない。必要な PostgreSQL 拡張（RAG 検索の `pg_trgm`）は
+  `prisma/extensions.sql` に書き、`buildCommand` が `db push` の前に実行する。
+- 関数の実行上限（`maxDuration`）は 300 秒。AI 呼び出しの待ち時間（4 分）より長くしておくこと。
 - **`DATABASE_URL` は pooled エンドポイント**（Neon pooler / Supabase pooler / pgbouncer）
   を指定する。serverless は同時実行インスタンスごとに PrismaClient が直接接続を張るため、
   直結エンドポイントだと接続数上限を食い潰す。必要に応じて `?connection_limit=1` を付与。

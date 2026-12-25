@@ -9,6 +9,18 @@ import {
 import { authorizeDiagram } from './dfd-authz';
 import { AccessPrincipal, ProjectAccessService } from '../../../infrastructure/services/project-access.service';
 import { DfdFlowOutput, toDfdFlowOutput } from './dfd.output';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
+
+/** データフローの両端は、同じ図のノードでなければならない */
+async function assertNodeInDiagram(
+  repo: IDfdRepository,
+  diagramId: string,
+  nodeId: string,
+): Promise<void> {
+  const node = await repo.findNodeById(nodeId);
+  if (node?.diagramId !== diagramId) throw new EntityNotFoundError('DfdNode', nodeId);
+}
 
 export interface AddDfdFlowInput {
   userId: string;
@@ -33,19 +45,16 @@ export class AddDfdFlowUseCase {
     @Inject(PROJECT_REPOSITORY) private readonly projectRepo: ProjectRepository,
     @Inject(ORGANIZATION_REPOSITORY) private readonly orgRepo: OrganizationRepository,
     private readonly projectAccess: ProjectAccessService,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: AddDfdFlowInput): Promise<DfdFlowOutput> {
-    await authorizeDiagram(this.repo, this.projectRepo, this.orgRepo, input.diagramId, input.principal, this.projectAccess, 'edit');
-    // 両端ノードが同じ図に属することを確認
-    const src = await this.repo.findNodeById(input.sourceNodeId);
-    const tgt = await this.repo.findNodeById(input.targetNodeId);
-    if (!src || src.diagramId !== input.diagramId) {
-      throw new EntityNotFoundError('DfdNode', input.sourceNodeId);
-    }
-    if (!tgt || tgt.diagramId !== input.diagramId) {
-      throw new EntityNotFoundError('DfdNode', input.targetNodeId);
-    }
+    const diagram = await authorizeDiagram(this.repo, this.projectRepo, this.orgRepo, input.diagramId, input.principal, this.projectAccess, 'edit');
+    await assertNodeInDiagram(this.repo, diagram.id, input.sourceNodeId);
+    await assertNodeInDiagram(this.repo, diagram.id, input.targetNodeId);
+    await assertProjectReferences(this.prisma, diagram.projectId, [
+      { informationTypeId: input.informationTypeId },
+    ]);
     const flow = DfdFlow.create(
       {
         diagramId: input.diagramId,
@@ -90,12 +99,22 @@ export class UpdateDfdFlowUseCase {
     @Inject(PROJECT_REPOSITORY) private readonly projectRepo: ProjectRepository,
     @Inject(ORGANIZATION_REPOSITORY) private readonly orgRepo: OrganizationRepository,
     private readonly projectAccess: ProjectAccessService,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: UpdateDfdFlowInput): Promise<DfdFlowOutput> {
     const flow = await this.repo.findFlowById(input.id);
     if (!flow) throw new EntityNotFoundError('DfdFlow', input.id);
-    await authorizeDiagram(this.repo, this.projectRepo, this.orgRepo, flow.diagramId, input.principal, this.projectAccess, 'edit');
+    const diagram = await authorizeDiagram(this.repo, this.projectRepo, this.orgRepo, flow.diagramId, input.principal, this.projectAccess, 'edit');
+    if (input.sourceNodeId !== undefined) {
+      await assertNodeInDiagram(this.repo, diagram.id, input.sourceNodeId);
+    }
+    if (input.targetNodeId !== undefined) {
+      await assertNodeInDiagram(this.repo, diagram.id, input.targetNodeId);
+    }
+    await assertProjectReferences(this.prisma, diagram.projectId, [
+      { informationTypeId: input.informationTypeId },
+    ]);
 
     if (input.dataItem !== undefined) flow.updateDataItem(input.dataItem);
     if (input.informationTypeId !== undefined)

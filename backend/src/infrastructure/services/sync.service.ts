@@ -7,29 +7,7 @@ import {
   CodeExtractionService,
   ExtractResult,
 } from './code-extraction.service';
-
-type ColumnDataType =
-  | 'STRING'
-  | 'INTEGER'
-  | 'FLOAT'
-  | 'BOOLEAN'
-  | 'DATE'
-  | 'DATETIME'
-  | 'JSON'
-  | 'TEXT'
-  | 'UUID';
-
-const VALID_DATA_TYPES: ColumnDataType[] = [
-  'STRING',
-  'INTEGER',
-  'FLOAT',
-  'BOOLEAN',
-  'DATE',
-  'DATETIME',
-  'JSON',
-  'TEXT',
-  'UUID',
-];
+import { toColumnDataType } from './column-data-type';
 
 interface SyncSummary {
   apis: number;
@@ -285,14 +263,13 @@ export class SyncService {
       let order = 0;
       for (const col of table.columns ?? []) {
         if (!col.name) continue;
-        const dataType = this.normalizeDataType(col.dataType);
+        const dataType = toColumnDataType(col.dataType);
         await this.prisma.column.upsert({
           where: {
             tableId_name: { tableId: savedTable.id, name: col.name },
           },
-          update: {
-            dataType,
-          },
+          // 型が読み取れなかったときに、登録済みの型を STRING で上書きしない
+          update: col.dataType ? { dataType } : {},
           create: {
             tableId: savedTable.id,
             name: col.name,
@@ -353,11 +330,5 @@ export class SyncService {
       count++;
     }
     return count;
-  }
-
-  private normalizeDataType(dataType?: string): ColumnDataType {
-    if (!dataType) return 'STRING';
-    const upper = dataType.toUpperCase() as ColumnDataType;
-    return VALID_DATA_TYPES.includes(upper) ? upper : 'STRING';
   }
 }

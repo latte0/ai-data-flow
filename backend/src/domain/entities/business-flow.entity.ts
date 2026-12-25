@@ -180,24 +180,5 @@ export class BusinessFlow extends BaseEntity {
       depth: props.depth ?? (props.parentId ? 1 : 0),
     });
   }
-
-  static createChildFlow(props: {
-    id: string;
-    projectId: string;
-    name: string;
-    description?: string | null;
-    parentId: string;
-    parentDepth: number;
-  }): BusinessFlow {
-    return new BusinessFlow({
-      id: props.id,
-      projectId: props.projectId,
-      name: props.name,
-      description: props.description,
-      version: 1,
-      parentId: props.parentId,
-      depth: props.parentDepth + 1,
-    });
-  }
 }
 

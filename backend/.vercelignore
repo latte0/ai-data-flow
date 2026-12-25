@@ -1,0 +1,5 @@
+# vercel deploy で送らないもの（このファイルがあると .gitignore は参照されない）
+.vercel
+node_modules
+.env*
+uploads

@@ -15,6 +15,8 @@ import {
   ProjectAccessService,
   AccessPrincipal,
 } from '../../../infrastructure/services/project-access.service';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertGapReferences } from './assert-gap-references';
 
 export interface UpdateGapItemInput {
   userId: string;
@@ -49,6 +51,7 @@ export class UpdateGapItemUseCase {
     @Inject(ORGANIZATION_REPOSITORY)
     private readonly organizationRepository: OrganizationRepository,
     private readonly projectAccess: ProjectAccessService,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: UpdateGapItemInput): Promise<GapItemOutput> {
@@ -80,6 +83,27 @@ export class UpdateGapItemUseCase {
       'edit',
     );
 
+    // 3.6 フロー・ノードの紐付けは、送られなかった方を今の値のまま残す
+    const asis = mergeLink(
+      { flowId: gapItem.asisFlowId, nodeId: gapItem.asisNodeId },
+      input.asisFlowId,
+      input.asisNodeId,
+    );
+    const tobe = mergeLink(
+      { flowId: gapItem.tobeFlowId, nodeId: gapItem.tobeNodeId },
+      input.tobeFlowId,
+      input.tobeNodeId,
+    );
+    // 今回変更する紐付けだけ、同じプロジェクトのものか確認する
+    await assertGapReferences(this.prisma, gapItem.projectId, {
+      phaseId: input.phaseId,
+      asisFlowId: asis?.flowId,
+      asisNodeId: asis?.nodeId,
+      tobeFlowId: tobe?.flowId,
+      tobeNodeId: tobe?.nodeId,
+      issueTreeId: input.issueTreeId,
+    });
+
     // 4. ドメインロジック適用
     if (input.businessArea !== undefined) {
       gapItem.changeBusinessArea(input.businessArea);
@@ -110,12 +134,8 @@ export class UpdateGapItemUseCase {
     if (input.outOfScope !== undefined) {
       gapItem.setOutOfScope(input.outOfScope);
     }
-    if (input.asisFlowId !== undefined || input.asisNodeId !== undefined) {
-      gapItem.linkAsis(input.asisFlowId ?? null, input.asisNodeId ?? null);
-    }
-    if (input.tobeFlowId !== undefined || input.tobeNodeId !== undefined) {
-      gapItem.linkTobe(input.tobeFlowId ?? null, input.tobeNodeId ?? null);
-    }
+    if (asis) gapItem.linkAsis(asis.flowId, asis.nodeId);
+    if (tobe) gapItem.linkTobe(tobe.flowId, tobe.nodeId);
     if (input.issueTreeId !== undefined) {
       gapItem.linkIssueTree(input.issueTreeId);
     }
@@ -126,4 +146,27 @@ export class UpdateGapItemUseCase {
     // 6. 出力返却
     return toGapItemOutput(gapItem);
   }
+}
+
+interface FlowLink {
+  flowId: string | null;
+  nodeId: string | null;
+}
+
+/**
+ * フロー・ノードの紐付けの更新後の値。どちらも送られていなければ null（変更なし）。
+ * フローだけを別のものに変えたときは、前のフローのノードを残さない。
+ */
+function mergeLink(
+  current: FlowLink,
+  flowId: string | null | undefined,
+  nodeId: string | null | undefined,
+): FlowLink | null {
+  if (flowId === undefined && nodeId === undefined) return null;
+  const nextFlowId = flowId === undefined ? current.flowId : flowId;
+  const keptNodeId = nextFlowId === current.flowId ? current.nodeId : null;
+  return {
+    flowId: nextFlowId,
+    nodeId: nodeId === undefined ? keptNodeId : nodeId,
+  };
 }

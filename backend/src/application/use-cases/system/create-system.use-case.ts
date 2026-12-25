@@ -11,6 +11,8 @@ import {
   EntityNotFoundError,
   ForbiddenError,
 } from '../../../domain';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
 import { SystemOutput, toSystemOutput } from './system.output';
 
 export interface CreateSystemInput {
@@ -35,6 +37,7 @@ export class CreateSystemUseCase {
     private readonly projectRepository: ProjectRepository,
     @Inject(ORGANIZATION_REPOSITORY)
     private readonly organizationRepository: OrganizationRepository,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(input: CreateSystemInput): Promise<SystemOutput> {
@@ -50,6 +53,10 @@ export class CreateSystemUseCase {
     if (!isMember) {
       throw new ForbiddenError('You are not a member of this organization');
     }
+
+    await assertProjectReferences(this.prisma, input.projectId, [
+      { subProjectId: input.subProjectId },
+    ]);
 
     const id = this.systemRepository.generateId();
     const system = System.create(

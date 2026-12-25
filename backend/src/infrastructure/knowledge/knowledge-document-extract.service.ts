@@ -54,12 +54,11 @@ export class KnowledgeDocumentExtractService {
     //    ※ API キー解決・bytes ロードよりも前に行う（コスト/外部 I/O を発生させない）。
     const settings = await this.prisma.projectKnowledgeSettings.findUnique({
       where: { projectId },
-      select: { aiExtractionEnabled: true, defaultModel: true },
+      select: { aiExtractionEnabled: true },
     });
     if (settings && settings.aiExtractionEnabled === false) {
       return { created: { nodes: 0, mentions: 0 }, skipped: 'AI_DISABLED' };
     }
-    const model = settings?.defaultModel ?? null;
 
     // 3. API キー解決（会社設定→個人設定→環境変数）。無ければバッチ取り込みと同一メッセージで throw。
     const apiKey = await this.companyKey.resolveForProject(projectId, userId);
@@ -86,7 +85,7 @@ export class KnowledgeDocumentExtractService {
       null,
       filename ?? doc.title,
     );
-    const extraction = await this.claude.extractKnowledge(input, apiKey, model ?? undefined, {
+    const extraction = await this.claude.extractKnowledge(input, apiKey, undefined, {
       projectId,
       area: 'KNOWLEDGE_EXTRACTION',
       userId,

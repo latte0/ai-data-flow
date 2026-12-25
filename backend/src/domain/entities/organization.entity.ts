@@ -13,6 +13,8 @@ export interface ReconstructOrganizationProps {
   name: string;
   slug: string;
   description: string | null;
+  /** 'active' | 'suspended'（省略時は active） */
+  status?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -24,12 +26,14 @@ export class Organization extends BaseEntity {
   private _name: string;
   private _slug: Slug;
   private _description: string | null;
+  private readonly _status: string;
 
   private constructor(
     id: string,
     name: string,
     slug: Slug,
     description: string | null,
+    status: string,
     createdAt: Date,
     updatedAt: Date,
   ) {
@@ -37,6 +41,7 @@ export class Organization extends BaseEntity {
     this._name = name;
     this._slug = slug;
     this._description = description;
+    this._status = status;
   }
 
   /**
@@ -55,7 +60,7 @@ export class Organization extends BaseEntity {
     const description = props.description?.trim() || null;
 
     const now = new Date();
-    return new Organization(id, name, slug, description, now, now);
+    return new Organization(id, name, slug, description, 'active', now, now);
   }
 
   /**
@@ -67,6 +72,7 @@ export class Organization extends BaseEntity {
       props.name,
       Slug.reconstruct(props.slug),
       props.description,
+      props.status ?? 'active',
       props.createdAt,
       props.updatedAt,
     );
@@ -107,6 +113,10 @@ export class Organization extends BaseEntity {
 
   get description(): string | null {
     return this._description;
+  }
+
+  get status(): string {
+    return this._status;
   }
 }
 

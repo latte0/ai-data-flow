@@ -257,4 +257,24 @@ export class ProjectAccessService {
     });
     return !!orgMember && (orgMember.role === 'OWNER' || orgMember.role === 'ADMIN');
   }
+
+  /**
+   * リクエスト主体（ユーザー or APIキー/トークン）版の管理者ゲート。
+   *   - 会社に紐付くAPIキー … COMPANY_ADMIN キーが自社のプロジェクトを扱うときだけ true
+   *     （GENERAL_USER キーは発行者が管理者でも false）
+   *   - 会社スコープトークン … 発行会社のプロジェクトに限り、本人の権限で判定
+   *   - 通常ユーザー / 会社の紐付かない旧キー … 本人（発行者）の権限で判定
+   */
+  async isPrincipalProjectAdmin(principal: AccessPrincipal, projectId: string): Promise<boolean> {
+    if (principal.apiKeyRole && principal.organizationId) {
+      return (
+        principal.apiKeyRole === ApiKeyRole.COMPANY_ADMIN &&
+        (await this.resolveForPrincipal(principal, projectId)) !== null
+      );
+    }
+    if (principal.scopeOrgId && (await this.resolveForPrincipal(principal, projectId)) === null) {
+      return false;
+    }
+    return this.isProjectAdmin(projectId, principal.id);
+  }
 }

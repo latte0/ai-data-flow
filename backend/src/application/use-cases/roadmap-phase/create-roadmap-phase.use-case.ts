@@ -10,7 +10,11 @@ import {
   EntityNotFoundError,
   ForbiddenError,
 } from '../../../domain';
-import { RoadmapPhaseOutput, toRoadmapPhaseOutput } from './roadmap-phase.output';
+import {
+  RoadmapPhaseOutput,
+  assertPhaseNameAvailable,
+  toRoadmapPhaseOutput,
+} from './roadmap-phase.output';
 
 export interface CreateRoadmapPhaseInput {
   userId: string;
@@ -47,6 +51,11 @@ export class CreateRoadmapPhaseUseCase {
     if (!isMember) {
       throw new ForbiddenError('You are not a member of this organization');
     }
+
+    assertPhaseNameAvailable(
+      input.name,
+      await this.roadmapPhaseRepository.findByProjectId(input.projectId),
+    );
 
     const id = this.roadmapPhaseRepository.generateId();
     const phase = RoadmapPhase.create(

@@ -43,6 +43,92 @@ export function domainErrorToStatusAndCode(exception: DomainError): {
   return { status: HttpStatus.BAD_REQUEST, code: 'DOMAIN_ERROR' };
 }
 
+const ENTITY_LABELS: Record<string, string> = {
+  AdoptionStatus: '導入状況',
+  ApiEndpoint: 'API',
+  AsisMemo: 'ASISメモ',
+  Attachment: '添付ファイル',
+  BusinessFlow: '業務フロー',
+  Column: 'カラム',
+  Constraint: '制約条件',
+  CrudMapping: 'CRUDの登録',
+  DailyDigest: '日次ダイジェスト',
+  DatabaseConnection: 'DB接続',
+  DataObject: 'データオブジェクト',
+  DataObjectAnnotation: '関係性マップの付箋・枠',
+  DataObjectRelation: 'オブジェクトの関係線',
+  DataSourceLocation: '一次データの所在',
+  DemandData: '需要データ',
+  DfdAnnotation: 'DFDの付箋',
+  DfdDiagram: 'DFD',
+  DfdFlow: 'DFDの矢印',
+  DfdNode: 'DFDのノード',
+  FlowAnnotation: 'フローの付箋',
+  FlowEdge: '矢印',
+  FlowFolder: 'フローのフォルダ',
+  FlowNode: '工程（ノード）',
+  FlowNodeLink: '入出力リンク',
+  GapItem: 'GAP',
+  GithubConnection: 'GitHub連携',
+  GlossaryTerm: '用語',
+  GlossaryTermMapping: '用語対応',
+  InformationType: '情報種別',
+  IngestionBatch: '取り込みバッチ',
+  IngestionFile: '取り込みファイル',
+  InterestMatrixRow: '関心ごとの行',
+  Invite: '招待リンク',
+  IssueNode: 'イシューのノード',
+  IssueTree: 'イシューツリー',
+  KnowledgeDocument: 'ナレッジ文書',
+  KnowledgeDocumentPage: 'ナレッジ文書のページ',
+  KnowledgeNode: 'ナレッジノード',
+  KnowledgeRelation: 'ナレッジの関係',
+  Kpi: 'KPI',
+  Meeting: '会議体',
+  Organization: '会社',
+  OrganizationMember: '会社メンバー',
+  Phase: 'フェーズ',
+  Product: '商品',
+  Project: 'プロジェクト',
+  ProjectPhase: 'フェーズ',
+  ReportCalendar: '報告カレンダー',
+  Requirement: '要求',
+  Risk: 'リスク',
+  RiskCategory: 'リスクカテゴリ',
+  RoadmapPhase: 'ロードマップのフェーズ',
+  Role: 'ロール',
+  SharedFlow: '共有された業務フロー',
+  Stakeholder: 'ステークホルダー',
+  SubProject: '領域',
+  Supplier: '仕入先',
+  System: 'システム',
+  Table: 'テーブル',
+  TableStatus: 'ステータス',
+  Task: 'タスク',
+  TaskComment: 'コメント',
+  TaskDependency: 'タスクの依存関係',
+  TobeRoadmap: 'TOBEロードマップ',
+  TobeVision: 'TOBEビジョン',
+  User: 'ユーザー',
+};
+
+const FORBIDDEN_MESSAGES: Record<string, string> = {
+  'You are not a member of this organization':
+    'このプロジェクトの会社に所属していないため、操作できません',
+  'You do not have access to this project': 'このプロジェクトを操作する権限がありません',
+};
+
+/** 画面や MCP にそのまま出る文言。ドメイン側の英語メッセージはログ用に残す。 */
+export function domainErrorMessage(error: DomainError): string {
+  if (error instanceof EntityNotFoundError) {
+    return `${ENTITY_LABELS[error.entityName] ?? 'データ'}が見つかりません（ID: ${error.id}）`;
+  }
+  if (error instanceof EntityAlreadyExistsError) {
+    return `同じ内容の${ENTITY_LABELS[error.entityName] ?? 'データ'}がすでに登録されています（${error.value}）`;
+  }
+  return FORBIDDEN_MESSAGES[error.message] ?? error.message;
+}
+
 /**
  * ドメインエラーをHTTPレスポンスに変換するフィルター
  */
@@ -61,7 +147,7 @@ export class DomainExceptionFilter implements ExceptionFilter {
     response.status(status).json({
       statusCode: status,
       code,
-      message: exception.message,
+      message: domainErrorMessage(exception),
       timestamp: new Date().toISOString(),
     });
   }

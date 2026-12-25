@@ -1,5 +1,5 @@
 import { Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { GetLlmUsageSummaryUseCase } from '../../application/use-cases/llm-usage';
 import { CurrentUser, CurrentUserPayload } from '../decorators';
 import { ProjectScopedAccess } from '../decorators/project-scoped-access.decorator';
@@ -14,6 +14,7 @@ export class LlmUsageController {
   constructor(private readonly getSummary: GetLlmUsageSummaryUseCase) {}
 
   @Get('projects/:projectId/llm-usage')
+  @ApiQuery({ name: 'period', required: false, enum: ['month', 'all'] })
   @ApiOperation({
     summary: 'プロジェクトのAI使用量サマリ（モデル別/領域別/概算コスト）',
   })

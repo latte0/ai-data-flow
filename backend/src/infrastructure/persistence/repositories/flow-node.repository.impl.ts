@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { IFlowNodeRepository } from '../../../domain/repositories/flow-node.repository';
 import { FlowNode, FlowNodeType } from '../../../domain/entities/flow-node.entity';
 import { PrismaService } from '../prisma/prisma.service';
+import { deleteGeneratedDfdNodes } from '../generated-dfd-nodes';
 import { FlowNodeType as PrismaFlowNodeType, Prisma } from '@prisma/client';
 
 @Injectable()
@@ -65,7 +66,10 @@ export class PrismaFlowNodeRepository implements IFlowNodeRepository {
   }
 
   async delete(id: string): Promise<void> {
-    await this.prisma.flowNode.delete({ where: { id } });
+    await this.prisma.$transaction(async (tx) => {
+      await deleteGeneratedDfdNodes(tx, { nodeIds: [id] });
+      await tx.flowNode.delete({ where: { id } });
+    });
     await this.prisma.nodeAttachment.deleteMany({ where: { nodeKind: 'FLOW_NODE', nodeId: id } });
     await this.prisma.knowledgeNodeLink.deleteMany({ where: { diagramKind: 'FLOW', diagramNodeId: id } });
   }

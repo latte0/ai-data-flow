@@ -13,6 +13,8 @@ import {
   ProjectAccessService,
   AccessPrincipal,
 } from '../../../infrastructure/services/project-access.service';
+import { PrismaService } from '../../../infrastructure/persistence/prisma/prisma.service';
+import { assertProjectReferences } from '../assert-project-references';
 import {
   ReportCalendarOutput,
   toReportCalendarOutput,
@@ -50,6 +52,7 @@ export class UpdateReportCalendarUseCase {
     @Inject(ORGANIZATION_REPOSITORY)
     private readonly organizationRepository: OrganizationRepository,
     private readonly projectAccess: ProjectAccessService,
+    private readonly prisma: PrismaService,
   ) {}
 
   async execute(
@@ -86,6 +89,10 @@ export class UpdateReportCalendarUseCase {
       reportCalendar.projectId,
       'edit',
     );
+
+    await assertProjectReferences(this.prisma, reportCalendar.projectId, [
+      { stakeholderId: input.stakeholderId, meetingId: input.meetingId },
+    ]);
 
     // 4. ドメインロジック適用
     reportCalendar.update({

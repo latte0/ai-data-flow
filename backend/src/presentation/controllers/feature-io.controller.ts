@@ -91,7 +91,7 @@ export class FeatureIoController {
   @Post(':key/import')
   @ApiOperation({
     summary:
-      'このプロジェクトへ1機能(section)だけを取り込み（mode: replace=その section の対象モデルのみ置換 / merge=追加）',
+      'このプロジェクトへ1機能(section)だけを取り込み（mode: replace=rows に含まれるモデルをその内容に合わせる / merge=追加）',
   })
   @ApiParam({ name: 'projectId', description: '取り込み先プロジェクトID' })
   @ApiParam({ name: 'key', description: 'section キー' })
