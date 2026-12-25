@@ -5,6 +5,41 @@
 import { z } from 'zod';
 import { wrap } from '../lib/api.mjs';
 
+const nodeType = z
+  .enum([
+    'START',
+    'END',
+    'PROCESS',
+    'DECISION',
+    'SYSTEM_INTEGRATION',
+    'MANUAL_OPERATION',
+    'DATA_STORE',
+  ])
+  .describe(
+    'ノード種別。START=開始 / END=終了 / PROCESS=処理（既定） / DECISION=分岐 / ' +
+      'SYSTEM_INTEGRATION=システム連携 / MANUAL_OPERATION=手作業 / DATA_STORE=データ保管',
+  );
+
+// 同じスキーマを使い回すと JSON Schema で $ref になり、読めないクライアントがあるので毎回作る。
+const handleSide = () => z.enum(['top', 'right', 'bottom', 'left']).nullable();
+
+const screens = z.array(
+  z.object({
+    slug: z.string().describe('画面のパス（例: /orders/new）。page_screenshot_list の slug と対応'),
+    label: z.string().optional().describe('画面名（例: 受注登録）'),
+  }),
+);
+
+/** フローに付いている情報の種類と、読み出すルート（/business-flows/:flowId/<path>）。 */
+export const FLOW_INFO_KINDS = {
+  DEFINITION: 'definition',
+  CRUOA: 'cruoa',
+  IO_SUMMARY: 'io-summary',
+  CRUD_MAPPINGS: 'crud-mappings',
+  MERMAID: 'mermaid',
+  SNAPSHOTS: 'snapshots',
+};
+
 export function registerTools(server, call) {
   server.tool(
     'flow_list',
@@ -34,8 +69,8 @@ export function registerTools(server, call) {
       kind: z.enum(['ASIS', 'TOBE']).optional().describe('フロー種別（ASIS=現状 / TOBE=あるべき姿）'),
       parentId: z.string().optional().describe('親フローID（ドリルダウン階層にする場合）'),
       subProjectId: z.string().optional().describe('領域（サブプロジェクト）ID'),
-      asisFlowId: z.string().optional().describe('対応するASISフローID（TOBE作成時のトレーサビリティ）'),
-      folderId: z.string().optional().describe('フローフォルダID'),
+      asisFlowId: z.string().optional().describe('対応するASISフローID（TOBE作成時のトレーサビリティ。同じプロジェクトの ASIS フローに限る）'),
+      folderId: z.string().optional().describe('フローフォルダID（record_list の type=flow_folder で取得）'),
     },
     wrap((body) => call('POST', '/business-flows', { body })),
   );
@@ -65,16 +100,84 @@ export function registerTools(server, call) {
   );
 
   server.tool(
+    'flow_graph_create',
+    '【フローを組み立てるときの第一候補】ノードと矢印を 1 回でまとめて作る。座標は不要（ロールと前後関係から自動配置）。' +
+      '矢印は from → to の向き（from=先に行う工程 / to=次に行う工程）。差し戻しは後の工程から前の工程へ張る。' +
+      '担当は roleName で指定でき、プロジェクトに無いロールは作られる。既存フローへの追記にも使え、from / to には既存ノードIDも書ける。' +
+      '戻り値の check に構造上の問題（向きの誤り・行き止まり・分岐条件の抜けなど）が入るので、あれば直すこと。',
+    {
+      flowId: z.string().describe('フローID'),
+      roles: z
+        .array(
+          z.object({
+            name: z.string().describe('ロール名'),
+            type: z.enum(['HUMAN', 'SYSTEM', 'OTHER']).optional().describe('種別（既定 HUMAN）'),
+          }),
+        )
+        .optional()
+        .describe('新しく作るロール（レーン）。書いた順に上から並ぶ。既存のロール名は無視される'),
+      nodes: z
+        .array(
+          z.object({
+            key: z.string().describe('この呼び出しの中での参照名（edges の from / to に書く）'),
+            label: z.string().describe('工程名'),
+            type: nodeType.optional(),
+            roleName: z.string().optional().describe('担当ロール名（レーン）'),
+            roleId: z.string().optional().describe('担当ロールID（roleName の代わりに指定する場合）'),
+            description: z.string().optional().describe('説明'),
+            processingTime: z.string().optional().describe('処理時間（例: "30分"）'),
+            handledCount: z.string().optional().describe('対応件数（例: "10件/日"）'),
+            supplement: z.string().optional().describe('補足'),
+            screens: screens.optional().describe('この工程で使う画面'),
+          }),
+        )
+        .describe('ノード。START で始まり END で終わるようにする'),
+      edges: z
+        .array(
+          z.object({
+            from: z.string().describe('矢印の起点（先に行う工程）の key または既存ノードID'),
+            to: z.string().describe('矢印の先（次に行う工程）の key または既存ノードID'),
+            label: z.string().optional().describe('矢印のラベル。DECISION から出る矢印には条件を必ず書く'),
+            condition: z.string().optional().describe('分岐条件'),
+            informationTypeId: z.string().optional().describe('矢印上を流れるデータ（情報種別マスタID）'),
+          }),
+        )
+        .describe('矢印'),
+    },
+    wrap(({ flowId, ...body }) => call('POST', `/business-flows/${flowId}/graph`, { body })),
+  );
+
+  server.tool(
+    'flow_check',
+    'フローの構造を検査する（開始へ入る / 終了から出る矢印＝向きの誤り、行き止まり、孤立、分岐条件の抜け、' +
+      '開始から届かない工程、担当の未設定）。フローを作成・変更したら呼び、error と warning を直す。',
+    {
+      flowId: z.string().describe('フローID'),
+    },
+    wrap(({ flowId }) => call('GET', `/business-flows/${flowId}/check`)),
+  );
+
+  server.tool(
+    'flow_auto_layout',
+    'フロー全体を自動整列に戻す（手で動かした位置と、手で固定した矢印の接続辺はリセットされる）。' +
+      '座標の指定で配置が崩れたフローを直すときに使う。',
+    {
+      flowId: z.string().describe('フローID'),
+    },
+    wrap(({ flowId }) => call('POST', `/business-flows/${flowId}/auto-layout`)),
+  );
+
+  server.tool(
     'flow_node_create',
-    'フローにノード（工程）を追加する。positionX/positionY は必須（スイムレーン座標。' +
-      '横方向に約220px間隔、ロールのレーン内のY座標を指定）。roleId でレーン（担当ロール）を指定。',
+    'フローにノード（工程）を 1 つ追加する。複数まとめて作るなら flow_graph_create を使う。' +
+      '座標は省略する（ロールと前後関係から自動配置される）。roleId でレーン（担当ロール）を指定。',
     {
       flowId: z.string().describe('フローID'),
       label: z.string().describe('工程名（ノードのラベル）'),
-      type: z.string().optional().describe('ノード種別（task など。省略可）'),
+      type: nodeType.optional(),
       description: z.string().optional().describe('説明'),
-      positionX: z.number().describe('X座標（必須）'),
-      positionY: z.number().describe('Y座標（必須）'),
+      positionX: z.number().optional().describe('X座標。通常は省略（自動配置）'),
+      positionY: z.number().optional().describe('Y座標。通常は省略（自動配置）'),
       roleId: z.string().optional().describe('担当ロールID（スイムレーンのレーン。role_list で取得）'),
       processingTime: z.string().optional().describe('処理時間（例: "30分"）'),
       handledCount: z.string().optional().describe('対応件数（例: "10件/日"）'),
@@ -85,19 +188,22 @@ export function registerTools(server, call) {
 
   server.tool(
     'flow_node_update',
-    'ノードを更新する（ラベル・ロール・位置・処理時間・補足など）。',
+    'ノードを更新する（ラベル・種別・ロール・位置・大きさ・処理時間・補足など）。処理時間・件数・補足は null で空に戻る。',
     {
       flowId: z.string().describe('フローID'),
       nodeId: z.string().describe('ノードID'),
       label: z.string().optional().describe('工程名'),
+      type: nodeType.optional(),
       description: z.string().optional().describe('説明'),
-      roleId: z.string().optional().describe('担当ロールID'),
-      positionX: z.number().optional().describe('X座標'),
-      positionY: z.number().optional().describe('Y座標'),
+      roleId: z.string().nullable().optional().describe('担当ロールID（null で未割当）'),
+      positionX: z.number().optional().describe('X座標（positionY と一緒に指定）'),
+      positionY: z.number().optional().describe('Y座標（positionX と一緒に指定）'),
+      width: z.number().nullable().optional().describe('幅（null で既定に戻す）'),
+      height: z.number().nullable().optional().describe('高さ（null で既定に戻す）'),
       order: z.number().optional().describe('並び順'),
-      processingTime: z.string().optional().describe('処理時間'),
-      handledCount: z.string().optional().describe('対応件数'),
-      supplement: z.string().optional().describe('補足'),
+      processingTime: z.string().nullable().optional().describe('処理時間'),
+      handledCount: z.string().nullable().optional().describe('対応件数'),
+      supplement: z.string().nullable().optional().describe('補足'),
     },
     wrap(({ flowId, nodeId, ...body }) =>
       call('PUT', `/business-flows/${flowId}/nodes/${nodeId}`, { body }),
@@ -116,16 +222,37 @@ export function registerTools(server, call) {
 
   server.tool(
     'flow_edge_create',
-    'エッジ（矢印）を作成する。informationTypeId でこの矢印上を流れるデータ（情報種別マスタ）を紐付けられる。',
+    'エッジ（矢印）を作成する。向きは sourceNodeId（先に行う工程）→ targetNodeId（次に行う工程）。' +
+      '矢印が出入りする辺は自動で決まるので指定しなくてよい。' +
+      'informationTypeId でこの矢印上を流れるデータ（情報種別マスタ）を紐付けられる。',
     {
       flowId: z.string().describe('フローID'),
-      sourceNodeId: z.string().describe('接続元ノードID'),
-      targetNodeId: z.string().describe('接続先ノードID'),
+      sourceNodeId: z.string().describe('接続元ノードID（先に行う工程）'),
+      targetNodeId: z.string().describe('接続先ノードID（次に行う工程。矢じりが付く側）'),
       label: z.string().optional().describe('エッジのラベル'),
       condition: z.string().optional().describe('分岐条件'),
       informationTypeId: z.string().optional().describe('この矢印上を流れるデータ（情報種別マスタID）'),
     },
     wrap(({ flowId, ...body }) => call('POST', `/business-flows/${flowId}/edges`, { body })),
+  );
+
+  server.tool(
+    'flow_edge_update',
+    'エッジ（矢印）を更新する。つなぎ替え・向きの反転（sourceNodeId と targetNodeId を入れ替える）・ラベル・条件の変更に使う。',
+    {
+      flowId: z.string().describe('フローID'),
+      edgeId: z.string().describe('エッジID'),
+      sourceNodeId: z.string().optional().describe('接続元ノードID（先に行う工程）'),
+      targetNodeId: z.string().optional().describe('接続先ノードID（次に行う工程）'),
+      label: z.string().nullable().optional().describe('ラベル（null で消す）'),
+      condition: z.string().nullable().optional().describe('分岐条件（null で消す）'),
+      informationTypeId: z.string().nullable().optional().describe('流れるデータ（null で解除）'),
+      sourceHandle: handleSide().optional().describe('矢印が出る辺を固定する場合のみ指定（null で自動に戻す）'),
+      targetHandle: handleSide().optional().describe('矢印が入る辺を固定する場合のみ指定（null で自動に戻す）'),
+    },
+    wrap(({ flowId, edgeId, ...body }) =>
+      call('PATCH', `/business-flows/${flowId}/edges/${edgeId}`, { body }),
+    ),
   );
 
   server.tool(
@@ -161,21 +288,60 @@ export function registerTools(server, call) {
   );
 
   server.tool(
+    'flow_node_screens_set',
+    'ノード（工程）で使う画面の紐づけを一括置換する。空配列で全解除。現在の紐づけは flow_get の nodes[].screens。' +
+      'スクリーンショットがまだ無い画面も slug だけで紐づけられる。',
+    {
+      flowId: z.string().describe('フローID'),
+      nodeId: z.string().describe('ノードID'),
+      screens: screens.describe('この工程で使う画面の完全なリスト（既存は全置換される）'),
+    },
+    wrap(({ flowId, nodeId, screens: list }) =>
+      call('PUT', `/business-flows/${flowId}/nodes/${nodeId}/screens`, { body: { screens: list } }),
+    ),
+  );
+
+  server.tool(
+    'page_screenshot_list',
+    'プロジェクトの画面（ページ別スクリーンショット）一覧を取得する。slug が flow_node_screens_set で使う画面のパス。',
+    {
+      projectId: z.string().describe('プロジェクトID'),
+    },
+    wrap(({ projectId }) => call('GET', `/projects/${projectId}/page-screenshots`)),
+  );
+
+  server.tool(
+    'page_screenshot_add',
+    '画面のスクリーンショットを、画像URL または Figma の共有リンクで登録する。',
+    {
+      projectId: z.string().describe('プロジェクトID'),
+      slug: z.string().describe('画面のパス（例: /orders/new）'),
+      source: z.enum(['IMAGE_URL', 'FIGMA']).describe('IMAGE_URL=画像のURL / FIGMA=Figmaの共有リンク'),
+      linkUrl: z.string().describe('URL（https://...）'),
+      caption: z.string().optional().describe('説明'),
+    },
+    wrap(({ projectId, ...body }) => call('POST', `/projects/${projectId}/page-screenshots/link`, { body })),
+  );
+
+  server.tool(
     'flow_mermaid_import',
-    'Mermaid 図（flowchart）を AI 解析してフローへ一括取り込みする。ノード/エッジを効率よく一括生成する手段。' +
-      '既存ノードがあるフローにも追記できる。',
+    'Mermaid 図（flowchart）、または業務の説明文からフローへ一括取り込みする。mermaid と description のどちらか一方を渡す。' +
+      'Mermaid の矢印は書いたとおりの向きで入り、subgraph はロール（レーン）になる。' +
+      '説明文からの生成はAIを使うため、Anthropic APIキーの設定が必要。' +
+      '既存ノードがあるフローにも追記できる。担当や画面まで指定するなら flow_graph_create の方が確実。',
     {
       id: z.string().describe('取り込み先フローID'),
-      mermaid: z.string().describe('Mermaid flowchart のソーステキスト'),
+      mermaid: z.string().optional().describe('Mermaid flowchart のソーステキスト'),
+      description: z.string().optional().describe('業務の説明文（この内容からAIがフローを組み立てる）'),
+      flowKind: z.enum(['ASIS', 'TOBE']).optional().describe('description から作るときの種別（ASIS=現状 / TOBE=あるべき姿）'),
     },
-    wrap(({ id, mermaid }) => call('POST', `/business-flows/${id}/import-mermaid`, { body: { mermaid } })),
+    wrap(({ id, ...body }) => call('POST', `/business-flows/${id}/import-mermaid`, { body })),
   );
 
   server.tool(
     'flow_definition_upsert',
     '業務定義シート③（フロー個別の目的・入出力・開始/終了条件など）を upsert する。' +
-      '取得は api_request で GET /business-flows/:flowId/definition、' +
-      '全フロー一覧は GET /projects/:projectId/flow-definitions。',
+      '取得は flow_info_get（kind=DEFINITION）、全フローの一覧は record_list（type=flow_definition）。',
     {
       flowId: z.string().describe('フローID'),
       purpose: z.string().optional().describe('業務の目的'),
@@ -193,5 +359,77 @@ export function registerTools(server, call) {
       tacitNotes: z.string().optional().describe('暗黙知メモ'),
     },
     wrap(({ flowId, ...body }) => call('PUT', `/business-flows/${flowId}/definition`, { body })),
+  );
+
+  server.tool(
+    'flow_info_get',
+    'フローに付いている情報を種類ごとに取得する。工程と矢印そのものは flow_get。',
+    {
+      flowId: z.string().describe('フローID'),
+      kind: z
+        .enum(Object.keys(FLOW_INFO_KINDS))
+        .describe(
+          'DEFINITION=業務定義（目的・入出力・例外処理など） / CRUOA=CRUOA 情報の地図 / ' +
+            'IO_SUMMARY=入出力の情報種別のまとめ / CRUD_MAPPINGS=このフローの CRUD の登録 / ' +
+            'MERMAID=Mermaid 形式の図 / SNAPSHOTS=変更の履歴（各時点の図を含むので大きい）',
+        ),
+      limit: z.number().int().optional().describe('SNAPSHOTS の件数（新しいものから）'),
+    },
+    wrap(({ flowId, kind, limit }) =>
+      call('GET', `/business-flows/${flowId}/${FLOW_INFO_KINDS[kind]}`, { query: { limit } }),
+    ),
+  );
+
+  server.tool(
+    'flow_cruoa_replace',
+    'フローの CRUOA 情報の地図（情報×担当の表）をまるごと置き換える。渡さなかった行・列・セルは消えるので、' +
+      '先に flow_info_get（kind=CRUOA）で読む。行と列の id は呼び出し側で決め、cells から rowId / colId で参照する。',
+    {
+      flowId: z.string().describe('フローID'),
+      cols: z
+        .array(
+          z.object({
+            id: z.string().describe('列のID（ほかと重複しない値。UUID を推奨）'),
+            label: z.string().nullable().optional().describe('列名（担当など）'),
+            roleId: z.string().nullable().optional().describe('対応するロールID'),
+            order: z.number().optional().describe('並び順'),
+          }),
+        )
+        .describe('列'),
+      rows: z
+        .array(
+          z.object({
+            id: z.string().describe('行のID（ほかと重複しない値。UUID を推奨）'),
+            info: z.string().nullable().optional().describe('情報の名前'),
+            order: z.number().optional().describe('並び順'),
+          }),
+        )
+        .describe('行'),
+      cells: z
+        .array(
+          z.object({
+            rowId: z.string().describe('行のID'),
+            colId: z.string().describe('列のID'),
+            value: z.string().nullable().optional().describe('値（C / R / U / O / A の組み合わせなど）'),
+          }),
+        )
+        .describe('セル'),
+    },
+    wrap(({ flowId, ...body }) => call('PUT', `/business-flows/${flowId}/cruoa`, { body })),
+  );
+
+  server.tool(
+    'flow_child_create',
+    '工程の中身を詳しく描くための子フローを作り、その工程に紐付ける。対象は PROCESS か DECISION の工程だけ。' +
+      '紐付けの解除は record_delete（type=flow_child_link, id=ノードID, parentId=フローID）。',
+    {
+      flowId: z.string().describe('親のフローID'),
+      nodeId: z.string().describe('工程のノードID'),
+      name: z.string().optional().describe('子フロー名（省略時は工程名）'),
+      description: z.string().optional().describe('説明'),
+    },
+    wrap(({ flowId, nodeId, ...body }) =>
+      call('POST', `/business-flows/${flowId}/nodes/${nodeId}/child-flow`, { body }),
+    ),
   );
 }

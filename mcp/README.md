@@ -1,10 +1,11 @@
 # brain-pro MCP server
 
-brain-pro バックエンド（NestJS, `/api` 全302ルート）を **APIキー認証**で叩く MCP サーバ。
+brain-pro バックエンド（NestJS, `/api` 以下の全ルート）を **APIキー認証**で叩く MCP サーバ。
 Claude（Code / Desktop）から IPLoT 方法論パイプライン（Ph.0〜7・ASIS/TOBE業務フロー・イシューツリー・GAP・DFD・データカタログ・タスク・リスク・KPI・導入状況）を直接操作できる。
 
-- curated ツール **134個**（モジュール別、下表）
-- curated にない操作は `list_capabilities` で探して `api_request` で叩く（全302ルートを網羅）
+- 専用ツール（モジュール別、下表）
+- 専用ツールの無い単純な一覧・作成・更新・削除は `record_*`
+- それ以外の操作は `list_capabilities` で探して `api_request` で叩く
 
 ## セットアップ
 
@@ -30,12 +31,21 @@ curl -s -X POST http://localhost:5021/api/auth/login \
 curl -s -X POST http://localhost:5021/api/api-keys \
   -H "Authorization: Bearer <JWT>" \
   -H "Content-Type: application/json" \
-  -d '{"name":"mcp"}'
+  -d '{"name":"mcp","role":"COMPANY_ADMIN","organizationId":"<会社ID>"}'
 # → { "key": "sk_xxxxxxxx...", ... } を控える
 ```
 
-一覧: `GET /api/api-keys`、失効: `DELETE /api/api-keys/:id`。
-APIキーは発行ユーザーの権限で動作する（バックエンドが `x-api-key` ヘッダを受理。Bearer JWT でも可）。
+会社IDは `GET /api/organizations`（同じ JWT）で分かる。キーを発行できるのは、その会社の管理者だけ。
+一覧は `GET /api/api-keys`、失効は `DELETE /api/api-keys/:id`。
+
+キーの権限は発行時の `role` で決まる:
+
+| role | できること |
+|---|---|
+| `COMPANY_ADMIN` | 会社の全プロジェクトの読み書き、メンバー権限の設定（`project_member_*`） |
+| `GENERAL_USER` | 発行時に指定したプロジェクト（`projectIds` か `projectId`。必須）だけの読み書き |
+
+どちらのキーでも、キーやトークンの発行・招待・会社の設定とメンバー・パスワード変更・AIのAPIキーの保存・プロジェクトの削除はできない（403）。これらは画面でログインして行う。
 
 ## 環境変数
 
@@ -94,9 +104,92 @@ AIDATAFLOW_API_KEY=sk_... node index.mjs
 
 | ツール | 説明 |
 |---|---|
-| `list_capabilities` | OpenAPI 全302ルートをタグ別に列挙（`domain` で部分一致フィルタ）。curated にない操作はまずこれで探す |
-| `api_request` | 任意ルートを直接叩く脱出ハッチ（method / path / query / body）。path は `/projects/...` 形式（`/api` プレフィックス不要） |
+| `list_capabilities` | 全ルートをタグ別に列挙。`domain`（タグ名かパスの一部）で絞り込むと、本文とクエリの項目も返す |
+| `api_request` | 任意のルートを直接叩く（method / path / query / body）。path は `/projects/...` 形式（`/api` プレフィックス不要） |
 | `whoami` | GET /auth/me。APIキーの疎通・権限確認 |
+
+### レコードの汎用操作（tools/records.mjs）
+
+専用ツールの無い、単純な一覧・作成・更新・削除を、種類（`type`）を指定して行う。
+項目が分からないときは、`patch`（作成なら `data`）を `{}` にして呼ぶと、送れる項目の一覧が返る（何も変わらない）。
+会社・プロジェクト・メンバー・招待・APIキー・トークン・設定・外部との接続は対象外。
+
+| ツール | 説明 |
+|---|---|
+| `record_list` | 一覧。種類によって `projectId` か `parentId` を渡す |
+| `record_get` | 1件取得 |
+| `record_create` | 作成。`data` を `{}` にすると、登録できる項目の一覧を返す |
+| `record_update` | 部分更新。`patch` を `{}` にすると、変更できる項目の一覧を返す |
+| `record_delete` | 削除（取り消せない） |
+| `record_links_set` | 関連付けの置き換え（会議の出席者・フローの担当者・KPIの測定対象・矢印のAPI・ロールの並び順） |
+
+種類の一覧（ルートの対応表は `tools/records.mjs`）:
+
+| type | 内容 | できること | parentId |
+|---|---|---|---|
+| `asis_memo` | ASISメモ | 一覧・作成・更新・削除 |  |
+| `issue_tree` | イシューツリー | 更新・削除 |  |
+| `issue_node` | 全ツリーのイシューノード | 一覧 |  |
+| `gap` | GAP | 取得・削除 |  |
+| `overview_matrix` | 俯瞰マトリクス | 一覧・取得・作成・更新・削除 |  |
+| `flow_folder` | フローのフォルダ | 一覧・作成・更新・削除 |  |
+| `flow_definition` | 全フローの業務定義 | 一覧 |  |
+| `flow_annotation` | フローの付箋・枠 | 一覧・作成・更新・削除 | フローID |
+| `flow_node_link` | 工程から別フローへの入出力リンク | 一覧・作成・削除 | ノードID |
+| `flow_child_link` | 工程と子フローの紐付け（id はノードID。子フローは残る） | 削除 | フローID |
+| `page_screenshot` | 画面のスクリーンショット | 更新・削除 |  |
+| `dfd_node` | DFDのノード | 更新・削除 |  |
+| `dfd_dataflow` | DFDの矢印 | 更新・削除 |  |
+| `dfd_annotation` | DFDの付箋 | 一覧・作成・更新・削除 | DFD図ID |
+| `data_object` | データオブジェクト | 削除 |  |
+| `data_object_relation` | オブジェクトの関係線 | 更新・削除 |  |
+| `data_object_annotation` | 関係性マップの付箋・枠 | 一覧・更新・削除 |  |
+| `diagram_element` | 図に置いた画像・文字・図形 | 一覧・作成・更新・削除 |  |
+| `node_attachment` | 図のノードに付けた添付 | 一覧・作成・更新・削除 |  |
+| `image_board` | 業務イメージボード | 一覧・取得・作成・更新・削除 |  |
+| `table` | テーブル | 削除 |  |
+| `column` | カラム | 削除 | テーブルID |
+| `crud_mapping` | CRUDの登録 | 削除 |  |
+| `table_status` | テーブルのステータス | 一覧・作成・更新・削除 | テーブルID |
+| `api_endpoint` | システムのAPI | 一覧・更新・削除 |  |
+| `tobe_vision` | TOBEビジョン | 更新・削除 |  |
+| `tobe_roadmap` | TOBEロードマップの行 | 更新・削除 |  |
+| `roadmap_phase` | ロードマップのフェーズ | 一覧・作成・更新・削除 |  |
+| `requirement` | 要求 | 削除 |  |
+| `task_comment` | タスクのコメント（更新・削除は投稿者だけ） | 一覧・作成・更新・削除 | タスクID |
+| `risk_category` | リスクカテゴリ | 作成・更新・削除 |  |
+| `stakeholder` | ステークホルダー | 削除 |  |
+| `stakeholder_assignment` | 全ステークホルダーの担当領域（RACI） | 一覧 |  |
+| `interest_row` | 関心ごとマトリクスの行 | 一覧・作成・更新・削除 |  |
+| `meeting` | 会議体 | 更新・削除 |  |
+| `meeting_occurrence` | 実会議（議事録） | 取得・更新・削除 |  |
+| `report_calendar` | 報告カレンダー | 一覧・作成・更新・削除 |  |
+| `daily_digest` | 日次ダイジェスト | 更新・削除 |  |
+| `kpi` | KPI | 削除 |  |
+| `adoption_status` | 導入状況 | 削除 |  |
+| `phase` | 方法論フェーズ | 削除 |  |
+| `sub_project` | 領域 | 更新・削除 |  |
+| `role` | ロール | 更新・削除 |  |
+| `system` | システム | 更新・削除 |  |
+| `constraint` | 制約・前提 | 更新・削除 |  |
+| `information_type` | 情報種別 | 更新・削除 |  |
+| `data_source_location` | 一次データの所在 | 更新・削除 |  |
+| `glossary_term` | 用語 | 削除 |  |
+| `glossary_mapping` | 用語対応 | 更新・削除 |  |
+| `product` | 商品 | 一覧・作成・更新・削除 |  |
+| `supplier` | 仕入先 | 一覧・作成・更新・削除 |  |
+| `demand_data` | 需要データ | 一覧・作成・更新・削除 |  |
+| `attachment` | プロジェクトの資料ファイル | 一覧・更新・削除 |  |
+| `phase_attachment` | フェーズの添付 | 一覧 | フェーズID |
+| `task_attachment` | タスクの添付 | 一覧 | タスクID |
+| `flow_attachment` | フローの添付 | 一覧 | フローID |
+| `information_type_attachment` | 情報種別の帳票（登録は外部リンクのみ） | 一覧・作成 | 情報種別ID |
+| `knowledge_node` | ナレッジノード | 取得・更新・削除 |  |
+| `knowledge_relation` | ナレッジの関係 | 更新・削除 |  |
+| `knowledge_document` | ナレッジ文書 | 更新・削除 |  |
+| `knowledge_document_page` | ナレッジ文書のページ | 一覧 | ナレッジ文書ID |
+| `knowledge_folder` | ナレッジライブラリのフォルダ | 一覧・作成・更新・削除 |  |
+| `ingestion_batch` | 取り込みバッチ | 一覧 |  |
 
 ### RAG索引（tools/rag.mjs）
 
@@ -114,6 +207,7 @@ AIDATAFLOW_API_KEY=sk_... node index.mjs
 | `project_list` | GET /organizations/:organizationId/projects |
 | `project_create` | POST /organizations/:organizationId/projects |
 | `project_get` | GET /projects/:id |
+| `project_update` | PUT /projects/:id（名前・スラッグ・説明。渡した項目だけ） |
 | `phase_list` | GET /projects/:projectId/phases |
 | `phase_initialize` | POST /projects/:projectId/phases/initialize（Ph.0〜7 冪等初期化） |
 | `phase_update` | PUT /phases/:id（summary / status / order / detail） |
@@ -142,14 +236,24 @@ URLをチャットに貼るとOGPで図のプレビューが展開される（PU
 | `flow_create` | POST /business-flows（`kind`: ASIS\|TOBE） |
 | `flow_update` | PUT /business-flows/:id |
 | `flow_delete` | DELETE /business-flows/:id |
-| `flow_node_create` | POST /business-flows/:flowId/nodes（positionX/Y 必須） |
+| `flow_graph_create` | POST /business-flows/:flowId/graph（ロール・ノード・矢印・画面を一括作成。**フローを作るときはこれ**） |
+| `flow_check` | GET /business-flows/:flowId/check（向きの誤り・行き止まり・分岐条件の抜けなどを検査） |
+| `flow_auto_layout` | POST /business-flows/:flowId/auto-layout（自動整列に戻す） |
+| `flow_node_create` | POST /business-flows/:flowId/nodes（座標は省略可＝自動配置） |
 | `flow_node_update` | PUT /business-flows/:flowId/nodes/:nodeId |
 | `flow_node_delete` | DELETE /business-flows/:flowId/nodes/:nodeId |
 | `flow_edge_create` | POST /business-flows/:flowId/edges（sourceNodeId/targetNodeId） |
+| `flow_edge_update` | PATCH /business-flows/:flowId/edges/:edgeId（つなぎ替え・向きの反転・ラベル） |
 | `flow_edge_delete` | DELETE /business-flows/:flowId/edges/:edgeId |
 | `flow_node_io_set` | PUT /business-flows/:flowId/nodes/:nodeId/information-links（一括置換。DFD の元データ） |
-| `flow_mermaid_import` | POST /business-flows/:id/import-mermaid（ノード/エッジの一括生成） |
+| `flow_node_screens_set` | PUT /business-flows/:flowId/nodes/:nodeId/screens（工程で使う画面の紐づけ。一括置換） |
+| `page_screenshot_list` | GET /projects/:projectId/page-screenshots（紐づけに使う画面の slug 一覧） |
+| `page_screenshot_add` | POST /projects/:projectId/page-screenshots/link（画像URL / Figma リンクで登録） |
+| `flow_mermaid_import` | POST /business-flows/:id/import-mermaid（Mermaid か業務の説明文から。説明文はAIを使う） |
 | `flow_definition_upsert` | PUT /business-flows/:flowId/definition（業務定義シート③） |
+| `flow_info_get` | GET /business-flows/:flowId/{definition\|cruoa\|io-summary\|crud-mappings\|mermaid\|snapshots}（`kind` で種類を選ぶ） |
+| `flow_cruoa_replace` | PUT /business-flows/:flowId/cruoa（CRUOA 情報の地図・全置換） |
+| `flow_child_create` | POST /business-flows/:flowId/nodes/:nodeId/child-flow（PROCESS / DECISION の工程だけ） |
 
 ### イシューツリー・GAP（tools/issues_gaps.mjs）
 
@@ -163,7 +267,12 @@ URLをチャットに貼るとOGPで図のプレビューが展開される（PU
 | `issue_node_delete` | DELETE /issue-trees/:treeId/nodes/:nodeId |
 | `gap_list` | GET /projects/:projectId/gap-items |
 | `gap_create` | POST /projects/:projectId/gap-items |
-| `gap_update` | PUT /gap-items/:id（解決/再オープンは api_request で /resolve /reopen） |
+| `gap_update` | PUT /gap-items/:id |
+| `issue_tree_import_nodes` | POST /issue-trees/:treeId/import（ノードを 1〜1000 件まとめて追加。親を先に書き `parentIndex` で指す） |
+| `gap_status_set` | POST /gap-items/:id/{resolve\|reopen}（解決済みにする / 未解決に戻す） |
+| `gap_ledger_get` / `gap_ledger_upsert` | GET / PUT /projects/:projectId/gap-ledgers（GAP台帳の追記。渡した行・項目だけ変わる） |
+| `gap_analysis_get` / `gap_analysis_replace` | GET / PUT /projects/:projectId/analysis-{pareto\|sensitivity\|gap\|leak}（PUT は全置換） |
+| `overview_matrix_replace` | PUT /overview-matrices/:id（俯瞰マトリクスの中身を全置換。一覧・作成・削除は `record_*`） |
 
 ### TOBE・要求（tools/tobe_requirements.mjs）
 
@@ -177,6 +286,10 @@ URLをチャットに貼るとOGPで図のプレビューが展開される（PU
 | `requirement_create` | POST /requirements |
 | `requirement_update` | PUT /requirements/:id |
 | `requirement_link_flow` | POST /requirements/:id/link-flow |
+| `requirement_get` | GET /requirements/:id（紐付いたフローと CRUD を含む） |
+| `requirement_parse` / `requirement_refine` | POST /requirements/parse / POST /requirements/:id/refine（AIで文章から作る / 詳しく書き直す） |
+| `requirement_link_crud` | POST /requirements/:id/link-crud |
+| `requirement_unlink` | DELETE /requirements/:id/{link-flow\|link-crud}/:mappingId |
 
 ### タスク（tools/tasks.mjs）
 
@@ -184,10 +297,15 @@ URLをチャットに貼るとOGPで図のプレビューが展開される（PU
 |---|---|
 | `task_list` | GET /projects/:projectId/tasks |
 | `task_get` | GET /tasks/:id |
-| `task_create` | POST /projects/:projectId/tasks |
+| `task_create` | POST /projects/:projectId/tasks（issueType / epicId / sprint / storyPoints も指定可） |
 | `task_update` | PUT /tasks/:id |
+| `task_bulk_update` | PUT /projects/:projectId/tasks/bulk（1 件でも不正なら何も変更しない） |
+| `task_baseline_set` | POST /projects/:projectId/tasks/baseline（今の日程を計画として記録 / clear で消去） |
 | `task_delete` | DELETE /tasks/:id |
-| `task_dependency_add` | POST /tasks/:id/dependencies |
+| `task_dependency_add` | POST /tasks/:id/dependencies（type: FS\|SS\|FF\|SF、lagDays） |
+| `task_dependency_remove` | DELETE /tasks/dependencies/:dependencyId |
+| `task_generate_from_issue_tree` | POST /projects/:projectId/tasks/generate-from-issue-tree（打ち手・行動ノードからタスクを作る） |
+| `task_import_csv` | POST /projects/:projectId/tasks/import-{backlog\|jira}（課題キーで照合。同じCSVを再度取り込んでも重複しない） |
 
 ### リスク・ステークホルダー（tools/risks_stakeholders.mjs）
 
@@ -219,6 +337,26 @@ URLをチャットに貼るとOGPで図のプレビューが展開される（PU
 | `data_source_location_create` | POST /projects/:projectId/data-source-locations（`sourceLinks` で複数リンク可） |
 | `role_list` | GET /roles/project/:projectId（スイムレーンのレーン定義） |
 | `role_create` | POST /roles（`type`: HUMAN\|SYSTEM\|OTHER 必須） |
+| `glossary_term_list` / `glossary_term_create` | GET / POST /projects/:projectId/glossary-terms（用語集。`mappings` で各システムでの呼び名も登録） |
+| `glossary_term_update` | PATCH /glossary-terms/:id |
+| `glossary_mapping_create` | POST /glossary-terms/:termId/mappings |
+
+### 会議・議事録・会議資料（tools/meeting_documents.mjs）
+
+Google のドキュメント・スプレッドシート・スライドの中身を読むには、次のどちらかが必要:
+- `google_share_accounts_get` が返すアカウントのどれか1つを、ファイルの共有設定で**閲覧者**に招待する（SERVICE_ACCOUNT=全プロジェクト共通のシステム用 / CONNECTED_ACCOUNT=プロジェクトに接続した Google アカウント）。
+- プロジェクトに接続した Google アカウントが、もともとそのファイルを開ける。
+
+招待したら `meeting_document_fetch` で読み込み、`meeting_document_get` の `fetchedContent` で本文を読む。
+
+| ツール | エンドポイント |
+|---|---|
+| `meeting_list` / `meeting_create` | GET / POST /projects/:projectId/meetings（定例などの会議体） |
+| `meeting_occurrence_list` / `meeting_occurrence_create` | GET / POST /projects/:projectId/meeting-occurrences（開催した会議の議事録。キーワード・開催日で検索） |
+| `meeting_document_list` / `meeting_document_create` | GET / POST /projects/:projectId/meeting-documents（会議の資料。Google のリンクは `kind=GOOGLE_DOC`） |
+| `meeting_document_get` / `meeting_document_update` / `meeting_document_delete` | GET / PATCH / DELETE /meeting-documents/:id（本文は `fetchedContent`） |
+| `meeting_document_fetch` | POST /meeting-documents/:id/{fetch\|google-tabs}（Google から本文 / タブの一覧を読み込む） |
+| `google_share_accounts_get` | GET /projects/:projectId/google-share-accounts（Google のファイルに閲覧者として招待するアカウント） |
 
 ### 日次ダイジェスト（tools/daily_digest.mjs）
 
@@ -227,7 +365,7 @@ Chat/メール/Drive更新などの生ログを、その日の要約として1�
 | ツール | エンドポイント |
 |---|---|
 | `daily_digest_list` | GET /projects/:projectId/daily-digests（日付降順。`fromDate`/`toDate` で絞り込み） |
-| `daily_digest_create` | POST /projects/:projectId/daily-digests（同日分が既にあれば409。`sourceLinks` で複数リンク可） |
+| `daily_digest_create` | POST /projects/:projectId/daily-digests（同日分が既にあれば409。更新は `record_update`。`sourceLinks` で複数リンク可） |
 
 ### DFD・データオブジェクト（tools/data_objects_dfd.mjs）
 
@@ -239,7 +377,7 @@ Chat/メール/Drive更新などの生ログを、その日の要約として1�
 | `dfd_level2_sync` | POST /business-flows/:flowId/dfd |
 | `dfd_node_add` | POST /dfd-diagrams/:diagramId/nodes（kind: FUNCTION\|EXTERNAL_ENTITY\|DATA_STORE） |
 | `dfd_dataflow_add` | POST /dfd-diagrams/:diagramId/flows（矢印ラベルは `dataItem`） |
-| `data_object_list` | GET /projects/:projectId/data-objects（objects＋relations） |
+| `data_object_list` | GET /projects/:projectId/data-objects（`includeTables` で ER 図 /er-graph） |
 | `data_object_create` | POST /projects/:projectId/data-objects |
 | `data_object_update` | PATCH /data-objects/:id |
 | `data_object_relation_create` | POST /projects/:projectId/data-object-relations |
@@ -254,12 +392,15 @@ Chat/メール/Drive更新などの生ログを、その日の要約として1�
 
 | ツール | エンドポイント |
 |---|---|
-| `table_list` | GET /tables/project/:projectId |
+| `table_list` | GET /tables/project/:projectId（`includeColumns` でカラムと CRUD の登録も） |
 | `table_get` | GET /tables/:id |
 | `table_create` | POST /tables |
 | `table_update` | PUT /tables/:id |
 | `column_create` | POST /tables/:tableId/columns |
+| `column_update` | PUT /tables/:tableId/columns/:columnId（部分更新） |
 | `crud_mapping_create` | POST /tables/crud-mappings（columnId・roleId・operation 必須） |
+| `table_import` | POST /tables/import/csv / POST /projects/:projectId/catalog/analyze-schema（CSV から / スキーマ定義の文章からAIで） |
+| `role_permission_set` | PUT /api-endpoints/:id/roles/:roleId / PUT /statuses/:id/roles/:roleId（API・ステータスごとのロール権限） |
 
 ### PM（tools/pm.mjs）
 
@@ -276,14 +417,60 @@ Chat/メール/Drive更新などの生ログを、その日の要約として1�
 
 ### RBAC（tools/rbac.mjs）
 
-プロジェクト単位のメンバー権限。`*_set` / `*_remove` は管理者（全体管理者 or 会社 OWNER/ADMIN）限定。
+プロジェクト単位のメンバー権限。`project_member_*` は会社の管理者限定。
+APIキーで使うときは `COMPANY_ADMIN` ロールのキーが必要（`GENERAL_USER` のキーは `project_my_access` だけ使える）。
 
 | ツール | エンドポイント |
 |---|---|
 | `project_member_list` | GET /projects/:projectId/members（org 全ユーザー＋実効権限。userId はここから） |
 | `project_member_set` | PUT /projects/:projectId/members/:userId（accessLevel: VIEW\|EDIT、upsert） |
 | `project_member_remove` | DELETE /projects/:projectId/members/:userId（既定に戻す） |
-| `project_my_access` | GET /projects/:projectId/my-access（自分の実効権限。**最低 VIEW が必要**。アクセス権なしは accessLevel:null でなく 403） |
+| `project_my_access` | GET /projects/:projectId/my-access（使っているキー/トークンの実効権限。**最低 VIEW が必要**。アクセス権なしは accessLevel:null でなく 403） |
+
+### AI設定・AI使用量（tools/ai_settings.mjs）
+
+| ツール | エンドポイント |
+|---|---|
+| `ai_prompt_get` | GET /projects/:projectId/prompts[/:key]（`key` 省略で一覧） |
+| `ai_prompt_update` | PUT /projects/:projectId/prompts/:key（モデルだけ・本文だけの変更も可） |
+| `ai_prompt_reset` | POST /projects/:projectId/prompts/:key/reset（既定値に戻す） |
+| `llm_usage_get` | GET /projects/:projectId/llm-usage（AI使用量と概算コスト。`period`: month / all） |
+
+### ナレッジ（tools/knowledge.mjs）
+
+| ツール | エンドポイント |
+|---|---|
+| `knowledge_ingest_start` | POST /projects/:projectId/ingestion-batches（文書の取り込みを開始） |
+| `knowledge_batch_status` | GET /ingestion-batches/:id（ファイルごとの進み具合） |
+| `knowledge_batch_control` | POST /ingestion-batches/:id/{resume\|cancel}（再開 / 中止） |
+| `knowledge_file_retry` | POST /ingestion-files/:id/retry（失敗したファイルだけやり直す） |
+| `knowledge_graph_query` | GET /projects/:projectId/knowledge/{graph\|search}（`q` 省略でグラフ全体） |
+| `knowledge_node_merge` | POST /knowledge-nodes/:id/merge（重複したノードを1つにまとめる） |
+| `knowledge_library_search` | GET /projects/:projectId/knowledge-library/search（RAG・文書・ノード・チャット・外部資料を横断検索） |
+| `knowledge_item_folders_set` | PUT /projects/:projectId/knowledge-library/items/:itemType/:itemId/folders（項目を入れるフォルダ） |
+
+### エンティティの JSON 入出力（tools/entity_json.mjs）
+
+フロー・DFD・イシューツリーを1つの JSON として取得し、編集して書き戻す。
+
+| ツール | エンドポイント |
+|---|---|
+| `entity_json_schema` | GET /entity-json/schema（形式の確認。最初に呼ぶ） |
+| `flow_get_json` / `flow_replace_json` | GET / PUT /business-flows/:id/json（フローをまるごと取得・置換） |
+| `flow_create_json` | POST /projects/:projectId/flows/json |
+| `dfd_get_json` / `dfd_replace_json` | GET / PUT /business-flows/:flowId/dfd/json, /projects/:projectId/dfd/json（level 2 / level 1） |
+| `issue_tree_get_json` / `issue_tree_replace_json` | GET / PUT /issue-trees/:id/json |
+| `issue_tree_create_json` | POST /projects/:projectId/issue-trees/json |
+
+### プロジェクト・機能単位の入出力（tools/project_bundle.mjs, tools/feature_io.mjs）
+
+| ツール | エンドポイント |
+|---|---|
+| `project_bundle_schema` | GET /export-schema（形式の確認） |
+| `project_export` / `project_import` | GET /projects/:projectId/export / POST /projects/:projectId/import（プロジェクト全体） |
+| `project_import_as_new` | POST /organizations/:organizationId/projects/import（複製・ひな形からの作成） |
+| `feature_sections_list` / `feature_sections_schema` | GET /projects/:projectId/feature-sections / GET /feature-sections/schema（機能の一覧と形式） |
+| `feature_export` / `feature_import` | GET / POST /projects/:projectId/feature-sections/:key/{export\|import}（機能1つだけ） |
 
 ### ジョブ（tools/jobs.mjs）
 
@@ -291,18 +478,18 @@ Chat/メール/Drive更新などの生ログを、その日の要約として1�
 
 | ツール | エンドポイント |
 |---|---|
-| `ai_job_enqueue` | POST /projects/:projectId/ai-jobs（type: AI_MERMAID_OBJECTMAP\|AI_MERMAID_FLOW\|AI_KPI\|AI_ISSUE_SUGGEST、payload）。戻り `{jobId, status}`。MERMAID系は payload.mermaid（既存 Mermaid）必須＝生成でなく解析。OBJECTMAP は取り込み済み（再 import 不要）、FLOW は result に flow を返す |
+| `ai_job_enqueue` | POST /projects/:projectId/ai-jobs（type: AI_MERMAID_OBJECTMAP\|AI_MERMAID_FLOW\|AI_KPI\|AI_ISSUE_SUGGEST、payload）。戻り `{jobId, status}`。MERMAID系は payload.mermaid（既存の Mermaid）か payload.description（説明文）のどちらか。OBJECTMAP は保存まで行う（再 import 不要）、FLOW は result に flow を返すだけ |
 | `ai_job_get` | GET /jobs/:id（status=SUCCEEDED で result を読む） |
 | `ai_jobs_list` | GET /projects/:projectId/jobs（直近一覧。`limit` 可） |
 
 ## 汎用 `api_request` の使い方
 
-curated ツールにない操作（添付・一括置換シート・スナップショット・AI生成・会議体・各種マスタ管理など）は、
-まず `list_capabilities` で探す:
+専用ツールにも `record_*` にも無い操作（GitHub・DB・外部トラッカーとの接続、ナレッジの設定、図の一括配置など）は、
+まず `list_capabilities` で探す。絞り込むと本文の項目も返る:
 
 ```
-list_capabilities { "domain": "GAP" }
-→ POST /gap-items/{id}/resolve  "GAP解決（status -> RESOLVED）" など
+list_capabilities { "domain": "GitHub" }
+→ { "method": "POST", "path": "/projects/{projectId}/github-connections", "body": "*repoFullName: string, branch: string, ..." } など
 ```
 
 見つけた method/path を `api_request` で叩く（path に `/api` は付けない）:
@@ -310,7 +497,7 @@ list_capabilities { "domain": "GAP" }
 ```
 api_request {
   "method": "POST",
-  "path": "/gap-items/abc123/resolve"
+  "path": "/github-connections/abc123/sync"
 }
 
 api_request {
@@ -320,9 +507,9 @@ api_request {
 }
 
 api_request {
-  "method": "POST",
-  "path": "/phases/xxx/transition",
-  "body": { "status": "IN_PROGRESS" }
+  "method": "PUT",
+  "path": "/projects/xxx/knowledge/settings",
+  "body": { "aiExtractionEnabled": false }
 }
 ```
 
@@ -333,21 +520,38 @@ mcp/
 ├── index.mjs                  # エントリ（McpServer + 全モジュール登録 + stdio）
 ├── lib/
 │   ├── api.mjs                # fetch クライアント（x-api-key、エラー整形、ok/wrap）
-│   └── openapi.mjs            # /api/docs-json のキャッシュ + listOperations(tagFilter?)
+│   └── openapi.mjs            # /api/docs-json のキャッシュ（ルートの一覧・本文の項目）
 └── tools/
     ├── generic.mjs            # list_capabilities / api_request / whoami
+    ├── records.mjs            # record_*（種類 → ルートの表。単純な操作はここに1行足す）
     ├── projects.mjs           # 組織・プロジェクト・フェーズ
     ├── flows.mjs              # 業務フロー・業務定義
     ├── issues_gaps.mjs        # イシューツリー・GAP
     ├── tobe_requirements.mjs  # TOBEビジョン/ロードマップ・要求
     ├── tasks.mjs              # タスク（WBS）
     ├── risks_stakeholders.mjs # リスク（RBS）・ステークホルダー（RACI）
-    ├── masters.mjs            # 領域/情報種別/システム/制約/一次データ所在/ロール
+    ├── masters.mjs            # 領域/情報種別/システム/制約/一次データ所在/ロール/用語集
+    ├── meeting_documents.mjs  # 会議体・議事録・会議資料（Google の読み込み）
     ├── daily_digest.mjs       # 日次ダイジェスト（projectId+dateで一意。sourceLinksで複数リンク）
     ├── data_objects_dfd.mjs   # DFD・データオブジェクト（領域紐付け/注釈/Mermaidインポート含む）
     ├── catalog.mjs            # テーブル/カラム/CRUD
     ├── pm.mjs                 # 憲章/KPI/導入状況/変更履歴
     ├── rag.mjs                # Claude圧縮RAG索引の生成・状態確認・横断検索
+    ├── ai_settings.mjs        # プロンプト・モデルの設定、AI使用量
+    ├── knowledge.mjs          # 文書の取り込み・ナレッジグラフ・ナレッジライブラリ
+    ├── entity_json.mjs        # フロー/DFD/イシューツリーの JSON 入出力
+    ├── feature_io.mjs         # 機能単位の入出力
+    ├── project_bundle.mjs     # プロジェクト全体の入出力
+    ├── share_links.mjs        # 図の共有リンク
     ├── rbac.mjs               # プロジェクト単位メンバー権限（VIEW/EDIT）・my-access
     └── jobs.mjs               # 非同期AIジョブ（enqueue → ai_job_get ポーリング）
 ```
+
+## テスト
+
+```bash
+node --test
+```
+
+`routes.test.mjs` は、各ツールが呼ぶルートがバックエンドのコントローラに実在するかを確かめる。
+バックエンドのルートを変えたら、ここで食い違いに気づける。

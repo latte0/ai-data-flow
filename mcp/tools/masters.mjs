@@ -1,5 +1,7 @@
 /**
  * マスタ（領域/情報種別/システム/制約/一次データ所在/ロール/用語集）
+ *
+ * 更新・削除は records.mjs の record_update / record_delete（用語の更新だけは glossary_term_update）。
  */
 
 import { z } from 'zod';
@@ -229,19 +231,19 @@ export function registerTools(server, call) {
 
   server.tool(
     'glossary_term_update',
-    '用語を更新する（意味・正・カテゴリ・状態など）。',
+    '用語を更新する（意味・正・カテゴリ・状態など。渡した項目だけ変わる。null で空に戻す）。',
     {
       id: z.string().describe('用語ID'),
       name: z.string().optional().describe('正式用語'),
-      termCode: z.string().optional().describe('概念コード'),
-      definition: z.string().optional().describe('意味'),
-      sourceOfTruth: z.string().optional().describe('正（source of truth）'),
-      sourceOfTruthNote: z.string().optional().describe('正の補足'),
-      category: z.string().optional().describe('ドメイン分類'),
+      termCode: z.string().nullable().optional().describe('概念コード'),
+      definition: z.string().nullable().optional().describe('意味'),
+      sourceOfTruth: z.string().nullable().optional().describe('正（source of truth）'),
+      sourceOfTruthNote: z.string().nullable().optional().describe('正の補足'),
+      category: z.string().nullable().optional().describe('ドメイン分類'),
       status: z.enum(['APPROVED', 'DRAFT', 'DEPRECATED']).optional().describe('状態'),
-      notes: z.string().optional().describe('備考'),
+      notes: z.string().nullable().optional().describe('備考'),
       order: z.number().optional().describe('並び順'),
-      subProjectId: z.string().optional().describe('所属領域ID'),
+      subProjectId: z.string().nullable().optional().describe('所属領域ID'),
     },
     wrap(({ id, ...body }) => call('PATCH', `/glossary-terms/${id}`, { body })),
   );

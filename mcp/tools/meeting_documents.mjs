@@ -34,8 +34,55 @@ export function registerTools(server, call) {
       frequency: z.string().optional().describe('頻度（例: 週次 / 月次）'),
       goal: z.string().optional().describe('ゴール/アウトプット'),
       note: z.string().optional().describe('メモ'),
+      dayTime: z.string().optional().describe('曜日・時間（例: 毎週火曜 10:00）'),
+      durationMinutes: z.number().optional().describe('所要時間（分）'),
+      format: z.string().optional().describe('開催形式（例: オンライン / 対面）'),
+      locationUrl: z.string().optional().describe('会議のURL・場所'),
+      requiredAttendees: z.string().optional().describe('必須の出席者'),
+      optionalAttendees: z.string().optional().describe('任意の出席者'),
+      agendaTemplate: z.string().optional().describe('アジェンダのひな形'),
+      preMaterials: z.string().optional().describe('事前に配る資料'),
+      minutesOwner: z.string().optional().describe('議事録の担当'),
+      decisionMaker: z.string().optional().describe('決める人'),
+      ownerStakeholderId: z.string().optional().describe('会議の責任者（ステークホルダーID）'),
+      status: z.string().optional().describe('状態'),
+      order: z.number().optional().describe('並び順'),
     },
     wrap(({ projectId, ...body }) => call('POST', `/projects/${projectId}/meetings`, { body })),
+  );
+
+  // ---- 実会議（議事録） ----
+  server.tool(
+    'meeting_occurrence_list',
+    '開催した会議（議事録）を新しい順に取得する。会議・キーワード・開催日で絞り込める。',
+    {
+      projectId: z.string().describe('プロジェクトID'),
+      meetingId: z.string().optional().describe('会議IDで絞り込む'),
+      q: z.string().optional().describe('キーワード（題名・議事録・決定事項・次の行動・出席者・アジェンダを探す）'),
+      from: z.string().optional().describe('開催日の開始（YYYY-MM-DD。日本時間）'),
+      to: z.string().optional().describe('開催日の終了（YYYY-MM-DD。日本時間、この日を含む）'),
+    },
+    wrap(({ projectId, ...query }) => call('GET', `/projects/${projectId}/meeting-occurrences`, { query })),
+  );
+
+  server.tool(
+    'meeting_occurrence_create',
+    '開催した会議の議事録を1件登録する。定例の回なら meetingId を付ける。単発の会議なら省略する。' +
+      '1件の取得・更新・削除は record_get / record_update / record_delete（type=meeting_occurrence）。',
+    {
+      projectId: z.string().describe('プロジェクトID'),
+      title: z.string().describe('題名（例: 第3回 週次定例）'),
+      meetingId: z.string().optional().describe('会議ID（meeting_list で取得）'),
+      heldAt: z.string().optional().describe('開催日時（ISO 8601。例: 2026-09-08T10:00:00+09:00）'),
+      attendees: z.string().optional().describe('出席者'),
+      agenda: z.string().optional().describe('アジェンダ'),
+      minutes: z.string().optional().describe('議事録の本文'),
+      decisions: z.string().optional().describe('決定事項'),
+      nextActions: z.string().optional().describe('次の行動'),
+      source: z.string().optional().describe('議事録の出どころ（例: 録画ツール名）'),
+      sourceRef: z.string().optional().describe('出どころでのIDやURL'),
+    },
+    wrap(({ projectId, ...body }) => call('POST', `/projects/${projectId}/meeting-occurrences`, { body })),
   );
 
   // ---- 会議別ドキュメント（MeetingDocument） ----
@@ -59,6 +106,7 @@ export function registerTools(server, call) {
       '会議別ドキュメントを作成する。',
       'Google関係のもの（Googleドキュメント/スプレッドシート/スライド/Driveファイルのリンク）を保存するときは',
       "kind='GOOGLE_DOC' とし googleDocUrl に共有URL（https://docs.google.com/... もしくは https://drive.google.com/...）を渡す。",
+      '中身を読むには、google_share_accounts_get が返すアカウントのどれか1つを、ファイルの共有設定で閲覧者に招待しておく。',
       "アプリ内で編集する本文を作るときは kind='INTERNAL'（本文は別途アプリ上で編集）。",
     ].join(' '),
     {
@@ -103,5 +151,45 @@ export function registerTools(server, call) {
       id: z.string().describe('会議別ドキュメントID'),
     },
     wrap(({ id }) => call('DELETE', `/meeting-documents/${id}`)),
+  );
+
+  server.tool(
+    'meeting_document_get',
+    '会議別ドキュメントを1件取得する。GOOGLE_DOC は、取得済みの本文が fetchedContent に入る。' +
+      '空なら meeting_document_fetch で読み込む。',
+    {
+      id: z.string().describe('会議別ドキュメントID'),
+    },
+    wrap(({ id }) => call('GET', `/meeting-documents/${id}`)),
+  );
+
+  server.tool(
+    'meeting_document_fetch',
+    'GOOGLE_DOC（Googleドキュメント / スプレッドシート / スライド）の中身を Google から読み込んで保存する。' +
+      'プロジェクトに接続した Google アカウント、または招待したサービスアカウントで読む。' +
+      '権限が無くて読めないときは、google_share_accounts_get が返すアカウントを閲覧者に招待してもらう。',
+    {
+      id: z.string().describe('会議別ドキュメントID（kind=GOOGLE_DOC）'),
+      target: z
+        .enum(['BODY', 'TABS'])
+        .optional()
+        .describe('BODY=本文（既定） / TABS=ドキュメントのタブ・スプレッドシートのシートの一覧だけ更新'),
+    },
+    wrap(({ id, target }) =>
+      target === 'TABS'
+        ? call('POST', `/meeting-documents/${id}/google-tabs`)
+        : call('POST', `/meeting-documents/${id}/fetch`),
+    ),
+  );
+
+  server.tool(
+    'google_share_accounts_get',
+    'Google のドキュメント・スプレッドシート・スライドを読めるように、共有設定で閲覧者に招待するアカウントを取得する。' +
+      'どれか1つを招待すればよい。SERVICE_ACCOUNT=全プロジェクト共通のシステム用 / ' +
+      'CONNECTED_ACCOUNT=このプロジェクトに接続した Google アカウント。空なら、どちらも設定されていない。',
+    {
+      projectId: z.string().describe('プロジェクトID'),
+    },
+    wrap(({ projectId }) => call('GET', `/projects/${projectId}/google-share-accounts`)),
   );
 }

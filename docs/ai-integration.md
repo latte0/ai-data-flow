@@ -27,8 +27,8 @@ Ph.4 TOBE設計+GAP → Ph.5 提案 → Ph.6 要件定義 → Ph.7 推進）を�
 
 | 系統 | 何 | こんなとき |
 |---|---|---|
-| **(a) MCP サーバ** | リポジトリ同梱 `mcp/index.mjs`（Node, stdio）。curated 134ツール ＋ 脱出ハッチ | Claude Code / Desktop から対話的に操作する。**まずこちらを推奨** |
-| **(b) REST API + Swagger** | `/api` 全302オペレーション。機械可読仕様 `GET /api/docs-json`、人間用 UI `GET /api/docs` | スクリプト/他言語から叩く、MCP に無い操作を直接叩く |
+| **(a) MCP サーバ** | リポジトリ同梱 `mcp/index.mjs`（Node, stdio）。専用ツール ＋ `record_*` ＋ 任意のルートを叩く `api_request` | Claude Code / Desktop から対話的に操作する。**まずこちらを推奨** |
+| **(b) REST API + Swagger** | `/api` 以下の全ルート。機械可読仕様 `GET /api/docs-json`、人間用 UI `GET /api/docs` | スクリプト/他言語から叩く、MCP に無い操作を直接叩く |
 
 MCP は内部でこの REST を叩いているだけなので、両者は同じバックエンド・同じ権限で動きます。
 
@@ -61,8 +61,13 @@ Authorization: Bearer <JWT>
 
 ### APIキー発行手順
 
-平文キー `sk_...` は**作成レスポンスでのみ**返ります（以後は `keyPrefix` のみ）。
-APIキー・JWT は、いずれも**発行/ログインしたユーザーの権限**で動作します（キー自体に独自権限は無い）。
+平文キー `sk_...` は**作成レスポンスでのみ**返ります（以後は `keyPrefix` のみ）。発行できるのは会社の管理者で、画面ログイン（JWT）が必要です。
+JWT はログインしたユーザーの権限で、APIキーは発行時の `role` で動きます。
+
+| role | できること |
+|---|---|
+| `COMPANY_ADMIN` | 会社の全プロジェクトの読み書き、メンバー権限の設定（members 系） |
+| `GENERAL_USER` | 発行時に `projectIds`（または `projectId`）で指定したプロジェクトだけの読み書き。指定は必須 |
 
 ```bash
 # 1) ログインして JWT（accessToken）を得る
@@ -71,10 +76,13 @@ curl -s -X POST https://brain-pro-api.vercel.app/api/auth/login \
   -d '{"email":"demo@iplot.local","password":"password123"}'
 # → { "accessToken": "<JWT>", "user": {...} }
 
-# 2) APIキーを発行（name 必須。任意で projectId。返る "key" が平文 sk_...）
+# 2) 会社IDを調べる
+curl -s https://brain-pro-api.vercel.app/api/organizations -H "Authorization: Bearer <JWT>"
+
+# 3) APIキーを発行（name・role・organizationId が必須。返る "key" が平文 sk_...）
 curl -s -X POST https://brain-pro-api.vercel.app/api/api-keys \
   -H "Authorization: Bearer <JWT>" -H "Content-Type: application/json" \
-  -d '{"name":"ai-agent"}'
+  -d '{"name":"ai-agent","role":"COMPANY_ADMIN","organizationId":"<会社ID>"}'
 # → { "id":"...", "name":"ai-agent", "keyPrefix":"sk_xxxx", "key":"sk_xxxxxxxx..." }
 ```
 
@@ -114,14 +122,16 @@ curl -s -X POST https://brain-pro-api.vercel.app/api/api-keys \
 
 - **閲覧専用（VIEW）で書き込むと `403 Forbidden`**。読み取り（GET）は通る。書き込みで 403 が出たら、まず `my-access` で自分の権限を確認する。
 - **`my-access` 自体も最低 VIEW を要する**（GET なので ProjectAccessGuard が `view` を要求する）。VIEW も EDIT も無いユーザー（=実効 `null` 相当）が呼ぶと、`{accessLevel:null}` ではなく **`403`** が返る。つまり「権限が全く無い project に対し my-access で安全確認する」ことはできず、返り値 `null` は実質「明示メンバー制の project に未掲載」など VIEW 以上を別経路で持つケースでのみ観測される。アクセスできない project かどうかの切り分けは、403 が返ること自体で判断する。
-- **メンバー管理 API（members 系）・操作履歴（`change-logs`）は管理者以外 `403`**。
+- **メンバー管理 API（members 系）・操作履歴（`change-logs`）は管理者以外 `403`**。APIキーで members 系を使うには `COMPANY_ADMIN` ロールのキーが必要。
+- **画面ログイン専用の操作は、APIキーとトークンでは `403`**。キーやトークンの発行・失効、招待リンク、会社の設定とメンバー、プロフィールとパスワードの変更、AIのAPIキーの保存、プロジェクトの削除が該当する。
+- **別のプロジェクトの ID を渡すと `404`**。ID は必ず同じプロジェクトの一覧から取る。
 - `members` の対象 `userId` は必ず `project_member_list` の値を使う（同一組織のメンバーである必要がある）。
 
 ---
 
 ## 4. 非同期ジョブ（AI生成）
 
-重いAI生成（Mermaid 生成・KPI 生成・イシュー候補生成など）は、同期で待たず**ジョブとして起票（enqueue）→ ポーリング**します。
+時間のかかる AI 生成（図の取り込み・KPI 生成・イシュー候補生成など）は、同期で待たず**ジョブとして起票（enqueue）→ ポーリング**します。
 本番は **Upstash QStash** 経由で非同期実行、ローカルは enqueue 内で inline 実行されます。
 
 ### 手順（enqueue → poll）
@@ -131,8 +141,7 @@ H=(-H "x-api-key: $KEY" -H "Content-Type: application/json")
 BASE=https://brain-pro-api.vercel.app/api
 
 # 1) 起票（type 必須。payload は種別ごとの入力。秘匿情報は入れない）
-#    AI_MERMAID_OBJECTMAP / AI_MERMAID_FLOW は payload.mermaid（既存の Mermaid テキスト）が必須。
-#    両者は「Mermaid を AI 生成する」ジョブではなく、与えた Mermaid を AI で解析する処理（§4 参照）。
+#    AI_MERMAID_OBJECTMAP / AI_MERMAID_FLOW は payload.mermaid（既存の Mermaid）か payload.description（説明文）のどちらかが必須。
 curl -s -X POST "${H[@]}" $BASE/projects/<projectId>/ai-jobs \
   -d '{"type":"AI_MERMAID_OBJECTMAP","payload":{"mermaid":"erDiagram\n  CUSTOMER ||--o{ ORDER : places"}}'
 # → { "jobId":"<jobId>", "status":"QUEUED" }
@@ -151,53 +160,78 @@ MCP では `ai_job_enqueue` → `ai_job_get`（ポーリング）→ `ai_jobs_li
 
 | type | 内容 | payload（必須） | result |
 |---|---|---|---|
-| `AI_MERMAID_OBJECTMAP` | 与えた Mermaid（erDiagram 等）を AI 解析し、**オブジェクト関係性マップに取り込む（永続）** | `mermaid`（既存の Mermaid テキスト） | `{ kind:"OBJECT_GRAPH", graph }`（取り込み後のマップ） |
-| `AI_MERMAID_FLOW` | 与えた Mermaid（flowchart 等）を AI 解析し、**業務フロー構造（roles/nodes/edges）に変換**（永続はしない＝compute） | `mermaid`（既存の Mermaid テキスト） | `{ kind:"MERMAID_FLOW", flow }`（クライアント側で適用する） |
+| `AI_MERMAID_OBJECTMAP` | Mermaid（erDiagram 等）か説明文から、**オブジェクト関係性マップに取り込む（保存される）** | `mermaid` か `description` | `{ kind:"OBJECT_GRAPH", graph }`（取り込み後のマップ） |
+| `AI_MERMAID_FLOW` | Mermaid（flowchart 等）か説明文から、**業務フロー構造（roles/nodes/edges）に変換**（保存はしない） | `mermaid` か `description`。任意で `flowKind`（`ASIS`｜`TOBE`） | `{ kind:"MERMAID_FLOW", flow }`（クライアント側で適用する） |
 | `AI_KPI` | KPI 候補を生成（DRAFT で永続） | `category`（`BUSINESS`｜`AI_QUALITY`）ほか任意 | `{ kind:"KPIS", kpis }` |
 | `AI_ISSUE_SUGGEST` | イシュー（課題/原因/打ち手）候補を生成 | `context`（`IssueNodeSuggestContext` 相当） | `{ kind:"ISSUE_SUGGESTIONS", suggestions }` |
 
-> **重要**: `AI_MERMAID_OBJECTMAP` / `AI_MERMAID_FLOW` は「AI に Mermaid を生成させる」ジョブではありません。
-> どちらも `payload.mermaid`（**こちらが用意した Mermaid テキスト**）を入力に取り、AI で解析する処理です。
-> 「説明文から Mermaid を生成する」機能は未実装なので、`payload:{description:...}` で起票すると
-> `payload.mermaid が必要です` でジョブが FAILED になります。
-> `AI_MERMAID_OBJECTMAP` はジョブ内で既にマップへ取り込み（永続）済みのため、`result` に `mermaid` は無く、
-> result を改めて `import-mermaid` に渡す必要はありません（渡すと二重取り込みになります）。
-> Mermaid を「決定的に・自前で組み立てて取り込みたい」だけなら、ジョブを介さず直接
-> `POST /projects/:projectId/data-objects/import-mermaid`（同期。これも内部で AI 解析。§6・注記参照）を使います。
+> **重要**: MERMAID 系は `mermaid`（既存の Mermaid）と `description`（説明文）のどちらかを渡します。両方無いと FAILED になります。
+> `AI_MERMAID_OBJECTMAP` はジョブ内で保存まで終わるので、`result` を `import-mermaid` に渡し直さないでください（二重取り込みになります）。
+> `AI_MERMAID_FLOW` は `result` に構造を返すだけです。フローに直接保存するなら `POST /business-flows/:id/import-mermaid`（MCP `flow_mermaid_import`）を使います。
+> `GET /jobs/:id` は `payload` を返しません。失敗の理由は `error` に入ります。
+
+### AI を呼ぶ操作の失敗
+
+AI を呼ぶ操作（同期・ジョブとも）には Anthropic APIキーの設定が必要で、無いと 400 になります。
+呼び出しに失敗したときは、日本語の理由とともに次の状態が返ります。
+
+- **422** — APIキーが無効・モデルが使えない・入力が受け付けられない。設定か入力を直す。
+- **503** — AI 側の混雑・利用上限・時間切れ。時間をおいて再実行する。
+
+使うモデルと指示文は機能ごとに変えられます（`ai_prompt_get` / `ai_prompt_update` / `ai_prompt_reset`）。使用量と概算コストは `llm_usage_get` で見られます。
 
 ---
 
 ## 5. MCP ツールの地図
 
-MCP curated **134ツール**（モジュール別の代表）＋ 脱出ハッチ。MCP path は `/api` 無し、REST は `/api` 付き。
+まず専用ツール、次に `record_*`、最後に `api_request` の順に使います。MCP path は `/api` 無し、REST は `/api` 付き。
 
 ### コア / 脱出ハッチ（generic）
 | ツール | 対応 | 用途 |
 |---|---|---|
 | `whoami` | `GET /auth/me` | 疎通・認証確認（**最初に呼ぶ**） |
-| `list_capabilities` | `GET /docs-json` を解析 | 全302ルートをタグ別に列挙（`domain` で部分一致フィルタ） |
-| `api_request` | 任意ルート | curated に無い操作を直接実行（method/path/query/body） |
+| `list_capabilities` | `GET /docs-json` を解析 | 全ルートをタグ別に列挙。`domain`（タグ名かパスの一部）で絞り込むと本文の項目も返る |
+| `api_request` | 任意ルート | 専用ツールにも `record_*` にも無い操作を直接実行 |
 
-### モジュール別（代表ツール）
+### レコードの汎用操作（records）
+`record_list` / `record_get` / `record_create` / `record_update` / `record_delete` に種類（`type`）を渡して、専用ツールの無い単純な操作を行います。
+`patch`（作成なら `data`）を `{}` にすると、送れる項目の一覧が返ります（何も変わりません）。関連付けの置き換えは `record_links_set`。
+会社・プロジェクト・メンバー・招待・APIキー・トークン・設定・外部との接続は対象外です。
+
+### モジュール別（代表ツール。全一覧は `mcp/README.md`）
 | モジュール | 代表ツール |
 |---|---|
-| 組織・プロジェクト・フェーズ（projects） | `org_list` / `project_list` / `project_create` / `project_get` / `phase_list` / `phase_initialize` / `phase_update` / **`project_readiness_get`**（設定の充実度） / **`project_readiness_analyze`**（LLM講評） |
-| 業務フロー ASIS/TOBE（flows） | `flow_list` / `flow_get` / `flow_create` / `flow_node_create` / `flow_edge_create` / `flow_node_io_set` / `flow_mermaid_import` / `flow_definition_upsert` |
-| イシューツリー・GAP（issues_gaps） | `issue_tree_create` / `issue_node_add` / `issue_node_update` / `gap_list` / `gap_create` / `gap_update` |
-| TOBE・要件（tobe_requirements） | `tobe_vision_create` / `tobe_roadmap_create` / `requirement_create` / `requirement_link_flow` |
-| タスク（tasks） | `task_list` / `task_create` / `task_update` / `task_dependency_add` |
+| 組織・プロジェクト・フェーズ（projects） | `org_list` / `project_list` / `project_create` / `project_get` / `project_update` / `phase_initialize` / `phase_update` / `project_readiness_get`（設定の充実度） / `project_readiness_analyze`（AIの講評） |
+| 業務フロー ASIS/TOBE（flows） | `flow_list` / `flow_get` / `flow_create` / **`flow_graph_create`**（一括作成） / `flow_check`（検査） / `flow_mermaid_import` / `flow_node_io_set` / `flow_child_create` / `flow_definition_upsert` / `flow_info_get` |
+| イシューツリー・GAP（issues_gaps） | `issue_tree_create` / `issue_tree_import_nodes` / `issue_node_add` / `gap_create` / `gap_update` / `gap_status_set` / `gap_ledger_upsert` / `gap_analysis_replace` / `overview_matrix_replace` |
+| TOBE・要件（tobe_requirements） | `tobe_vision_create` / `tobe_roadmap_create` / `requirement_create` / `requirement_parse` / `requirement_link_flow` / `requirement_link_crud` |
+| タスク（tasks） | `task_list` / `task_create` / `task_update` / `task_bulk_update` / `task_baseline_set` / `task_dependency_add` / `task_generate_from_issue_tree` / `task_import_csv` |
 | リスク・ステークホルダー（risks_stakeholders） | `risk_category_list` / `risk_create` / `stakeholder_create` / `stakeholder_domain_assign` |
-| マスタ（masters） | `sub_project_create`（領域） / `information_type_create` / `system_create` / `constraint_create` / `role_create` |
-| DFD・データオブジェクト（data_objects_dfd） | `dfd_level1_sync` / `dfd_level2_sync` / `data_object_list` / `data_object_relation_create` / `data_object_import_from_dfd` / **`data_object_import_mermaid`** / **`data_object_set_sub_project`** / **`data_object_annotation_create`(SCOPE)** / **`data_object_apply_scope_links`** |
-| データカタログ（catalog） | `table_create` / `column_create` / `crud_mapping_create` |
-| PM（pm） | `charter_upsert` / `kpi_create` / `adoption_status_upsert` / **`change_log_list`**（管理者限定） |
-| **RBAC（rbac）** | **`project_my_access`** / **`project_member_list`** / **`project_member_set`** / **`project_member_remove`** |
-| **ジョブ（jobs）** | **`ai_job_enqueue`** / **`ai_job_get`** / **`ai_jobs_list`** |
-| **共有リンク（share_links）** | **`share_link_issue`** / **`share_link_get`** / **`share_link_revoke`** — 図の閲覧URL（`https://brain-pro.iplot.jp/share/{flow\|dfd\|object-map\|issue-tree}/<token>`、scope=PUBLIC/ORG）。チャット貼付でOGPプレビュー展開 |
+| マスタ（masters） | `sub_project_create`（領域） / `information_type_create` / `system_create` / `constraint_create` / `role_create` / `data_source_location_create` / `glossary_term_create` |
+| 会議・資料（meeting_documents） | `meeting_create` / `meeting_occurrence_create`（議事録） / `meeting_document_create` / `meeting_document_fetch` / `google_share_accounts_get` |
+| 日次ダイジェスト（daily_digest） | `daily_digest_list` / `daily_digest_create` |
+| DFD・データオブジェクト（data_objects_dfd） | `dfd_level1_sync` / `dfd_level2_sync` / `data_object_list` / `data_object_relation_create` / `data_object_import_from_dfd` / `data_object_import_mermaid` / `data_object_apply_scope_links` |
+| データカタログ（catalog） | `table_list` / `table_create` / `table_import` / `column_create` / `crud_mapping_create` / `role_permission_set` |
+| PM（pm） | `charter_upsert` / `kpi_create` / `adoption_status_upsert` / `change_log_list`（管理者限定） |
+| 権限（rbac） | `project_my_access` / `project_member_list` / `project_member_set` / `project_member_remove` |
+| ジョブ（jobs） | `ai_job_enqueue` / `ai_job_get` / `ai_jobs_list` |
+| AI設定（ai_settings） | `ai_prompt_get` / `ai_prompt_update` / `ai_prompt_reset` / `llm_usage_get` |
+| RAG索引（rag） | `rag_search` / `rag_generate` / `rag_status` |
+| ナレッジ（knowledge） | `knowledge_ingest_start` / `knowledge_batch_status` / `knowledge_graph_query` / `knowledge_library_search` |
+| まるごと入出力（entity_json / project_bundle / feature_io） | `flow_get_json` / `flow_replace_json` / `project_export` / `project_import` / `feature_export` / `feature_import` |
+| 共有リンク（share_links） | `share_link_issue` / `share_link_get` / `share_link_revoke` — 図の閲覧URL（`https://brain-pro.iplot.jp/share/{flow\|dfd\|object-map\|issue-tree}/<token>`、scope=PUBLIC/ORG） |
 
-> curated 134ツールは全302オペレーションの代表のみ。**添付ファイル・会議体・関心ごとマトリクス・ASISメモ・
-> コード抽出・GitHub連携・DB接続・各種マスタ管理・スナップショット・組織/会社メンバー管理**などは curated に無いので、
-> `list_capabilities` → `api_request` で叩きます（§7）。
+> どのツールにも無いのは、GitHub・DB・外部トラッカー・Webhook の接続、ナレッジの設定、図のノードの一括配置などです。
+> `list_capabilities` で探して `api_request` で叩きます（§7）。ファイル本体のアップロードは MCP からは行えません。
+
+### 会議の資料（Google）を読むための準備
+
+Google のドキュメント・スプレッドシート・スライドは、次のどちらかで読みます。
+
+- **サービスアカウント** — サーバーの環境変数 `GOOGLE_SA_KEY_B64` に鍵（JSON を base64 にしたもの）を設定し、そのアカウントをファイルの**閲覧者**に招待する。全プロジェクト共通。
+- **プロジェクトに接続した Google アカウント** — 画面で接続する。そのアカウントがファイルを開ければ読める。
+
+招待する相手のメールアドレスは `google_share_accounts_get`（`GET /projects/:projectId/google-share-accounts`）で調べます。どれか1つを招待すれば読めます。
 
 ### Claude Code / Desktop への登録
 
@@ -234,18 +268,18 @@ claude mcp add brain-pro \
 
 ## 6. REST 早見表（主要リソースCRUD）
 
-完全な機械可読仕様は **`GET /api/docs-json`**（OpenAPI 3, 302オペレーション / 194パス）、人間用 UI は **`GET /api/docs`（Swagger UI）**。
-タグ別の詳細な早見表は `skills/brain-pro/references/api-cheatsheet.md` を参照。主要リソースのみ抜粋:
+完全な機械可読仕様は **`GET /api/docs-json`**（OpenAPI 3）、人間用 UI は **`GET /api/docs`（Swagger UI）**。
+全ルートと本文の項目は `skills/brain-pro/references/api-cheatsheet.md` にあります。主要リソースのみ抜粋:
 
 | リソース | 一覧 | 作成 | 取得/更新 |
 |---|---|---|---|
 | 組織 | `GET /organizations` | `POST /organizations`（全体管理者のみ） | — |
-| プロジェクト | `GET /organizations/:organizationId/projects` | `POST /organizations/:organizationId/projects`（*name,*slug） | `GET /projects/:id` |
+| プロジェクト | `GET /organizations/:organizationId/projects` | `POST /organizations/:organizationId/projects`（*name,*slug） | `GET`/`PUT /projects/:id` |
 | メンバー権限 | `GET /projects/:projectId/members` | — | `PUT`/`DELETE /projects/:projectId/members/:userId`・`GET /projects/:projectId/my-access` |
 | フェーズ | `GET /projects/:projectId/phases` | `POST /projects/:projectId/phases/initialize`（冪等） | `PUT /phases/:id`・`POST /phases/:id/transition` |
 | 業務フロー | `GET /business-flows/project/:projectId/all` | `POST /business-flows`（*projectId,*name,kind） | `GET`/`PUT`/`DELETE /business-flows/:id` |
-| フローノード | `GET /business-flows/:id`（同梱） | `POST /business-flows/:flowId/nodes`（*label,*positionX,*positionY） | `PUT`/`DELETE /business-flows/:flowId/nodes/:nodeId` |
-| イシューツリー | `GET /projects/:projectId/issue-trees` | `POST /projects/:projectId/issue-trees`（type=WHY｜SOLUTION） | `GET`/`PUT`/`DELETE /issue-trees/:id`・ノード `POST /issue-trees/:treeId/nodes` |
+| フローノード | `GET /business-flows/:id`（同梱） | `POST /business-flows/:flowId/graph`（工程と矢印を一括。座標は不要）・1つだけ足すなら `/nodes`（*label） | `PUT`/`DELETE /business-flows/:flowId/nodes/:nodeId` |
+| イシューツリー | `GET /projects/:projectId/issue-trees` | `POST /projects/:projectId/issue-trees`（type=WHY｜SOLUTION） | `GET`/`PUT`/`DELETE /issue-trees/:id`・ノード `POST /issue-trees/:treeId/nodes`、まとめて `POST /issue-trees/:treeId/import` |
 | GAP | `GET /projects/:projectId/gap-items` | `POST /projects/:projectId/gap-items`（*businessArea） | `PUT /gap-items/:id`・`POST /gap-items/:id/resolve`・`/reopen` |
 | 要件 | `GET /requirements/project/:projectId` | `POST /requirements`（*projectId,*title） | `PUT /requirements/:id`・`POST /requirements/:id/link-flow` |
 | タスク | `GET /projects/:projectId/tasks` | `POST /projects/:projectId/tasks`（*title） | `PUT`/`DELETE /tasks/:id`・`POST /tasks/:id/dependencies` |
@@ -259,7 +293,7 @@ claude mcp add brain-pro \
 | 操作履歴 | `GET /projects/:projectId/change-logs`（管理者限定） | — | — |
 
 > enum は仕様の候補値のみを使う（例 `kind`=ASIS｜TOBE、`accessLevel`=VIEW｜EDIT、ジョブ `type`=上記4種）。
-> 「行一括置換」系（analysis-*, cruoa, gap-ledgers の PUT）は既存行を入れ替えるので、現状を GET してからマージする。
+> `analysis-*`・`cruoa`・`overview-matrices` の PUT は、まるごと置換する。渡さなかった行は消えるので、先に GET で読む。`gap-ledgers` の PUT は、渡した行の渡した項目だけを更新する。
 
 ---
 
@@ -272,9 +306,9 @@ claude mcp add brain-pro \
 2. `project_create { organizationId, name, slug }`（`POST /organizations/:organizationId/projects`）→ projectId
 3. `phase_initialize { projectId }`（Ph.0〜7 冪等）
 4. `role_create`（レーン: 営業/経理/基幹システム…、type=HUMAN｜SYSTEM｜OTHER）
-5. `flow_create { projectId, name, kind:"ASIS" }` → `flow_node_create`（positionX/Y 必須、roleId でレーン）→ `flow_edge_create`
-   - 早い手段: `flow_mermaid_import { id:flowId, mermaid:"flowchart LR; A-->B" }`
-6. `issue_tree_create { type:"WHY", rootQuestion }` → `issue_node_add { kind:"ISSUE" }`→`{ kind:"CAUSE", parentId }`（なぜ掘り）
+5. `flow_create { projectId, name, kind:"ASIS" }` → `flow_graph_create { flowId, nodes, edges }`（工程と矢印を一括。座標は書かない）→ `check` の指摘を直す
+   - Mermaid か説明文があるなら `flow_mermaid_import { id:flowId, mermaid }` / `{ id:flowId, description }`
+6. `issue_tree_create { type:"WHY", rootQuestion }` → `issue_node_add { kind:"ISSUE" }`→`{ kind:"CAUSE", parentId }`（なぜ掘り。まとめて足すなら `issue_tree_import_nodes`）
 7. `issue_tree_create { type:"SOLUTION" }` → `issue_node_add { kind:"COUNTERMEASURE", recommendation:"ADOPT" }`
 8. `gap_create { projectId, businessArea, asisDescription, tobeDescription, gapDescription, priority, issueTreeId }`
 9. `task_create { projectId, title, issueNodeId }`（打ち手ノードからタスク化）→ `task_dependency_add` で順序付け
@@ -282,7 +316,7 @@ claude mcp add brain-pro \
 ### ② オブジェクトマップ生成（3通り）
 - **フローから半自動**: `flow_node_io_set`（入出力）→ `dfd_level1_sync` → `data_object_import_from_dfd` → `data_object_relation_create`
 - **Mermaid から取り込む**: `data_object_import_mermaid { projectId, mermaid:"erDiagram\n CUSTOMER ||--o{ ORDER : places" }`。**Mermaid を AI で解析して取り込む同期処理**（Anthropic APIキーが必要。冪等）
-- **同じ取り込みを非同期ジョブで回す**: `ai_job_enqueue { type:"AI_MERMAID_OBJECTMAP", payload:{ mermaid:"..." } }`（既存の Mermaid を渡す）→ `ai_job_get` ポーリング → ジョブ内で取り込み済み（result は `{kind:"OBJECT_GRAPH", graph}`。再 import は不要）
+- **同じ取り込みを非同期ジョブで回す**: `ai_job_enqueue { type:"AI_MERMAID_OBJECTMAP", payload:{ mermaid:"..." } }`（`mermaid` の代わりに `description` でもよい）→ `ai_job_get` ポーリング → ジョブ内で取り込み済み（result は `{kind:"OBJECT_GRAPH", graph}`。再 import は不要）
 - **領域分け**: `data_object_set_sub_project`、または `data_object_annotation_create { kind:"SCOPE", subProjectId }` → `data_object_apply_scope_links`
 
 ### ③ 読み取り俯瞰
@@ -296,10 +330,10 @@ claude mcp add brain-pro \
 1. **最初に `whoami`（`GET /auth/me`）** で疎通・認証を確認する。失敗したら APIキー/URL を疑う。
 2. **`project_my_access` で権限を確認**してから書き込む。閲覧専用（VIEW）は書き込みで 403。ただし my-access 自体も最低 VIEW を要し、アクセス権の無い project では `null` でなく 403 が返る（= my-access が 403 ならその project には触れない）。`members` 系・`change-logs` は管理者限定。
 3. **list で全体像を掴む**: `org_list` → `project_list` → `list_capabilities`（タグ別ルート一覧）で地図を持つ。
-4. **curated ツールを最優先**。無ければ `list_capabilities { domain:"..." }` で正確な method/path を探し、`api_request` で叩く（パスを推測しない）。
+4. **専用ツールを最優先**。単純な更新・削除は `record_*`。どちらにも無ければ `list_capabilities { domain:"..." }` で正確な method/path を探し、`api_request` で叩く（パスを推測しない）。
 5. **ID は必ず実取得値**を使う。一覧→詳細→作成→更新の順で、レスポンスの `id` を次の呼び出しへ。ID をでっち上げない。
 6. **MCP の path は `/api` 無し**、**REST 直叩きは `/api` 付き**。ローカルは `:5021`、本番は `brain-pro-api.vercel.app`。
-7. **フローのノードは positionX/positionY 必須**（横220px間隔、縦はロールのレーン帯）。`roleId` を付けないとレーンに乗らない。`role_list` で先にレーンを用意する。
+7. **業務フローは `flow_graph_create` で作る**。座標は書かない（ロールと前後関係から自動で決まる）。担当は `roleName` か `roleId` で必ず付ける（無いとレーンに乗らない）。作ったら `flow_check` の指摘を直す。
 8. **マスタ依存に注意**: 入出力/DFDは `information_type`、CRUD は `column` と `role`、KPI/リスク/ステークホルダーは `sub_project`（領域）を先に作る。
 9. **冪等な初期化を使う**: `phase_initialize` / `*_sync` / `import-from-dfd` は重複作成しないので、迷ったら再実行してよい。`import-mermaid` も冪等（get-or-create）だが、これは **AI 解析を伴い Anthropic APIキーが必要**（鍵未設定だと 400『Anthropic APIキーが未設定です』）なので、鍵なしで叩ける純粋な初期化とは別扱い。
 10. **重いAI生成は非同期ジョブ**（`ai_job_enqueue` → `ai_job_get` ポーリング）。payload に秘匿情報を入れない。`AI_MERMAID_OBJECTMAP` / `AI_MERMAID_FLOW` は `payload.mermaid`（Mermaid解析）**または** `payload.description`（自然言語からのAI生成。`AI_MERMAID_FLOW` は `payload.flowKind: 'ASIS'|'TOBE'` 任意）を受け付ける。どちらも無いと FAILED になる。
@@ -335,6 +369,6 @@ claude mcp add brain-pro \
 
 - `skills/brain-pro/SKILL.md` — Brain Pro 操作スキル（入口・地図・ベストプラクティス）
 - `skills/brain-pro/references/recipes.md` — タスク別レシピ（curl / MCP コピペ）
-- `skills/brain-pro/references/api-cheatsheet.md` — `/api/docs-json` をタグ別に要約した CRUD 早見表
+- `skills/brain-pro/references/api-cheatsheet.md` — 全ルートと本文の項目をタグ別にまとめた早見表
 - `mcp/README.md` — MCP サーバのセットアップとツール一覧
 - `GET /api/docs`（Swagger UI）／ `GET /api/docs-json`（OpenAPI、認証不要）

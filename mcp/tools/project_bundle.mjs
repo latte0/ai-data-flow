@@ -10,7 +10,9 @@
  *
  * mode:
  *   merge   … 既存データを残したまま追加で取り込む（既定）。
- *   replace … プロジェクト内の対象データを全消ししてからバンドルで再構築する。
+ *   replace … バンドルに含まれる section だけを、バンドルの内容に合わせる。同じ id の行は更新し、
+ *             バンドルに無い行は削除する。含まれない section と添付ファイルは削除しない。
+ *             部分的に直したいときは、触らない section を entities から外して渡すと安全。
  *
  * バンドルは seed-demo.ts と同じ FK 依存順（構築順）でエンティティを並べており、
  * export 対象モデルと import 順序の基準になっている。
@@ -22,7 +24,7 @@ import { wrap } from '../lib/api.mjs';
 const importModeSchema = z
   .enum(['merge', 'replace'])
   .describe(
-    '取り込みモード。merge=既存データを残して追加（既定） / replace=対象データを全消ししてバンドルで再構築',
+    '取り込みモード。merge=既存データを残して追加（既定） / replace=バンドルに含まれる section をその内容に合わせる（同じ id の行は更新、無い行は削除。含まれない section・添付ファイルは残す）',
   );
 
 const bundleSchema = z
@@ -44,8 +46,10 @@ export function registerTools(server, call) {
   server.tool(
     'project_export',
     'プロジェクト全体を1つの独自JSONバンドルとして取得する（view 権限）。' +
-      'フェーズ/フロー/イシュー/GAP/DFD/データカタログ/タスク/リスク/KPI/導入状況などを ' +
-      'seed-demo.ts と同じ FK 依存順で含む。取得したバンドルを編集して project_import で書き戻せる。',
+      'フェーズ/フロー/イシュー/GAP/DFD/データカタログ/用語集/タスク/リスク/KPI/会議記録/導入状況などを ' +
+      'seed-demo.ts と同じ FK 依存順で含む。取得したバンドルを編集して project_import で書き戻せる。' +
+      '添付ファイルの本体・画面スクリーンショット・共有リンク・外部連携の設定・編集履歴は含まない。' +
+      '含められなかった内容があれば warnings に入る。',
     {
       projectId: z.string().describe('エクスポート対象プロジェクトID'),
     },
@@ -55,9 +59,10 @@ export function registerTools(server, call) {
   server.tool(
     'project_import',
     '既存プロジェクトへバンドルを取り込む（edit 権限）。' +
-      'mode=merge（既定）は既存データを残して追加、mode=replace は対象データを全消ししてから再構築する。' +
+      'mode=merge（既定）は既存データを残して追加、mode=replace はバンドルに含まれる section だけをその内容に合わせる' +
+      '（同じ id の行は更新、バンドルに無い行は削除。entities から外した section は変更しない。空配列 [] は全削除）。' +
       'バンドルは project_export で取得・編集したものを渡す（形式は project_bundle_schema 参照）。' +
-      '取り込んだ section ごとの件数サマリを返す。',
+      '返り値の counts は実際に保存された件数、warnings は飛ばした行・外れた紐づけの説明。warnings があれば必ず利用者に伝えること。',
     {
       projectId: z.string().describe('取り込み先プロジェクトID'),
       bundle: bundleSchema,

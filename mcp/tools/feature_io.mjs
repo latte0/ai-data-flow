@@ -26,7 +26,7 @@
  *   2. feature_sections_schema()           … 各 section の rows ペイロード形式（JSON Schema）を把握する。
  *   3. feature_export({projectId, section}) … その機能を { formatVersion, section, rows } で取得する。
  *   4. （rows をローカルで編集する）
- *   5. feature_import({projectId, section, rows, mode}) … 取り込む（merge=追加 / replace=その section の対象モデルのみ置換）。
+ *   5. feature_import({projectId, section, rows, mode}) … 取り込む（merge=追加 / replace=rows に含まれるモデルをその内容に合わせる）。
  *
  * import 時の FK 解決:
  *   - section 内モデル間 FK・自己参照は呼び出しローカルの idMap で旧→新解決。
@@ -40,7 +40,7 @@ import { wrap } from '../lib/api.mjs';
 const importModeSchema = z
   .enum(['merge', 'replace'])
   .describe(
-    '取り込みモード。merge=既存データを残して追加（既定） / replace=この section の対象モデルのみ全消ししてから再構築（他 section には触れない）',
+    '取り込みモード。merge=既存データを残して追加（既定） / replace=rows に含まれるモデルをその内容に合わせる（同じ id の行は更新、rows に無い行は削除。rows に無いモデルは変更しない）',
   );
 
 const rowsSchema = z
@@ -101,11 +101,12 @@ export function registerTools(server, call) {
   server.tool(
     'feature_import',
     'このプロジェクトへ1 機能(section)だけを取り込む（edit 権限）。' +
-      'mode=merge（既定）は既存を残して追加（@@unique 衝突は get-or-create / skip）、' +
-      'mode=replace はこの section の対象モデルのみ逆順で全消ししてから再構築する（他 section には触れない）。' +
+      'mode=merge（既定）は既存を残して追加（@@unique 衝突は get-or-create）、' +
+      'mode=replace は rows に含まれるモデルをその内容に合わせる（同じ id の行は更新するので他 section からの紐づけは残る。' +
+      'rows に無い行は削除され、その行への紐づけは外れる）。' +
       'rows は feature_export の rows（{ <model>: Row[] }）を編集したものを渡す（形式は feature_sections_schema 参照）。' +
       '依存先 section への FK は既存DB の id で解決される（同一DB round-trip なら一致）。' +
-      '取り込んだモデルごとの件数サマリと warnings を返す。' +
+      '返り値の counts は実際に保存された件数、warnings は飛ばした行・外れた紐づけの説明。warnings があれば必ず利用者に伝えること。' +
       'POST /api/projects/:projectId/feature-sections/:key/import。',
     {
       projectId: z.string().describe('取り込み先プロジェクトID'),

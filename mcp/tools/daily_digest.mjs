@@ -4,7 +4,7 @@
  * Chat/メール/Drive更新などの生ログを、その日の人間可読な要約として1件記録する置き場。
  * 要約そのものはエージェント（呼び出し側）が作る。brain-proは「置き場＋横断検索・権限」を担う。
  * projectId + date で一意（1プロジェクト・1日につき1件。同じ日に作り直したいときは
- * daily_digest_list で既存分の id を調べ、api_request で PATCH /daily-digests/:id を使う）。
+ * daily_digest_list で既存分の id を調べ、record_update（type=daily_digest）を使う）。
  */
 
 import { z } from 'zod';
@@ -30,10 +30,10 @@ export function registerTools(server, call) {
     'daily_digest_create',
     'その日の日次ダイジェストを作成する。projectId + date で一意なので、' +
       '同じ日の分が既にある場合は409エラーになる（daily_digest_listで確認し、' +
-      '更新したいときは api_request で PATCH /daily-digests/:id を使う）。',
+      '更新したいときは record_update の type=daily_digest を使う）。',
     {
       projectId: z.string().describe('プロジェクトID'),
-      date: z.string().describe('対象日（ISO文字列。例: 2026-09-08）'),
+      date: z.string().describe('対象日（YYYY-MM-DD。日時を渡すと日本時間の日付になる。例: 2026-09-08）'),
       title: z.string().optional().describe('タイトル'),
       content: z.string().describe('ダイジェスト本文（要約）'),
       sources: z

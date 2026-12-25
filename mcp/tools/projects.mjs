@@ -46,6 +46,18 @@ export function registerTools(server, call) {
   );
 
   server.tool(
+    'project_update',
+    'プロジェクトの名前・スラッグ・説明を変更する（渡した項目だけ変わる。編集権限が必要）。',
+    {
+      id: z.string().describe('プロジェクトID'),
+      name: z.string().optional().describe('プロジェクト名'),
+      slug: z.string().optional().describe('スラッグ（URL用識別子。同じ会社の中で重複不可）'),
+      description: z.string().nullable().optional().describe('説明（null で空に戻す）'),
+    },
+    wrap(({ id, ...body }) => call('PUT', `/projects/${id}`, { body })),
+  );
+
+  server.tool(
     'phase_list',
     'プロジェクトの方法論フェーズ一覧（Ph.0〜7）を取得する。各フェーズの status / summary を確認できる。',
     {
@@ -66,7 +78,7 @@ export function registerTools(server, call) {
   server.tool(
     'phase_update',
     'フェーズの summary / status / order / detail を更新する（状態遷移を含む）。' +
-      '状態遷移だけなら api_request で POST /phases/:id/transition も使える。',
+      '状態だけを変えるときも status を渡す。',
     {
       id: z.string().describe('フェーズID（phase_list で取得）'),
       summary: z.string().optional().describe('フェーズのサマリ'),

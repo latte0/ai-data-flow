@@ -44,7 +44,7 @@ export function registerTools(server, call) {
 
   server.tool(
     'dfd_node_add',
-    'DFDノード（プロセス/データストア/外部実体）を手動追加する。更新・削除は api_request の PATCH/DELETE /dfd-nodes/:id。',
+    'DFDノード（プロセス/データストア/外部実体）を手動追加する。更新・削除は record_update / record_delete（type=dfd_node）。',
     {
       diagramId: z.string().describe('DFD図ID（dfd_level1_get / dfd_level2_get で取得）'),
       label: z.string().describe('ノードのラベル'),
@@ -62,7 +62,7 @@ export function registerTools(server, call) {
   server.tool(
     'dfd_dataflow_add',
     'DFDのデータフロー（矢印）を追加する。dataItem が矢印のラベル（流れるデータ名）。' +
-      '更新・削除は api_request の PATCH/DELETE /dfd-flows/:id。',
+      '更新・削除は record_update / record_delete（type=dfd_dataflow）。',
     {
       diagramId: z.string().describe('DFD図ID'),
       sourceNodeId: z.string().describe('接続元DFDノードID'),
@@ -76,11 +76,17 @@ export function registerTools(server, call) {
 
   server.tool(
     'data_object_list',
-    'オブジェクト関係性マップを取得する（objects＋relations）。ER図グラフは api_request の GET /projects/:projectId/er-graph。',
+    'オブジェクト関係性マップを取得する（objects＋relations）。includeTables=true で ER 図の形' +
+      '（テーブル・カラムと外部キーの線も含む）で返す。',
     {
       projectId: z.string().describe('プロジェクトID'),
+      includeTables: z.boolean().optional().describe('true で ER 図（テーブルと外部キー）も含める'),
     },
-    wrap(({ projectId }) => call('GET', `/projects/${projectId}/data-objects`)),
+    wrap(({ projectId, includeTables }) =>
+      includeTables
+        ? call('GET', `/projects/${projectId}/er-graph`)
+        : call('GET', `/projects/${projectId}/data-objects`),
+    ),
   );
 
   server.tool(
@@ -100,12 +106,12 @@ export function registerTools(server, call) {
 
   server.tool(
     'data_object_update',
-    'データオブジェクトを部分更新する（name / description / color / order）。',
+    'データオブジェクトを部分更新する（渡した項目だけ変わる。null で空に戻す）。',
     {
       id: z.string().describe('データオブジェクトID'),
       name: z.string().optional().describe('オブジェクト名'),
-      description: z.string().optional().describe('説明'),
-      color: z.string().optional().describe('カラー（HEX形式）'),
+      description: z.string().nullable().optional().describe('説明'),
+      color: z.string().nullable().optional().describe('カラー（HEX形式）'),
       order: z.number().optional().describe('並び順'),
     },
     wrap(({ id, ...body }) => call('PATCH', `/data-objects/${id}`, { body })),
@@ -114,7 +120,7 @@ export function registerTools(server, call) {
   server.tool(
     'data_object_relation_create',
     'オブジェクト間の関係線を作成する（source=target は拒否される）。' +
-      '更新・削除は api_request の PATCH/DELETE /data-object-relations/:id。',
+      '更新・削除は record_update / record_delete（type=data_object_relation）。',
     {
       projectId: z.string().describe('プロジェクトID'),
       sourceObjectId: z.string().describe('接続元オブジェクトID'),
@@ -173,8 +179,7 @@ export function registerTools(server, call) {
     'オブジェクト関係性マップ上の注釈を作成する。kind=STICKY（付箋）/ COMMENT（メモ）/ SCOPE（領域枠）。' +
       'SCOPE はキャンバス上の矩形で領域（サブプロジェクト）を可視化する枠で、borderStyle/fillOpacity/subProjectId/visible を指定し、' +
       'data_object_apply_scope_links でその枠内のオブジェクトを subProjectId に一括紐付けできる。' +
-      '取得は api_request の GET /projects/:projectId/data-object-annotations、' +
-      '更新・削除は api_request の PATCH/DELETE /data-object-annotations/:id。',
+      '取得・更新・削除は record_list / record_update / record_delete（type=data_object_annotation）。',
     {
       projectId: z.string().describe('プロジェクトID'),
       kind: z

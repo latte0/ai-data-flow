@@ -2,10 +2,10 @@
 /**
  * brain-pro MCP server
  *
- * brain-pro バックエンド（NestJS, /api 全292ルート）を APIキー認証で叩く MCP サーバ。
+ * brain-pro バックエンド（NestJS, /api 以下の全ルート）を APIキー認証で叩く MCP サーバ。
  * IPLoT 方法論パイプライン（Ph.0〜7 / ASIS・TOBEフロー / イシューツリー / GAP / DFD /
  * データカタログ / タスク / リスク / KPI / 導入状況）を curated ツールとして公開し、
- * curated 外の操作は list_capabilities + api_request でフォールバックできる。
+ * 単純な更新・削除は record_*、それ以外の操作は list_capabilities + api_request で行える。
  *
  * 環境変数:
  *   AIDATAFLOW_API_URL  バックエンドのベースURL（既定 http://localhost:5021）
@@ -21,6 +21,7 @@ import { createApiClient } from './lib/api.mjs';
 import { initOpenApi } from './lib/openapi.mjs';
 
 import * as generic from './tools/generic.mjs';
+import * as records from './tools/records.mjs';
 import * as projects from './tools/projects.mjs';
 import * as projectBundle from './tools/project_bundle.mjs';
 import * as featureIo from './tools/feature_io.mjs';
@@ -41,6 +42,7 @@ import * as rag from './tools/rag.mjs';
 import * as meetingDocuments from './tools/meeting_documents.mjs';
 import * as shareLinks from './tools/share_links.mjs';
 import * as dailyDigest from './tools/daily_digest.mjs';
+import * as aiSettings from './tools/ai_settings.mjs';
 
 const API_URL = (process.env.AIDATAFLOW_API_URL || 'http://localhost:5021').replace(/\/$/, '');
 const API_KEY = process.env.AIDATAFLOW_API_KEY;
@@ -58,6 +60,7 @@ const server = new McpServer({ name: 'brain-pro', version: '1.0.0' });
 
 const modules = [
   generic,
+  records,
   projects,
   projectBundle,
   featureIo,
@@ -78,6 +81,7 @@ const modules = [
   meetingDocuments,
   shareLinks,
   dailyDigest,
+  aiSettings,
 ];
 
 for (const mod of modules) {

@@ -6,19 +6,17 @@
  * 取り込みは2階層（IngestionBatch → IngestionFile）で、各ファイル単位の細かいステータス・
  * 試行回数・エラーを保持し、個別リトライ／再開できる（spec §7）。
  *
- * ── 4 ツール ──────────────────────────────────────────────────────────
- *   1) knowledge_ingest_start   バッチ作成（ソース＋ファイル指定 → 各ファイルにジョブ投入）
- *   2) knowledge_batch_status   バッチ詳細（files 込みの細かいステータス）をポーリング取得
- *   3) knowledge_file_retry     失敗ファイルの個別リトライ（ジョブ再投入。MERGE は冪等で安全）
- *   4) knowledge_graph_query    ナレッジグラフ取得（q 無し＝nodes/edges/documents 全体 /
- *                               q 有り＝ラベル/タイトル部分一致 search）
+ * ── ツール ──────────────────────────────────────────────────────────
+ *   knowledge_ingest_start     バッチ作成（ソース＋ファイル指定 → 各ファイルにジョブ投入）
+ *   knowledge_batch_status     バッチ詳細（files 込みの細かいステータス）をポーリング取得
+ *   knowledge_batch_control    バッチの再開・中止
+ *   knowledge_file_retry       失敗ファイルの個別リトライ（ジョブ再投入。MERGE は冪等で安全）
+ *   knowledge_graph_query      ナレッジグラフ取得（q 無し＝全体 / q 有り＝部分一致 search）
+ *   knowledge_node_merge       重複したノードの統合
+ *   knowledge_library_search   RAG・文書・ノード・チャット・資料の横断検索
+ *   knowledge_item_folders_set 項目を入れるフォルダの設定
  *
- * curated 外の操作（resume/cancel/skip/設定・ノード編集など）は generic の api_request で:
- *   - POST   /ingestion-batches/:id/resume   バッチ再開（PENDING/FAILED/stale を再投入）
- *   - POST   /ingestion-batches/:id/cancel   バッチキャンセル
- *   - POST   /ingestion-files/:id/skip       ファイルを手動 SKIP
- *   - GET/PUT /projects/:projectId/knowledge/settings  課金ガード設定
- *   - GET    /knowledge-nodes/:id            ノード詳細（mentions 込み）
+ * ノード・関係・文書・フォルダの更新と削除は records.mjs（record_*）。
  *
  * 注意: ファイルの原本 bytes をアップロードする操作（multipart → Blob）は MCP では扱わない。
  *   UPLOAD ソースは事前に blobUrl を取得済みであること。素材を溜めるだけで Claude を呼ばない
@@ -47,6 +45,10 @@ const sourceFileSchema = z.object({
     .optional()
     .describe('原本の Blob URL。UPLOAD ソースでは必須（事前アップロード済の URL）'),
 });
+
+const libraryItemType = z
+  .enum(['RAG', 'KNOWLEDGE_DOCUMENT', 'KNOWLEDGE_NODE', 'CHAT', 'RESOURCE'])
+  .describe('RAG=索引 / KNOWLEDGE_DOCUMENT=文書 / KNOWLEDGE_NODE=グラフのノード / CHAT=連携したチャット / RESOURCE=外部資料');
 
 export function registerTools(server, call) {
   server.tool(
@@ -97,8 +99,8 @@ export function registerTools(server, call) {
       'バッチの status（PENDING/EXPANDING/RUNNING/PARTIAL/SUCCEEDED/FAILED/CANCELLED）と件数カウンタ、' +
       'および各 IngestionFile の status（PENDING/FETCHING/EXPANDING/PREPROCESSING/EXTRACTING/MERGING/' +
       'SUCCEEDED/FAILED/SKIPPED）・step・progress・attempts・error・knowledgeDocumentId を返す。' +
-      'FAILED のファイルは knowledge_file_retry で個別再投入できる（バッチごと再開は api_request の ' +
-      'POST /ingestion-batches/:id/resume）。' +
+      'FAILED のファイルは knowledge_file_retry で個別再投入できる（バッチごとの再開・中止は ' +
+      'knowledge_batch_control）。' +
       'GET /api/ingestion-batches/:id。',
     {
       batchId: z.string().describe('バッチID（knowledge_ingest_start の戻り id）'),
@@ -112,7 +114,7 @@ export function registerTools(server, call) {
       '当該ファイルの BackgroundJob を再投入する（FAILED→QUEUED、attempts は積み増し）。' +
       'グラフへの MERGE は冪等なので、同じファイルを再処理してもノード/エッジは重複しない。' +
       '戻り値は再投入後の IngestionFile。バッチ全体の未処理/失敗をまとめて再開したい場合は ' +
-      'api_request で POST /ingestion-batches/:id/resume を使う。' +
+      'knowledge_batch_control（action=RESUME）を使う。' +
       'POST /api/ingestion-files/:id/retry。',
     {
       fileId: z
@@ -128,7 +130,7 @@ export function registerTools(server, call) {
       'q を省略すると全体（{ nodes, edges, documents }）を返す: nodes=タグ(TAG)/実体(ENTITY) のノード、' +
       'edges=ノード間の関係（KnowledgeRelation）、documents=取り込んだ文書ノード。' +
       'q を指定するとラベル/タイトルの部分一致 search 結果を返す。' +
-      'ノードの mentions（出典文書＋snippet）詳細は api_request で GET /knowledge-nodes/:id。' +
+      'ノードの mentions（出典文書＋snippet）の詳細は record_get（type=knowledge_node）。' +
       'q 無し → GET /api/projects/:projectId/knowledge/graph、' +
       'q 有り → GET /api/projects/:projectId/knowledge/search?q=。',
     {
@@ -142,6 +144,67 @@ export function registerTools(server, call) {
       q !== undefined && q !== ''
         ? call('GET', `/projects/${projectId}/knowledge/search`, { query: { q } })
         : call('GET', `/projects/${projectId}/knowledge/graph`),
+    ),
+  );
+
+  server.tool(
+    'knowledge_batch_control',
+    '取り込みバッチを再開または中止する（edit 権限）。',
+    {
+      batchId: z.string().describe('バッチID（一覧は record_list の type=ingestion_batch）'),
+      action: z
+        .enum(['RESUME', 'CANCEL'])
+        .describe('RESUME=未処理・失敗のファイルをもう一度流す / CANCEL=まだ始まっていないファイルを取りやめる'),
+    },
+    wrap(({ batchId, action }) =>
+      action === 'RESUME'
+        ? call('POST', `/ingestion-batches/${batchId}/resume`)
+        : call('POST', `/ingestion-batches/${batchId}/cancel`),
+    ),
+  );
+
+  server.tool(
+    'knowledge_node_merge',
+    '同じものを指す2つのナレッジノードを1つにまとめる（id のノードを targetNodeId に統合し、id は消える）。取り消せない。',
+    {
+      id: z.string().describe('統合して消すノードのID'),
+      targetNodeId: z.string().describe('残すノードのID'),
+    },
+    wrap(({ id, targetNodeId }) => call('POST', `/knowledge-nodes/${id}/merge`, { body: { targetNodeId } })),
+  );
+
+  server.tool(
+    'knowledge_library_search',
+    'ナレッジライブラリ（RAG索引・文書・ノード・チャット・資料）を横断検索する。q を省略すると一覧になる。',
+    {
+      projectId: z.string().describe('プロジェクトID'),
+      q: z.string().optional().describe('検索語'),
+      itemTypes: z.array(libraryItemType).optional().describe('種類で絞り込む（省略で全部）'),
+      folderId: z.string().optional().describe('フォルダで絞り込む（record_list の type=knowledge_folder で取得）'),
+      unclassified: z.boolean().optional().describe('true で、どのフォルダにも入っていないものだけ'),
+      limit: z.number().int().min(1).max(100).optional().describe('件数（1〜100）'),
+    },
+    wrap(({ projectId, itemTypes, ...query }) =>
+      call('GET', `/projects/${projectId}/knowledge-library/search`, {
+        query: { ...(itemTypes?.length ? { itemTypes: itemTypes.join(',') } : {}), ...query },
+      }),
+    ),
+  );
+
+  server.tool(
+    'knowledge_item_folders_set',
+    'ナレッジライブラリの項目を入れるフォルダを設定する（渡した一覧に置き換わる。空配列で未分類に戻す）。' +
+      'フォルダの作成・改名・削除は record_*（type=knowledge_folder）。',
+    {
+      projectId: z.string().describe('プロジェクトID'),
+      itemType: libraryItemType,
+      itemId: z.string().describe('項目のID（knowledge_library_search で取得）'),
+      folderIds: z.array(z.string()).describe('フォルダIDの完全なリスト'),
+    },
+    wrap(({ projectId, itemType, itemId, folderIds }) =>
+      call('PUT', `/projects/${projectId}/knowledge-library/items/${itemType}/${itemId}/folders`, {
+        body: { folderIds },
+      }),
     ),
   );
 }

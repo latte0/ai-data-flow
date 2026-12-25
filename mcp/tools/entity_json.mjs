@@ -17,7 +17,9 @@
  *     localId に流用するので、get→編集→replace のラウンドトリップが自然に成立する。
  *   - role / informationType / dataObject はすべて「名前」で参照する
  *     （プロジェクトスコープで get-or-create。空名は未設定）。
- *   - replace/create は対象の子要素を丸ごと作り直す（部分更新ではない）。
+ *   - replace は対象の子要素を Bundle の内容に合わせる（部分更新ではない。Bundle に無い要素は削除）。
+ *     localId が既存の id と一致する要素は行を保って更新するので、get の localId は変えずに往復させること。
+ *   - 取り込めなかった紐づけがあれば、返り値の warnings に入る。利用者に伝えること。
  *   - version は必須。entity_json_schema の version と一致させること。
  *
  * Bundle 全体（bundle 引数）は z.record(z.unknown()) で緩く受け、形式検証は
@@ -56,7 +58,7 @@ export function registerTools(server, call) {
   server.tool(
     'flow_get_json',
     '業務フローを自己完結 Bundle JSON（FlowBundle）で取得する。nodes/edges/業務定義/注釈/' +
-      'ノード入出力リンクを同梱。role / informationType は名前参照。編集して flow_replace_json で書き戻せる。',
+      'ノード入出力リンク・ノードの説明と使う画面を同梱。role / informationType は名前参照。編集して flow_replace_json で書き戻せる。',
     {
       flowId: z.string().describe('業務フローID'),
     },
@@ -68,11 +70,13 @@ export function registerTools(server, call) {
     '既存業務フローの中身を FlowBundle で丸ごと置換する（nodes/edges/業務定義/注釈/入出力リンクを全置換、' +
       'flow メタ name/kind 等も更新）。bundle は flow_get_json の戻りを編集したものを渡す。' +
       '返り値は保存後に再取得した最新 Bundle。' +
-      '【警告】nodes/edges は削除→再作成されるため、Bundle に含まれない付随データは巻き添えで失われる:' +
-      ' IF定義（インターフェース定義）とそのカラム・矢印↔API紐づけ・クロスフロー入出力リンク(FlowNodeLink)は削除、' +
-      ' CRUDマッピング/GAPのASIS/TOBEノード参照/第2レベルDFDのFUNCTION参照は null 化される。' +
-      ' childFlowId（ドリルダウン子フロー）は保持されるので get の値をそのまま往復させること。' +
-      ' これらの紐づけがある場合、小さな編集目的での安易な get→PUT は避け、個別のノード/エッジ操作ツールを使うこと。',
+      '【重要】ノードと矢印は localId が既存の id と一致すれば更新、Bundle に無ければ削除される。' +
+      ' get の localId をそのまま往復させれば、Bundle に含まれない付随データ（IF定義・API紐づけ・CRUD・GAP・' +
+      ' クロスフロー入出力リンク・添付）は残る。localId を変える／要素を落とすと、その要素の付随データと、' +
+      ' それを元に自動生成した DFD の機能ノードも消える。' +
+      ' ノードの description / screens はキーを省くと既存の値を残し、null / [] で消す。' +
+      ' childFlowId（ドリルダウン子フロー）は get の値をそのまま往復させること。' +
+      ' 外れた紐づけがあれば返り値の warnings に入るので、利用者に伝えること。',
     {
       flowId: z.string().describe('置換対象の業務フローID'),
       bundle: bundleSchema,

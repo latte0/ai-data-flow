@@ -22,10 +22,13 @@ curl -s "${H[@]}" $BASE/auth/me        # MCP: whoami
 curl -s -X POST $BASE/auth/login -H "Content-Type: application/json" \
   -d '{"email":"dev@example.com","password":"password123"}'
 
-# APIキー発行（JWT 必須。返る "key" が平文 sk_...）
+# APIキー発行（会社の管理者の JWT が必要。返る "key" が平文 sk_...）
+# organizationId は GET $BASE/organizations（同じ JWT）で調べる
 curl -s -X POST $BASE/api-keys \
   -H "Authorization: Bearer <JWT>" -H "Content-Type: application/json" \
-  -d '{"name":"ai-agent"}'
+  -d '{"name":"ai-agent","role":"COMPANY_ADMIN","organizationId":"<orgId>"}'
+# 特定のプロジェクトだけ触れるキーにするとき
+#   -d '{"name":"ai-agent","role":"GENERAL_USER","organizationId":"<orgId>","projectIds":["<projectId>"]}'
 
 # 自分のプロジェクト権限を確認（書き込み前にこれで EDIT を確かめる）。
 # 最低 VIEW が要る: アクセス権の無い project では accessLevel:null ではなく 403 が返る。
@@ -68,22 +71,47 @@ curl -s -X POST "${H[@]}" $BASE/business-flows \
   -d '{"projectId":"<projectId>","name":"受注処理フロー(現状)","kind":"ASIS","subProjectId":"<subProjectId>"}'
 # MCP: flow_create { "projectId":"<projectId>", "name":"受注処理フロー(現状)", "kind":"ASIS" }
 
-# 7) ノード（工程）— positionX/Y 必須、roleId でレーン指定。横220px間隔
-curl -s -X POST "${H[@]}" $BASE/business-flows/<flowId>/nodes \
-  -d '{"label":"受注を受け付ける","positionX":0,"positionY":80,"roleId":"<roleId営業>","processingTime":"10分"}'
-curl -s -X POST "${H[@]}" $BASE/business-flows/<flowId>/nodes \
-  -d '{"label":"在庫を引き当てる","positionX":220,"positionY":260,"roleId":"<roleId基幹>"}'
-# MCP: flow_node_create { "flowId":"<flowId>", "label":"受注を受け付ける", "positionX":0, "positionY":80, "roleId":"<roleId>" }
+# 7) 工程と矢印を一括作成（座標・矢印の辺は書かない。ロールと前後関係から自動で決まる）
+#    from=先に行う工程 / to=次に行う工程。DECISION から出る矢印には条件(label)を書く。roleName が無ければ作られる
+curl -s -X POST "${H[@]}" $BASE/business-flows/<flowId>/graph \
+  -d '{"nodes":[
+        {"key":"start","label":"開始","type":"START","roleName":"営業"},
+        {"key":"input","label":"受注を入力","type":"PROCESS","roleName":"営業","processingTime":"10分","screens":[{"slug":"/orders/new","label":"受注登録"}]},
+        {"key":"stock","label":"在庫はある？","type":"DECISION","roleName":"基幹システム"},
+        {"key":"ship","label":"出荷を指示","type":"PROCESS","roleName":"営業"},
+        {"key":"end","label":"終了","type":"END","roleName":"営業"}],
+       "edges":[
+        {"from":"start","to":"input"},
+        {"from":"input","to":"stock"},
+        {"from":"stock","to":"ship","label":"ある"},
+        {"from":"stock","to":"input","label":"ない"},
+        {"from":"ship","to":"end"}]}'
+# MCP: flow_graph_create { "flowId":"<flowId>", "nodes":[...], "edges":[...] }
+# → 戻り値の check に error / warning があれば直す
 
-# 8) エッジ（矢印）
-curl -s -X POST "${H[@]}" $BASE/business-flows/<flowId>/edges \
-  -d '{"sourceNodeId":"<nodeA>","targetNodeId":"<nodeB>","label":"受注番号"}'
-# MCP: flow_edge_create { "flowId":"<flowId>", "sourceNodeId":"<nodeA>", "targetNodeId":"<nodeB>" }
+# 8) 検査と手直し
+curl -s "${H[@]}" $BASE/business-flows/<flowId>/check                       # MCP: flow_check { "flowId":"<flowId>" }
+curl -s -X PATCH "${H[@]}" $BASE/business-flows/<flowId>/edges/<edgeId> \
+  -d '{"sourceNodeId":"<nodeB>","targetNodeId":"<nodeA>"}'                   # 向きの反転。MCP: flow_edge_update
 
-# --- 早い手段: Mermaid 一括取り込み（ノード/エッジをまとめて生成） ---
+# 工程で使う画面の紐づけ（全置換。slug は page_screenshot_list で取得。画像が未登録でも可）
+curl -s -X PUT "${H[@]}" $BASE/business-flows/<flowId>/nodes/<nodeId>/screens \
+  -d '{"screens":[{"slug":"/orders/new","label":"受注登録"}]}'
+# MCP: flow_node_screens_set { "flowId":"<flowId>", "nodeId":"<nodeId>", "screens":[{"slug":"/orders/new"}] }
+
+# --- Mermaid があるなら一括取り込み（矢印は書いた向きのまま。subgraph がレーンになる） ---
 curl -s -X POST "${H[@]}" $BASE/business-flows/<flowId>/import-mermaid \
-  -d '{"mermaid":"flowchart LR\n A[受注受付] --> B[在庫引当] --> C[出荷指示]"}'
+  -d '{"mermaid":"flowchart LR\n subgraph 営業\n A[受注受付]\n end\n subgraph 倉庫\n B[在庫引当] --> C[出荷指示]\n end\n A --> B"}'
 # MCP: flow_mermaid_import { "id":"<flowId>", "mermaid":"flowchart LR\n A-->B-->C" }
+
+# --- 業務の説明文しか無いときは AI に組み立てさせる（Anthropic APIキーの設定が必要） ---
+curl -s -X POST "${H[@]}" $BASE/business-flows/<flowId>/import-mermaid \
+  -d '{"description":"営業が注文を受け、倉庫が在庫を確認して出荷する。在庫が無ければ仕入先に発注する。"}'
+# MCP: flow_mermaid_import { "id":"<flowId>", "description":"..." }
+
+# 工程の中身を別のフローで描く（PROCESS / DECISION の工程だけ）
+curl -s -X POST "${H[@]}" $BASE/business-flows/<flowId>/nodes/<nodeId>/child-flow -d '{}'
+# MCP: flow_child_create { "flowId":"<flowId>", "nodeId":"<nodeId>" }
 
 # フロー確認（ノード・エッジ同梱）
 curl -s "${H[@]}" $BASE/business-flows/<flowId>      # MCP: flow_get { "id":"<flowId>" }
@@ -114,6 +142,14 @@ curl -s -X POST "${H[@]}" $BASE/issue-trees/<treeId>/nodes \
   -d '{"label":"手入力が多い","kind":"CAUSE","parentId":"<issueNodeId>","verification":"CONFIRMED"}'
 # MCP: issue_node_add { "treeId":"<treeId>", "label":"手入力が多い", "kind":"CAUSE", "parentId":"<issueNodeId>" }
 
+# まとめて追加（親を先に書き、parentIndex で nodes の位置を指す。1〜1000 件。全件成功か全件取り消し）
+curl -s -X POST "${H[@]}" $BASE/issue-trees/<treeId>/import \
+  -d '{"nodes":[
+        {"label":"受注処理に時間がかかる","kind":"ISSUE"},
+        {"parentIndex":0,"label":"手入力が多い","kind":"CAUSE"},
+        {"parentIndex":1,"label":"注文がFAXで届く","kind":"CAUSE"}]}'
+# MCP: issue_tree_import_nodes { "treeId":"<treeId>", "nodes":[...] }   → { "count": 3 }
+
 # 3) 打ち手型(SOLUTION)ツリー
 curl -s -X POST "${H[@]}" $BASE/projects/<projectId>/issue-trees \
   -d '{"name":"受注AI化の打ち手","type":"SOLUTION"}'
@@ -130,14 +166,39 @@ curl -s -X POST "${H[@]}" $BASE/projects/<projectId>/tasks \
   -d '{"title":"OCRエンジン選定","issueNodeId":"<counterNodeId>","priority":"HIGH","status":"OPEN","dueDate":"2026-07-31"}'
 # MCP: task_create { "projectId":"<projectId>", "title":"OCRエンジン選定", "issueNodeId":"<counterNodeId>" }
 
+# 打ち手ツリー全体からまとめてタスク化
+curl -s -X POST "${H[@]}" $BASE/projects/<projectId>/tasks/generate-from-issue-tree \
+  -d '{"issueTreeId":"<solTreeId>"}'
+# MCP: task_generate_from_issue_tree { "projectId":"<projectId>", "issueTreeId":"<solTreeId>" }
+
+# Backlog / Jira の課題CSVを取り込む（課題キーで照合し、あれば更新・無ければ作成）
+# MCP: task_import_csv { "projectId":"<projectId>", "source":"BACKLOG", "csv":"<CSVの中身>" }
+# → { "created", "updated", "skipped", "errors" }
+
 # タスク依存（後続 <taskB> を 先行 <taskA> に依存させる）
 curl -s -X POST "${H[@]}" $BASE/tasks/<taskB>/dependencies \
-  -d '{"predecessorId":"<taskA>"}'
-# MCP: task_dependency_add { "id":"<taskB>", "predecessorId":"<taskA>" }
+  -d '{"predecessorId":"<taskA>","type":"FS","lagDays":0}'
+# MCP: task_dependency_add { "id":"<taskB>", "predecessorId":"<taskA>" }   # type: FS|SS|FF|SF（既定 FS）
 
-# GAP を解決済みにする（curated に無い → api_request / 直叩き）
+# エピック → ストーリー（スプリント・ストーリーポイント付き）
+curl -s -X POST "${H[@]}" $BASE/projects/<projectId>/tasks \
+  -d '{"title":"受注のAI化","issueType":"EPIC"}'
+curl -s -X POST "${H[@]}" $BASE/projects/<projectId>/tasks \
+  -d '{"title":"受注票を取り込める","issueType":"STORY","epicId":"<epicId>","sprint":"Sprint 1","storyPoints":5,"acceptanceCriteria":"PDFから明細まで入る"}'
+# MCP: task_create { "projectId":"<projectId>", "title":"...", "issueType":"STORY", "epicId":"<epicId>", "sprint":"Sprint 1", "storyPoints":5 }
+
+# まとめて次のスプリントへ（1 件でも不正なら何も変わらない）
+curl -s -X PUT "${H[@]}" $BASE/projects/<projectId>/tasks/bulk \
+  -d '{"updates":[{"id":"<taskA>","sprint":"Sprint 2"},{"id":"<taskB>","sprint":"Sprint 2"}]}'
+# MCP: task_bulk_update
+
+# 計画が固まったら、今の日程をベースラインとして記録（以後ガントに計画とのずれが出る）
+curl -s -X POST "${H[@]}" $BASE/projects/<projectId>/tasks/baseline -d '{}'
+# MCP: task_baseline_set { "projectId":"<projectId>" }
+
+# GAP を解決済みにする（未解決に戻すのは /reopen）
 curl -s -X POST "${H[@]}" $BASE/gap-items/<gapId>/resolve
-# MCP: api_request { "method":"POST", "path":"/gap-items/<gapId>/resolve" }
+# MCP: gap_status_set { "id":"<gapId>", "status":"RESOLVED" }
 ```
 
 ---
@@ -173,8 +234,8 @@ curl -s -X POST "${H[@]}" $BASE/projects/<projectId>/data-object-relations \
 
 # 6) 確認（objects + relations）
 curl -s "${H[@]}" $BASE/projects/<projectId>/data-objects     # MCP: data_object_list
-# ER図グラフ表現（curated に無い）
-curl -s "${H[@]}" $BASE/projects/<projectId>/er-graph         # MCP: api_request GET /projects/<projectId>/er-graph
+# ER図（紐付いたテーブルとカラムも含む）
+curl -s "${H[@]}" $BASE/projects/<projectId>/er-graph         # MCP: data_object_list { "projectId":"<projectId>", "includeTables":true }
 
 # 7) データカタログのテーブルをオブジェクトに紐付け（ER統合）
 curl -s -X PUT "${H[@]}" $BASE/tables/<tableId>/data-object \
@@ -296,10 +357,10 @@ curl -s -X POST "${H[@]}" $BASE/requirements/<reqId>/link-flow \
   -d '{"flowId":"<tobeFlowId>","flowNodeId":"<nodeId>"}'
 # MCP: requirement_link_flow { "id":"<reqId>", "flowId":"<tobeFlowId>" }
 
-# 自然言語からの一括生成（curated に無い）
+# 文章から要件をまとめて作る（AIを使う。Anthropic APIキーの設定が必要）
 curl -s -X POST "${H[@]}" $BASE/requirements/parse \
   -d '{"projectId":"<projectId>","text":"受注票をOCRで読み、基幹に自動登録したい"}'
-# MCP: api_request { "method":"POST", "path":"/requirements/parse", "body":{...} }
+# MCP: requirement_parse { "projectId":"<projectId>", "text":"..." }
 ```
 
 ---
@@ -323,11 +384,28 @@ curl -s "${H[@]}" $BASE/projects/$PID/change-logs  # 変更履歴（MCP: change_
 
 ---
 
-## 8. 脱出ハッチ（任意ルート）
+## 8. 専用ツールに無い操作
+
+単純な一覧・作成・更新・削除は `record_*`:
 
 ```jsonc
-// 全302ルートをタグ別に探索（domain で部分一致フィルタ）
-list_capabilities { "domain": "添付" }
+// 変更できる項目を調べる（patch が空なら何も変わらない）
+record_update { "type": "meeting", "id": "<meetingId>", "patch": {} }
+// 更新
+record_update { "type": "meeting", "id": "<meetingId>", "patch": { "frequency": "毎週月曜" } }
+// 一覧（子のレコードは parentId を渡す）
+record_list { "type": "task_comment", "parentId": "<taskId>" }
+// 削除（取り消せない）
+record_delete { "type": "asis_memo", "id": "<memoId>" }
+// 会議の出席者を置き換える
+record_links_set { "type": "meeting_stakeholders", "id": "<meetingId>", "ids": ["<stakeholderId>"] }
+```
+
+それ以外は、ルートを探して直接叩く:
+
+```jsonc
+// タグ名かパスの一部で絞り込むと、本文の項目も返る
+list_capabilities { "domain": "GitHub" }
 
 // 任意ルートを実行（path は /api 無し。method / query / body）
 api_request {
@@ -336,9 +414,9 @@ api_request {
   "query": { "status": "OPEN", "priority": "HIGH" }
 }
 api_request {
-  "method": "POST",
-  "path": "/phases/<phaseId>/transition",
-  "body": { "status": "IN_PROGRESS" }
+  "method": "PUT",
+  "path": "/projects/<projectId>/knowledge/settings",
+  "body": { "aiExtractionEnabled": false }
 }
 ```
 
@@ -353,7 +431,8 @@ curl -s "${H[@]}" "$BASE/projects/<projectId>/gap-items?status=OPEN&priority=HIG
 ## 9. プロジェクト権限（RBAC）
 
 明示権限が無いときは会社ロール由来の既定にフォールバックする。**閲覧専用（VIEW）で書き込むと 403**。
-members 系・操作履歴は **管理者（会社 OWNER/ADMIN または全体管理者）限定**。
+members 系・操作履歴は **管理者（会社 OWNER/ADMIN または全体管理者）限定**。APIキーで members 系を使うには `COMPANY_ADMIN` ロールのキーが必要。
+キーやトークンの発行・招待・会社の設定とメンバー・パスワード変更・プロジェクトの削除は、画面でログインしたときだけ行える（APIキーでは 403）。
 
 ```bash
 # 自分の実効権限（最低 VIEW が必要。アクセス権の無い project では null でなく 403）
@@ -380,27 +459,26 @@ curl -s "${H[@]}" "$BASE/projects/<projectId>/change-logs?limit=100"      # MCP:
 
 ## 10. 非同期AIジョブ（enqueue → poll）
 
-重いAI生成（Mermaid 生成・KPI 生成・イシュー候補生成など）は同期で待たず、ジョブとして起票してポーリングする。
+時間のかかる AI 生成（図の取り込み・KPI 生成・イシュー候補生成など）は同期で待たず、ジョブとして起票してポーリングする。
 本番は Upstash QStash 経由で非同期実行、ローカルは enqueue 内で inline 実行。
 
 ```bash
 # 1) ジョブ起票（type 必須。payload は種別ごとの入力。秘匿情報は入れない）
-#    AI_MERMAID_OBJECTMAP / AI_MERMAID_FLOW は payload.mermaid（既存の Mermaid テキスト）が必須。
-#    どちらも「Mermaid を生成する」ジョブではなく「与えた Mermaid を AI 解析する」処理。
-#    payload.mermaid を渡さないと "payload.mermaid が必要です" で FAILED になる。
+#    AI_MERMAID_OBJECTMAP / AI_MERMAID_FLOW は payload.mermaid（既存の Mermaid）か
+#    payload.description（説明文）のどちらかが必須。両方無いと FAILED になる。
 curl -s -X POST "${H[@]}" $BASE/projects/<projectId>/ai-jobs \
   -d '{"type":"AI_MERMAID_OBJECTMAP","payload":{"mermaid":"erDiagram\n  CUSTOMER ||--o{ ORDER : places"}}'
 # MCP: ai_job_enqueue { "projectId":"<projectId>", "type":"AI_MERMAID_OBJECTMAP", "payload":{ "mermaid":"erDiagram\n ..." } }
 # → { "jobId":"<jobId>", "status":"QUEUED" }
 #   type と payload:
-#     AI_MERMAID_OBJECTMAP { mermaid } → 解析して関係性マップに取り込み（永続）。result {kind:"OBJECT_GRAPH", graph}
-#     AI_MERMAID_FLOW      { mermaid } → 解析して業務フロー構造に変換（永続せず result {kind:"MERMAID_FLOW", flow}）
+#     AI_MERMAID_OBJECTMAP { mermaid | description } → 関係性マップに取り込み（保存される）。result {kind:"OBJECT_GRAPH", graph}
+#     AI_MERMAID_FLOW      { mermaid | description, flowKind? } → 業務フロー構造に変換（保存せず result {kind:"MERMAID_FLOW", flow}）
 #     AI_KPI               { category, ... }
 #     AI_ISSUE_SUGGEST     { context: {...} }
 
 # 2) 完了までポーリング（status が SUCCEEDED / FAILED になるまで数秒間隔）
 curl -s "${H[@]}" $BASE/jobs/<jobId>                         # MCP: ai_job_get { "id":"<jobId>" }
-# → { "id", "type", "status":"SUCCEEDED", "result": { ... } }
+# → { "id", "type", "status":"SUCCEEDED", "result": { ... } }   失敗なら status FAILED と error（理由）。payload は返らない
 
 # 3) 直近ジョブ一覧
 curl -s "${H[@]}" "$BASE/projects/<projectId>/jobs?limit=20" # MCP: ai_jobs_list
@@ -409,3 +487,49 @@ curl -s "${H[@]}" "$BASE/projects/<projectId>/jobs?limit=20" # MCP: ai_jobs_list
 #    result を改めて import-mermaid に渡すと二重取り込みになるので渡さない。取り込み結果は data_object_list で確認:
 curl -s "${H[@]}" $BASE/projects/<projectId>/data-objects    # MCP: data_object_list
 ```
+
+---
+
+## 11. 会議・議事録・会議の資料（Google）
+
+Google のドキュメント・スプレッドシート・スライドの中身を読むには、ファイルを読めるアカウントが要る。
+次のコマンドで返るアカウントの**どれか1つ**を、ファイルの共有設定で**閲覧者**に招待する。
+
+```bash
+# 1) 招待するアカウントを調べる
+curl -s "${H[@]}" $BASE/projects/<projectId>/google-share-accounts    # MCP: google_share_accounts_get
+# → { "accounts":[{ "kind":"SERVICE_ACCOUNT" | "CONNECTED_ACCOUNT", "email":"..." }] }
+#   SERVICE_ACCOUNT   = システム用のアカウント（全プロジェクト共通）
+#   CONNECTED_ACCOUNT = このプロジェクトに接続した Google アカウント
+#   空なら、サーバーに GOOGLE_SA_KEY_B64 を設定するか、画面でプロジェクトに Google を接続する
+
+# 2) 定例などの会議体
+curl -s "${H[@]}" $BASE/projects/<projectId>/meetings                 # MCP: meeting_list
+
+# 3) 資料を登録
+curl -s -X POST "${H[@]}" $BASE/projects/<projectId>/meeting-documents \
+  -d '{"meetingId":"<meetingId>","kind":"GOOGLE_DOC","title":"週次定例の資料","googleDocUrl":"https://docs.google.com/presentation/d/<fileId>/edit"}'
+# MCP: meeting_document_create
+
+# 4) 本文を読み込む → 読む
+curl -s -X POST "${H[@]}" $BASE/meeting-documents/<docId>/fetch       # MCP: meeting_document_fetch { "id":"<docId>" }
+curl -s "${H[@]}" $BASE/meeting-documents/<docId>                     # MCP: meeting_document_get → fetchedContent
+
+# 5) 開催した会議の議事録
+curl -s -X POST "${H[@]}" $BASE/projects/<projectId>/meeting-occurrences \
+  -d '{"meetingId":"<meetingId>","title":"第3回 週次定例","heldAt":"2026-07-13","minutes":"...","decisions":"...","nextActions":"..."}'
+# MCP: meeting_occurrence_create
+```
+
+---
+
+## 12. エラーが返ったとき
+
+| 状態 | 意味 | どうするか |
+|---|---|---|
+| 400 | 項目名・値の誤り | `message` の理由を読む。項目は `list_capabilities` か `api-cheatsheet.md` で確認 |
+| 403 | 権限不足 | `project_my_access` で確認。画面ログイン専用の操作は画面で行う |
+| 404 | 無い、または別プロジェクトの ID | 一覧から ID を取り直す |
+| 409 | 同じものがすでにある（ロール名・ロードマップのフェーズ名・同じ日の日次ダイジェスト） | 既存のものを更新する |
+| 422 | AI の失敗（APIキーが無効・モデルが使えない・入力が受け付けられない） | 設定か入力を直す |
+| 503 | AI の失敗（混雑・上限・時間切れ） | 時間をおいて再実行する |

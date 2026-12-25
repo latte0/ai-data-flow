@@ -4,12 +4,11 @@
  * 重いAI生成は非同期ジョブとして起票（enqueue）し、ai_job_get でポーリングして完了を待つ。
  * 本番では QStash 経由で実行され、ローカルでは enqueue 内で inline 実行される。
  * type 例:
- *  - AI_MERMAID_OBJECTMAP: payload.mermaid（既存の Mermaid テキスト）を AI 解析し、
+ *  - AI_MERMAID_OBJECTMAP: payload.mermaid（既存の Mermaid）か payload.description（説明文）から
  *    オブジェクト関係性マップに取り込む（永続）。result は { kind:"OBJECT_GRAPH", graph }。
- *  - AI_MERMAID_FLOW: payload.mermaid を AI 解析し、業務フロー構造に変換（永続せず result に返す）。
+ *  - AI_MERMAID_FLOW: 同じ入力から業務フロー構造を作る（永続せず result に返す）。
  *  - AI_KPI / AI_ISSUE_SUGGEST。
- * 注意: MERMAID 系は「Mermaid を生成する」ジョブではなく「与えた Mermaid を解析する」処理。
- *       payload.mermaid を渡さないとジョブは FAILED になる。
+ * RAG の索引は rag_generate（rag.mjs）で起票する。
  */
 
 import { z } from 'zod';
@@ -21,11 +20,12 @@ export function registerTools(server, call) {
     '重いAI生成を非同期ジョブとして起票する（enqueue→ai_job_get でポーリングして完了を待つ）。' +
       '本番は QStash 経由、ローカルは inline 実行。戻り値は { jobId, status }。' +
       'type と payload: ' +
-      'AI_MERMAID_OBJECTMAP は payload.mermaid（既存の Mermaid テキスト）を AI 解析して' +
-      'オブジェクト関係性マップに取り込む（永続。result は { kind:"OBJECT_GRAPH", graph }）。' +
-      'AI_MERMAID_FLOW は payload.mermaid を AI 解析して業務フロー構造に変換（永続せず result に返す）。' +
-      '※どちらも「Mermaid を生成する」ジョブではなく「与えた Mermaid を解析する」処理で、' +
-      'payload.mermaid を渡さないと FAILED になる（説明文から Mermaid 生成する機能は無い）。' +
+      'AI_MERMAID_OBJECTMAP は payload.mermaid（既存の Mermaid テキスト）または payload.description（説明文）から、' +
+      'オブジェクト関係性マップに取り込む（保存される。result は { kind:"OBJECT_GRAPH", graph }）。' +
+      'AI_MERMAID_FLOW は payload.mermaid または payload.description から業務フロー構造を作る' +
+      '（保存はせず result に返す。payload.flowKind で ASIS / TOBE を指定できる）。' +
+      'どちらも mermaid と description の両方が無いと FAILED になる。' +
+      'フローにそのまま保存したいときは flow_mermaid_import を使う。' +
       'AI_KPI は payload.category（BUSINESS|AI_QUALITY）等で KPI 生成。' +
       'AI_ISSUE_SUGGEST は payload.context（IssueNodeSuggestContext 相当）でイシュー候補生成。' +
       '秘匿情報は payload に入れない。',
@@ -38,7 +38,7 @@ export function registerTools(server, call) {
         .record(z.any())
         .optional()
         .describe(
-          'ジョブ入力。AI_MERMAID_OBJECTMAP/AI_MERMAID_FLOW は { mermaid: "erDiagram\\n ..." } が必須。' +
+          'ジョブ入力。AI_MERMAID_OBJECTMAP/AI_MERMAID_FLOW は { mermaid: "erDiagram\\n ..." } か { description: "..." }。' +
             'AI_KPI は { category, ... }、AI_ISSUE_SUGGEST は { context: {...} }。',
         ),
     },

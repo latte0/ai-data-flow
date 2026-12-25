@@ -5,31 +5,55 @@
 import { z } from 'zod';
 import { wrap } from '../lib/api.mjs';
 
+// どの項目も null で空に戻せる（order を除く）。
 const riskFields = {
-  code: z.string().optional().describe('リスクID（表示用コード）'),
-  type: z.string().optional().describe('種別（リスク/ボトルネック）'),
-  event: z.string().optional().describe('事象内容'),
-  causeCategory: z.string().optional().describe('原因区分（人/情報/決裁/技術/外部）'),
-  probability: z.string().optional().describe('発生確率（高/中/低）'),
-  impact: z.string().optional().describe('影響度（高/中/低）'),
-  probabilityScore: z.number().optional().describe('発生確率スコア（1-5）'),
-  impactScore: z.number().optional().describe('影響度スコア（1-5）'),
-  priority: z.string().optional().describe('優先度'),
-  riskType: z.string().optional().describe('リスク種別（THREAT / OPPORTUNITY）'),
-  strategy: z.string().optional().describe('対応戦略（回避/転嫁/軽減/受容/活用/共有/強化）'),
-  countermeasure: z.string().optional().describe('対応策（予防・軽減）'),
-  responsePlan: z.string().optional().describe('対応計画'),
-  contingencyPlan: z.string().optional().describe('コンティンジェンシー計画'),
-  trigger: z.string().optional().describe('トリガー条件'),
-  lifecycle: z.string().optional().describe('ライフサイクル（IDENTIFIED / ANALYZED / RESPONDING / MONITORING / OCCURRED / CLOSED）'),
-  deadline: z.string().optional().describe('期限'),
-  owner: z.string().optional().describe('担当'),
-  ownerStakeholderId: z.string().optional().describe('リスクオーナー（ステークホルダー）ID'),
-  status: z.string().optional().describe('ステータス'),
-  note: z.string().optional().describe('備考'),
+  code: z.string().nullable().optional().describe('リスクID（表示用コード）'),
+  type: z.string().nullable().optional().describe('種別（リスク/ボトルネック）'),
+  event: z.string().nullable().optional().describe('事象内容'),
+  causeCategory: z.string().nullable().optional().describe('原因区分（人/情報/決裁/技術/外部）'),
+  probability: z.string().nullable().optional().describe('発生確率（高/中/低）'),
+  impact: z.string().nullable().optional().describe('影響度（高/中/低）'),
+  probabilityScore: z.number().nullable().optional().describe('発生確率スコア（1-5）'),
+  impactScore: z.number().nullable().optional().describe('影響度スコア（1-5）'),
+  priority: z.string().nullable().optional().describe('優先度'),
+  riskType: z.string().nullable().optional().describe('リスク種別（THREAT / OPPORTUNITY）'),
+  strategy: z.string().nullable().optional().describe('対応戦略（回避/転嫁/軽減/受容/活用/共有/強化）'),
+  countermeasure: z.string().nullable().optional().describe('対応策（予防・軽減）'),
+  responsePlan: z.string().nullable().optional().describe('対応計画'),
+  contingencyPlan: z.string().nullable().optional().describe('コンティンジェンシー計画'),
+  trigger: z.string().nullable().optional().describe('トリガー条件'),
+  lifecycle: z.string().nullable().optional().describe('ライフサイクル（IDENTIFIED / ANALYZED / RESPONDING / MONITORING / OCCURRED / CLOSED）'),
+  needsMtg: z.string().nullable().optional().describe('会議での検討が必要か（要/不要）'),
+  mtgDate: z.string().nullable().optional().describe('検討する会議の日'),
+  reviewMeetingId: z.string().nullable().optional().describe('このリスクを見直す会議ID（meeting_list で取得）'),
+  deadline: z.string().nullable().optional().describe('期限'),
+  owner: z.string().nullable().optional().describe('担当'),
+  ownerStakeholderId: z.string().nullable().optional().describe('リスクオーナー（ステークホルダー）ID'),
+  status: z.string().nullable().optional().describe('ステータス'),
+  note: z.string().nullable().optional().describe('備考'),
   order: z.number().optional().describe('並び順'),
-  categoryId: z.string().optional().describe('RBSカテゴリID（risk_category_list で取得。null で未分類）'),
-  subProjectId: z.string().optional().describe('対象領域（サブプロジェクト）ID'),
+  categoryId: z.string().nullable().optional().describe('RBSカテゴリID（risk_category_list で取得。null で未分類）'),
+  subProjectId: z.string().nullable().optional().describe('対象領域（サブプロジェクト）ID'),
+};
+
+// 並び順のほかは null で空に戻せる。
+const stakeholderFields = {
+  affiliation: z.string().nullable().optional().describe('所属'),
+  role: z.string().nullable().optional().describe('役割'),
+  interest: z.string().nullable().optional().describe('関心事'),
+  concern: z.string().nullable().optional().describe('懸念'),
+  influence: z.string().nullable().optional().describe('影響度'),
+  support: z.string().nullable().optional().describe('支持度'),
+  engagement: z.string().nullable().optional().describe('エンゲージメント方針'),
+  reportFrequency: z.string().nullable().optional().describe('報告頻度'),
+  contactMethod: z.string().nullable().optional().describe('連絡手段'),
+  owner: z.string().nullable().optional().describe('自分たちの側の担当'),
+  reportLine: z.string().nullable().optional().describe('レポートライン'),
+  asisHearing: z.string().nullable().optional().describe('ASISヒアリングの予定・状況'),
+  tobeSparring: z.string().nullable().optional().describe('TOBEの壁打ちの予定・状況'),
+  side: z.enum(['INTERNAL', 'EXTERNAL']).nullable().optional().describe('内部/外部区分'),
+  note: z.string().nullable().optional().describe('備考'),
+  order: z.number().optional().describe('並び順'),
 };
 
 export function registerTools(server, call) {
@@ -54,7 +78,7 @@ export function registerTools(server, call) {
 
   server.tool(
     'risk_update',
-    'リスクを部分更新する（PATCH。渡したフィールドだけ更新）。',
+    'リスクを部分更新する（PATCH。渡したフィールドだけ更新。null で空に戻す）。',
     {
       id: z.string().describe('リスクID'),
       ...riskFields,
@@ -95,40 +119,18 @@ export function registerTools(server, call) {
     {
       projectId: z.string().describe('プロジェクトID'),
       name: z.string().describe('ステークホルダー名'),
-      affiliation: z.string().optional().describe('所属'),
-      role: z.string().optional().describe('役割'),
-      interest: z.string().optional().describe('関心事'),
-      concern: z.string().optional().describe('懸念'),
-      influence: z.string().optional().describe('影響度'),
-      support: z.string().optional().describe('支持度'),
-      engagement: z.string().optional().describe('エンゲージメント方針'),
-      reportFrequency: z.string().optional().describe('報告頻度'),
-      contactMethod: z.string().optional().describe('連絡手段'),
-      side: z.enum(['INTERNAL', 'EXTERNAL']).optional().describe('内部/外部区分'),
-      note: z.string().optional().describe('備考'),
-      order: z.number().optional().describe('並び順'),
+      ...stakeholderFields,
     },
     wrap(({ projectId, ...body }) => call('POST', `/projects/${projectId}/stakeholders`, { body })),
   );
 
   server.tool(
     'stakeholder_update',
-    'ステークホルダーを部分更新する（PATCH。渡したフィールドだけ更新）。',
+    'ステークホルダーを部分更新する（渡した項目だけ変わる。null で空に戻す）。',
     {
       id: z.string().describe('ステークホルダーID'),
       name: z.string().optional().describe('ステークホルダー名'),
-      affiliation: z.string().optional().describe('所属'),
-      role: z.string().optional().describe('役割'),
-      interest: z.string().optional().describe('関心事'),
-      concern: z.string().optional().describe('懸念'),
-      influence: z.string().optional().describe('影響度'),
-      support: z.string().optional().describe('支持度'),
-      engagement: z.string().optional().describe('エンゲージメント方針'),
-      reportFrequency: z.string().optional().describe('報告頻度'),
-      contactMethod: z.string().optional().describe('連絡手段'),
-      side: z.enum(['INTERNAL', 'EXTERNAL']).optional().describe('内部/外部区分'),
-      note: z.string().optional().describe('備考'),
-      order: z.number().optional().describe('並び順'),
+      ...stakeholderFields,
     },
     wrap(({ id, ...body }) => call('PATCH', `/stakeholders/${id}`, { body })),
   );
@@ -136,7 +138,7 @@ export function registerTools(server, call) {
   server.tool(
     'stakeholder_domain_assign',
     'ステークホルダーの担当領域（サブプロジェクト×RACI）をまるごと置き換える。' +
-      'プロジェクト全体の割当一覧は api_request で GET /projects/:projectId/stakeholder-assignments。',
+      'プロジェクト全体の割当一覧は record_list（type=stakeholder_assignment）。',
     {
       id: z.string().describe('ステークホルダーID'),
       items: z

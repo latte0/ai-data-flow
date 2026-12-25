@@ -13,15 +13,15 @@ import { listOperations } from '../lib/openapi.mjs';
 export function registerTools(server, call) {
   server.tool(
     'list_capabilities',
-    'バックエンドの OpenAPI 全ルート（約292操作）をタグ（ドメイン）別に列挙する。' +
-      'curated ツールにない操作（管理系・一括置換シート・添付・AI生成・スナップショット等）はまずこれで探し、' +
-      '見つけた method/path を api_request で叩くこと。domain でタグ名を部分一致フィルタできる' +
-      '（例: "GAP", "添付", "KPI", "DFD", "Business Flows"）。',
+    'バックエンドの全ルートをタグ（ドメイン）別に列挙する。専用ツールにも record_* にも無い操作はこれで探し、' +
+      '見つけた method/path を api_request で叩く。domain でタグ名かパスを部分一致で絞り込むと、' +
+      '本文（body）とクエリ（query）の項目・選択肢・必須（*）も返す（例: "GAP", "添付", "dfd", "business-flows"）。' +
+      '省略時は全ルートの一覧だけを返すので長い。先に絞り込むとよい。',
     {
       domain: z
         .string()
         .optional()
-        .describe('タグ名の部分一致フィルタ（大文字小文字無視）。省略時は全タグを返す'),
+        .describe('タグ名またはパスの部分一致（大文字小文字無視）。指定すると本文の項目も返す'),
     },
     async ({ domain } = {}) => {
       try {
@@ -37,10 +37,10 @@ export function registerTools(server, call) {
 
   server.tool(
     'api_request',
-    'OpenAPI の任意ルートを直接叩く汎用フォールバック。curated ツールに無い操作' +
-      '（GAP の /resolve・/reopen、フェーズの /transition、スナップショット、一括置換シート、添付メタ更新、AI生成系など）を網羅する。' +
+    '任意のルートを直接叩く。専用ツールにも record_* にも無い操作に使う。' +
       'path は /projects/xxx/... のような形式で指定（/api プレフィックスは不要）。' +
-      '使う前に list_capabilities で正確な method/path を確認すること。',
+      '使う前に list_capabilities で method / path と本文の項目を確認すること。' +
+      'APIキーでは、キーの発行・招待・会社の設定・パスワード変更・AIキーの保存・プロジェクトの削除はできない（403）。',
     {
       method: z
         .enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])

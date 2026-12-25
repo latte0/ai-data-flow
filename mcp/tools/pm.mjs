@@ -5,19 +5,22 @@
 import { z } from 'zod';
 import { wrap } from '../lib/api.mjs';
 
+// 文字列・数値・ID は null で空に戻せる。
 const kpiFields = {
   category: z
     .enum(['BUSINESS', 'AI_QUALITY'])
     .optional()
     .describe('KPIカテゴリ（BUSINESS=業務KPI / AI_QUALITY=AI精度KPI）'),
-  flowId: z.string().optional().describe('紐づく業務フローID（業務KPI向け）'),
-  systemId: z.string().optional().describe('紐づくシステムID（AI精度KPI向け）'),
-  description: z.string().optional().describe('説明'),
-  definition: z.string().optional().describe('KPI定義（計算式など）'),
-  unit: z.string().optional().describe('単位（例: %, 件, 時間）'),
-  baselineValue: z.number().optional().describe('ベースライン値'),
-  targetValue: z.number().optional().describe('目標値'),
-  currentValue: z.number().optional().describe('現在値'),
+  flowId: z.string().nullable().optional().describe('紐づく業務フローID（業務KPI向け）'),
+  asisFlowId: z.string().nullable().optional().describe('比較元の ASIS フローID'),
+  tobeFlowId: z.string().nullable().optional().describe('比較先の TOBE フローID'),
+  systemId: z.string().nullable().optional().describe('紐づくシステムID（AI精度KPI向け）'),
+  description: z.string().nullable().optional().describe('説明'),
+  definition: z.string().nullable().optional().describe('KPI定義（計算式など）'),
+  unit: z.string().nullable().optional().describe('単位（例: %, 件, 時間）'),
+  baselineValue: z.number().nullable().optional().describe('ベースライン値'),
+  targetValue: z.number().nullable().optional().describe('目標値'),
+  currentValue: z.number().nullable().optional().describe('現在値'),
   direction: z
     .enum(['INCREASE', 'DECREASE', 'MAINTAIN'])
     .optional()
@@ -26,8 +29,14 @@ const kpiFields = {
     .enum(['DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY'])
     .optional()
     .describe('測定頻度'),
-  measurementMethod: z.string().optional().describe('測定方法'),
-  ownerRoleId: z.string().optional().describe('オーナーロールID'),
+  measurementMethod: z.string().nullable().optional().describe('測定方法'),
+  ownerRoleId: z.string().nullable().optional().describe('オーナーロールID'),
+  smartSpecific: z.number().min(0).max(5).nullable().optional().describe('SMART採点: 具体的か（0〜5）'),
+  smartMeasurable: z.number().min(0).max(5).nullable().optional().describe('SMART採点: 測れるか（0〜5）'),
+  smartAchievable: z.number().min(0).max(5).nullable().optional().describe('SMART採点: 達成できるか（0〜5）'),
+  smartRelevant: z.number().min(0).max(5).nullable().optional().describe('SMART採点: 目的に合うか（0〜5）'),
+  smartTimeBound: z.number().min(0).max(5).nullable().optional().describe('SMART採点: 期限があるか（0〜5）'),
+  smartComment: z.string().nullable().optional().describe('SMART採点のコメント'),
   status: z.enum(['DRAFT', 'ACTIVE', 'ARCHIVED']).optional().describe('ステータス'),
   order: z.number().optional().describe('並び順'),
 };
@@ -44,17 +53,17 @@ export function registerTools(server, call) {
 
   server.tool(
     'charter_upsert',
-    'プロジェクト憲章を upsert する（背景・目的・成功基準・スコープ・承認者。全フィールド任意）。',
+    'プロジェクト憲章を upsert する（背景・目的・成功基準・スコープ・承認者。渡した項目だけ変わる。null で空に戻す）。',
     {
       projectId: z.string().describe('プロジェクトID'),
-      background: z.string().optional().describe('背景'),
-      purpose: z.string().optional().describe('目的'),
-      successCriteria: z.string().optional().describe('成功基準'),
-      scopeIn: z.string().optional().describe('スコープ内'),
-      scopeOut: z.string().optional().describe('スコープ外'),
-      budgetNote: z.string().optional().describe('予算メモ'),
-      approverStakeholderId: z.string().optional().describe('承認者ステークホルダーID'),
-      sponsorStakeholderId: z.string().optional().describe('スポンサーステークホルダーID'),
+      background: z.string().nullable().optional().describe('背景'),
+      purpose: z.string().nullable().optional().describe('目的'),
+      successCriteria: z.string().nullable().optional().describe('成功基準'),
+      scopeIn: z.string().nullable().optional().describe('スコープ内'),
+      scopeOut: z.string().nullable().optional().describe('スコープ外'),
+      budgetNote: z.string().nullable().optional().describe('予算メモ'),
+      approverStakeholderId: z.string().nullable().optional().describe('承認者ステークホルダーID'),
+      sponsorStakeholderId: z.string().nullable().optional().describe('スポンサーステークホルダーID'),
     },
     wrap(({ projectId, ...body }) => call('PUT', `/projects/${projectId}/charter`, { body })),
   );
@@ -73,7 +82,7 @@ export function registerTools(server, call) {
 
   server.tool(
     'kpi_create',
-    'KPIを作成する（業務KPI / AI精度KPI）。測定対象の情報種別は api_request の PUT /kpis/:id/information-types で設定。',
+    'KPIを作成する（業務KPI / AI精度KPI）。測定対象の情報種別は record_links_set（type=kpi_information_types）で設定。',
     {
       projectId: z.string().describe('プロジェクトID'),
       name: z.string().describe('KPI名'),
@@ -84,7 +93,7 @@ export function registerTools(server, call) {
 
   server.tool(
     'kpi_update',
-    'KPIを部分更新する（PATCH。渡したフィールドだけ更新）。SMART採点は api_request で smartSpecific 等を渡す。',
+    'KPIを部分更新する（渡した項目だけ変わる。null で空に戻す）。',
     {
       id: z.string().describe('KPI ID'),
       name: z.string().optional().describe('KPI名'),
@@ -113,10 +122,10 @@ export function registerTools(server, call) {
         .enum(['NOT_STARTED', 'INFORMED', 'TRAINED', 'TRIAL', 'LIVE', 'ESTABLISHED'])
         .optional()
         .describe('定着度（未着手/説明済/トレーニング済/試行中/本番利用/定着）'),
-      blockers: z.string().optional().describe('阻害要因'),
-      nextAction: z.string().optional().describe('次のアクション'),
-      note: z.string().optional().describe('メモ'),
-      lastContactAt: z.string().optional().describe('最終接触日時（ISO 8601）'),
+      blockers: z.string().nullable().optional().describe('阻害要因'),
+      nextAction: z.string().nullable().optional().describe('次のアクション'),
+      note: z.string().nullable().optional().describe('メモ'),
+      lastContactAt: z.string().nullable().optional().describe('最終接触日時（ISO 8601）'),
     },
     wrap(({ projectId, ...body }) =>
       call('PUT', `/projects/${projectId}/adoption-statuses/upsert`, { body }),

@@ -19,6 +19,24 @@ const NODE_KINDS = [
   'METRIC',
 ];
 
+const verification = z
+  .enum(['CONFIRMED', 'REJECTED', 'UNKNOWN', 'NEEDS_HEARING', 'NA'])
+  .describe('検証状態（CONFIRMED=○ / REJECTED=× / UNKNOWN=△ / NEEDS_HEARING=要ヒアリング）');
+const recommendation = z
+  .enum(['ADOPT', 'HOLD', 'REJECT', 'NA'])
+  .describe('推奨アクション（ADOPT=採用 / HOLD=保留 / REJECT=却下）');
+
+/** GAP分析の表。種類ごとに送り先と列が違う。値はどの列も文字列で送る。 */
+export const ANALYSIS_KINDS = {
+  PARETO: 'analysis-pareto',
+  SENSITIVITY: 'analysis-sensitivity',
+  GAP: 'analysis-gap',
+  LEAK: 'analysis-leak',
+};
+const analysisKind = z
+  .enum(Object.keys(ANALYSIS_KINDS))
+  .describe('PARETO=パレート分析 / SENSITIVITY=感度分析 / GAP=ギャップ分析 / LEAK=漏れ分析');
+
 export function registerTools(server, call) {
   server.tool(
     'issue_tree_list',
@@ -47,11 +65,11 @@ export function registerTools(server, call) {
     {
       projectId: z.string().describe('プロジェクトID'),
       name: z.string().describe('ツリー名'),
-      type: z.enum(['WHY', 'SOLUTION']).optional().describe('ツリー型（WHY=なぜ型 / SOLUTION=打ち手型）。省略時 WHY'),
+      type: z.enum(['WHY', 'SOLUTION']).optional().describe('ツリー型（WHY=なぜ型 / SOLUTION=打ち手型）。省略時は pattern から決まる（HOW・MECE_ACTION→SOLUTION、他→WHY）'),
       pattern: z
         .enum(['ISSUE_POINT', 'WHY', 'WHAT', 'HOW', 'MECE_ACTION', 'KPI'])
         .optional()
-        .describe('ツリーパターン（作成テンプレ）。省略時 ISSUE_POINT'),
+        .describe('ツリーパターン（作成テンプレ）。省略時は type から決まる（SOLUTION→HOW、WHY→WHY）。type も無ければ ISSUE_POINT'),
       rootQuestion: z.string().optional().describe('ルートの問い'),
       gapItemId: z.string().optional().describe('リンクする GAP のID（このGAPの打ち手ツリーとして紐付け）'),
     },
@@ -60,7 +78,9 @@ export function registerTools(server, call) {
 
   server.tool(
     'issue_node_add',
-    'イシューツリーにノードを追加する（親子構造・種別・検証状態・根拠）。parentId 省略でルートノード。',
+    'イシューツリーにノードを追加する（親子構造・種別・検証状態・根拠）。parentId 省略でルートノード。' +
+      'ルートは作成時に自動で1つ作られるので、通常は issue_tree_get で得たルートのIDを parentId に指定する。' +
+      '多数のノードは issue_tree_import_nodes でまとめて追加できる。',
     {
       treeId: z.string().describe('イシューツリーID'),
       label: z.string().describe('ノードのラベル（課題・原因・打ち手などの内容）'),
@@ -78,14 +98,15 @@ export function registerTools(server, call) {
         .optional()
         .describe('推奨アクション（ADOPT=採用 / HOLD=保留 / REJECT=却下）'),
       evidence: z.string().optional().describe('根拠'),
-      order: z.number().optional().describe('兄弟内の表示順序'),
+      rootCauseNodeId: z.string().optional().describe('打ち手の元になった原因ノードのID'),
+      order: z.number().optional().describe('兄弟内の表示順序（省略時は末尾）'),
     },
     wrap(({ treeId, ...body }) => call('POST', `/issue-trees/${treeId}/nodes`, { body })),
   );
 
   server.tool(
     'issue_node_update',
-    'イシューノードを更新する（ラベル・検証状態・推奨アクション・親付け替え等）。',
+    'イシューノードを更新する（ラベル・検証状態・推奨アクション・親付け替え等）。自分の子孫を親にする付け替えはエラーになる。',
     {
       treeId: z.string().describe('イシューツリーID'),
       nodeId: z.string().describe('ノードID'),
@@ -99,7 +120,8 @@ export function registerTools(server, call) {
         .enum(['ADOPT', 'HOLD', 'REJECT', 'NA'])
         .optional()
         .describe('推奨アクション'),
-      evidence: z.string().optional().describe('根拠'),
+      evidence: z.string().nullable().optional().describe('根拠（null で空に戻す）'),
+      rootCauseNodeId: z.string().nullable().optional().describe('打ち手の元になった原因ノードのID（null で解除）'),
       parentId: z.string().nullable().optional().describe('親ノードID（null でルート化）'),
       order: z.number().optional().describe('兄弟内の表示順序'),
     },
@@ -123,7 +145,7 @@ export function registerTools(server, call) {
     'GAP（ASIS↔TOBE の差分＝本当の課題）一覧を取得する。status / priority / phaseId でフィルタ可。',
     {
       projectId: z.string().describe('プロジェクトID'),
-      status: z.string().optional().describe('ステータスフィルタ（例: OPEN / RESOLVED）'),
+      status: z.enum(['OPEN', 'RESOLVED']).optional().describe('ステータスフィルタ（OPEN=未解決 / RESOLVED=解決済み）'),
       priority: z.enum(['HIGH', 'MEDIUM', 'LOW']).optional().describe('優先度フィルタ'),
       phaseId: z.string().optional().describe('フェーズIDフィルタ'),
     },
@@ -155,15 +177,17 @@ export function registerTools(server, call) {
   server.tool(
     'gap_update',
     'GAP を更新する（内容・優先度・担当・スコープ外フラグ等）。' +
-      '解決/再オープンは api_request で POST /gap-items/:id/resolve・/reopen を使う。',
+      '解決・再オープンは gap_status_set を使う。' +
+      '送った項目だけが変わる（ノードだけ送ってもフローの紐付けは残る。フローを別のものに変えると、前のフローのノードは外れる）。',
     {
       id: z.string().describe('GAP ID'),
       businessArea: z.string().optional().describe('業務領域'),
-      asisDescription: z.string().optional().describe('ASIS（現状）の説明'),
-      tobeDescription: z.string().optional().describe('TOBE（あるべき姿）の説明'),
-      gapDescription: z.string().optional().describe('GAP（差分）の説明'),
+      phaseId: z.string().nullable().optional().describe('フェーズID（null で解除）'),
+      asisDescription: z.string().nullable().optional().describe('ASIS（現状）の説明'),
+      tobeDescription: z.string().nullable().optional().describe('TOBE（あるべき姿）の説明'),
+      gapDescription: z.string().nullable().optional().describe('GAP（差分）の説明'),
       priority: z.enum(['HIGH', 'MEDIUM', 'LOW']).optional().describe('優先度'),
-      ownerName: z.string().optional().describe('担当者名'),
+      ownerName: z.string().nullable().optional().describe('担当者名（null で空に戻す）'),
       order: z.number().optional().describe('表示順'),
       outOfScope: z.boolean().optional().describe('スコープ外フラグ（今回の取り組み範囲から除外）'),
       asisFlowId: z.string().nullable().optional().describe('ASISフローID（null で解除）'),
@@ -173,5 +197,150 @@ export function registerTools(server, call) {
       issueTreeId: z.string().nullable().optional().describe('打ち手ツリーID（null で解除）'),
     },
     wrap(({ id, ...body }) => call('PUT', `/gap-items/${id}`, { body })),
+  );
+
+  server.tool(
+    'issue_tree_import_nodes',
+    'イシューツリーにノードをまとめて追加する（全件成功か全件取り消し）。親は nodes の中の位置（parentIndex）で指定し、' +
+      '必ず親を子より前に書く。parentIndex を省略した項目は、ツリーにもとからあるルートの子になる。' +
+      'まだルートしか無いツリーに最上位を1件だけ渡すと、そのルートが書き換わる。戻り値は { count }。',
+    {
+      treeId: z.string().describe('イシューツリーID'),
+      nodes: z
+        .array(
+          z.object({
+            parentIndex: z.number().int().min(0).nullable().optional().describe('親の位置（nodes の添字。0始まり）'),
+            label: z.string().min(1).describe('ノードのラベル'),
+            kind: z.enum(NODE_KINDS).optional().describe('ノード種別'),
+            verification: verification.optional(),
+            recommendation: recommendation.optional(),
+            evidence: z.string().nullable().optional().describe('根拠'),
+          }),
+        )
+        .min(1)
+        .max(1000)
+        .describe('追加するノード（1〜1000件）'),
+      rootQuestion: z.string().optional().describe('ルートの問い（渡したときだけ変わる）'),
+    },
+    wrap(({ treeId, ...body }) => call('POST', `/issue-trees/${treeId}/import`, { body })),
+  );
+
+  server.tool(
+    'gap_status_set',
+    'GAP を解決済みにする、または未解決に戻す。',
+    {
+      id: z.string().describe('GAP ID'),
+      status: z.enum(['RESOLVED', 'OPEN']).describe('RESOLVED=解決済みにする / OPEN=未解決に戻す'),
+    },
+    wrap(({ id, status }) =>
+      status === 'RESOLVED' ? call('POST', `/gap-items/${id}/resolve`) : call('POST', `/gap-items/${id}/reopen`),
+    ),
+  );
+
+  server.tool(
+    'gap_ledger_get',
+    'GAP台帳の追記（影響度・難易度・時期・完了条件など、GAP ごとに足した項目）を取得する。GAP 本体は gap_list。',
+    {
+      projectId: z.string().describe('プロジェクトID'),
+    },
+    wrap(({ projectId }) => call('GET', `/projects/${projectId}/gap-ledgers`)),
+  );
+
+  server.tool(
+    'gap_ledger_upsert',
+    'GAP台帳の追記を保存する。渡した GAP の、渡した項目だけが変わる（ほかの行と項目は残る）。null で空に戻す。',
+    {
+      projectId: z.string().describe('プロジェクトID'),
+      rows: z
+        .array(
+          z.object({
+            gapId: z.string().describe('GAP ID'),
+            impact: z.string().nullable().optional().describe('影響度'),
+            difficulty: z.string().nullable().optional().describe('難易度'),
+            phase: z.string().nullable().optional().describe('時期・フェーズ'),
+            toComplete: z.string().nullable().optional().describe('完了に必要なこと'),
+            target: z.string().nullable().optional().describe('対象・目標'),
+            note: z.string().nullable().optional().describe('備考'),
+            order: z.number().optional().describe('並び順'),
+          }),
+        )
+        .describe('保存する行'),
+    },
+    wrap(({ projectId, rows }) => call('PUT', `/projects/${projectId}/gap-ledgers`, { body: { rows } })),
+  );
+
+  server.tool(
+    'gap_analysis_get',
+    'GAP分析の表（パレート・感度・ギャップ・漏れ）を取得する。',
+    { projectId: z.string().describe('プロジェクトID'), kind: analysisKind },
+    wrap(({ projectId, kind }) => call('GET', `/projects/${projectId}/${ANALYSIS_KINDS[kind]}`)),
+  );
+
+  server.tool(
+    'gap_analysis_replace',
+    'GAP分析の表をまるごと置き換える（渡さなかった行は消えるので、先に gap_analysis_get で読む）。並びは rows の順。値はすべて文字列。' +
+      '列: PARETO={code,count,amount} / SENSITIVITY={measure,stars,difficulty} / ' +
+      'GAP={metric,self,benchmark,factor,contribution,hasAction} / LEAK={stage,passCount,hypothesis}。',
+    {
+      projectId: z.string().describe('プロジェクトID'),
+      kind: analysisKind,
+      rows: z.array(z.record(z.string().nullable())).describe('行（列は kind ごとに上のとおり）'),
+    },
+    wrap(({ projectId, kind, rows }) =>
+      call('PUT', `/projects/${projectId}/${ANALYSIS_KINDS[kind]}`, { body: { rows } }),
+    ),
+  );
+
+  server.tool(
+    'overview_matrix_replace',
+    '俯瞰マトリクスの軸・項目・セルをまるごと置き換える（渡さなかったものは消える）。' +
+      '項目の id は呼び出し側で決め、cells から rowItemId / colItemId で参照する。' +
+      '一覧・取得・新規作成・名前の変更・削除は record_*（type=overview_matrix）。',
+    {
+      id: z.string().describe('俯瞰マトリクスID'),
+      name: z.string().optional().describe('名前'),
+      purpose: z.string().nullable().optional().describe('目的'),
+      cellMode: z.enum(['TEXT', 'TAGS', 'SYMBOL']).optional().describe('セルの書き方（TEXT=文章 / TAGS=タグ / SYMBOL=記号）'),
+      tagOptions: z
+        .array(z.object({ key: z.string(), label: z.string(), color: z.string().optional() }))
+        .nullable()
+        .optional()
+        .describe('cellMode=TAGS で選べるタグ'),
+      axes: z
+        .array(
+          z.object({
+            axisIndex: z.number().int().describe('軸の番号（0=行、1=列）'),
+            name: z.string().describe('軸の名前（例: 業務 / システム）'),
+            side: z.enum(['ROW', 'COL']).optional().describe('ROW=行 / COL=列（既定）'),
+            items: z.array(
+              z.object({
+                id: z.string().describe('項目のID（呼び出し側で決める。マトリクスをまたいで重複しない値。UUID を推奨）'),
+                label: z.string().describe('項目名'),
+                order: z.number().optional().describe('並び順'),
+                sourceType: z
+                  .enum(['FREE', 'ROLE', 'DATA_OBJECT', 'TABLE', 'SYSTEM', 'STATUS'])
+                  .optional()
+                  .describe('項目の元データの種類（FREE=自由入力）'),
+                sourceId: z.string().nullable().optional().describe('元データのID'),
+              }),
+            ),
+          }),
+        )
+        .describe('軸と項目'),
+      cells: z
+        .array(
+          z.object({
+            rowItemId: z.string().describe('行の項目ID'),
+            colItemId: z.string().describe('列の項目ID'),
+            layerItemId: z.string().nullable().optional().describe('3つ目の軸の項目ID'),
+            value: z.string().nullable().optional().describe('値'),
+            note: z.string().nullable().optional().describe('補足'),
+            isApplicable: z.boolean().optional().describe('false で「対象外」'),
+            reason: z.string().nullable().optional().describe('対象外の理由'),
+          }),
+        )
+        .describe('セル'),
+    },
+    wrap(({ id, ...body }) => call('PUT', `/overview-matrices/${id}`, { body })),
   );
 }
