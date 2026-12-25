@@ -22,12 +22,17 @@ import { Card, CardContent } from '@/components/ui/card';
 import { PageHeader } from '@/components/ui/page-header';
 import { HowToPanel } from '@/components/ui/how-to-panel';
 import { ManualButton } from '@/components/ui/manual-dialog';
-import { dataObjectApi, type ErGraphDto } from '@/lib/data-objects';
+import { dataObjectApi, type ErGraphDto, type PositionItem } from '@/lib/data-objects';
 import { DEFAULT_OBJECT_COLOR, OBJECT_COLORS } from '../object-map/_components/object-map-shared';
 import { ErCanvas } from './_components/ErCanvas';
 import { TableListPanel } from './_components/TableListPanel';
 import { CreateObjectDialog } from './_components/CreateObjectDialog';
-import { computeAutoArrange, type ErDisplayMode, type Point } from './_components/er-layout';
+import {
+  computeAutoArrange,
+  placeUnpositioned,
+  type ErDisplayMode,
+  type Point,
+} from './_components/er-layout';
 import { useReadOnly } from '@/components/read-only-context';
 import { EditGate } from '@/components/edit-gate';
 
@@ -37,7 +42,7 @@ const SAVE_DEBOUNCE_MS = 800;
 export default function ErDiagramPage() {
   const params = useParams();
   const projectId = params.projectId as string;
-  const { canEdit } = useReadOnly();
+  const { canEdit, loading: accessLoading } = useReadOnly();
 
   const [graph, setGraph] = useState<ErGraphDto | null>(null);
   const [loading, setLoading] = useState(true);
@@ -54,6 +59,9 @@ export default function ErDiagramPage() {
   const dirtyIdsRef = useRef<Set<string>>(new Set());
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [savingPositions, setSavingPositions] = useState(false);
+
+  /** 読み込み時に自動で置いた、まだサーバに無い位置（編集権限があれば1回だけ保存する） */
+  const [autoPlaced, setAutoPlaced] = useState<PositionItem[]>([]);
 
   const [arranging, setArranging] = useState(false);
   const [savingLinkTableId, setSavingLinkTableId] = useState<string | null>(null);
@@ -73,18 +81,13 @@ export default function ErDiagramPage() {
       const g = await dataObjectApi.getErGraph(projectId);
       setGraph(g);
 
-      // 位置の初期化。未配置（全テーブルが原点に固まっている）の場合は
-      // ローカルで自動整列して見える状態にする（保存は「自動整列」ボタンで明示的に）。
+      // 位置の初期化。まだ位置の無いテーブル（原点のまま）は、配置済みの範囲の外へ置く。
       const init: Record<string, Point> = {};
       for (const t of g.tables) init[t.id] = { x: t.erPositionX, y: t.erPositionY };
-      const allAtOrigin =
-        g.tables.length > 0 && g.tables.every((t) => t.erPositionX === 0 && t.erPositionY === 0);
-      if (allAtOrigin) {
-        const arranged = computeAutoArrange(g.objects, g.tables);
-        arranged.forEach((p, id) => {
-          init[id] = p;
-        });
-      }
+      const placed = placeUnpositioned(g.objects, g.tables);
+      placed.forEach((p, id) => {
+        init[id] = p;
+      });
       // 未保存（dirty）のドラッグ位置はローカル値を優先し、サーバ値で巻き戻さない。
       // dirty のままにしておけば、保留中のデバウンス保存／次回の flush で保存される。
       for (const id of Array.from(dirtyIdsRef.current)) {
@@ -97,6 +100,11 @@ export default function ErDiagramPage() {
         if (p) init[id] = p;
       }
       setPositions(init);
+      setAutoPlaced(
+        Array.from(placed.keys())
+          .filter((id) => !dirtyIdsRef.current.has(id))
+          .map((id) => ({ id, positionX: init[id].x, positionY: init[id].y })),
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'ER図の取得に失敗しました');
     } finally {
@@ -108,12 +116,17 @@ export default function ErDiagramPage() {
     void load();
   }, [load]);
 
-  // アンマウント時にデバウンスタイマーを破棄
+  // 自動で置いた位置を保存する。保存しないと、開くたびに・人によって並びが変わってしまう。
   useEffect(() => {
-    return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    };
-  }, []);
+    if (accessLoading || !canEdit || autoPlaced.length === 0) return;
+    // 保存を待つ間に動かされたテーブルは、ドラッグ側の保存に任せる
+    const items = autoPlaced.filter((p) => !dirtyIdsRef.current.has(p.id));
+    setAutoPlaced([]);
+    if (items.length === 0) return;
+    dataObjectApi.saveErPositions(projectId, items).catch((err) => {
+      setActionError(err instanceof Error ? err.message : 'ER図位置の保存に失敗しました');
+    });
+  }, [accessLoading, canEdit, autoPlaced, projectId]);
 
   // ===== 位置保存（デバウンス一括） =====
 
@@ -127,10 +140,14 @@ export default function ErDiagramPage() {
       })
       .filter((v): v is { id: string; positionX: number; positionY: number } => v !== null);
     if (items.length === 0) return;
+    const sent = positionsRef.current;
     setSavingPositions(true);
     try {
       await dataObjectApi.saveErPositions(projectId, items);
-      ids.forEach((id) => dirtyIdsRef.current.delete(id));
+      // 送信中にさらに動かされたものは、未保存のまま残す
+      ids.forEach((id) => {
+        if (positionsRef.current[id] === sent[id]) dirtyIdsRef.current.delete(id);
+      });
       setActionError(null);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'ER図位置の保存に失敗しました');
@@ -145,6 +162,15 @@ export default function ErDiagramPage() {
       saveTimerRef.current = null;
       void flushSavePositions();
     }, SAVE_DEBOUNCE_MS);
+  }, [flushSavePositions]);
+
+  // 画面を離れるときは、保存待ちの位置をその場で送る
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+      void flushSavePositions();
+    };
   }, [flushSavePositions]);
 
   const handleMoveTable = useCallback((tableId: string, position: Point) => {
@@ -234,17 +260,14 @@ export default function ErDiagramPage() {
 
   const handleCreateObject = useCallback(
     async (name: string, description: string) => {
-      // object-map ページの handleAddObject と同じ既定値（色・グリッド座標・order）。
-      // 関係性マップ上にも整然と現れるようにする。
+      // 色は object-map ページの handleAddObject と同じ既定値。
+      // 関係性マップでの位置と並び順は、既存と重ならないようサーバが決める。
       const count = graph?.objects.length ?? 0;
       // 作成失敗はそのまま throw し、ダイアログ側で表示する（開いたまま・入力保持）
       const created = await dataObjectApi.createObject(projectId, {
         name,
         description: description || undefined,
         color: OBJECT_COLORS[count % OBJECT_COLORS.length] ?? DEFAULT_OBJECT_COLOR,
-        positionX: 80 + (count % 4) * 240,
-        positionY: 80 + Math.floor(count / 4) * 150,
-        order: count,
       });
       // select の「＋新規作成」起点なら、作成と同時にそのテーブルを紐づける。
       // 紐づけだけ失敗してもオブジェクトは作成済みなので、バナー表示に留めて
@@ -290,7 +313,7 @@ export default function ErDiagramPage() {
       <PageHeader
         title="ER図"
         description="データカタログのテーブルをER図として描き、データオブジェクト（点線囲み）でグルーピングします。"
-        help="テーブル＝ERエンティティカード、オブジェクト＝点線の角丸囲みです。FK参照はカード間の実線、オブジェクト間の関係（関係性マップで定義）は囲み同士の点線＋カーディナリティ（1-1 / 1-N / N-N）で表します。"
+        help="テーブル＝ERエンティティカード、オブジェクト＝点線の角丸囲みです。FK参照はカード間の実線、オブジェクト間の関係（関係性マップで定義）は囲み同士の点線で、両端の 1 / N が対応する件数を表します。"
         backHref={`/dashboard/projects/${projectId}`}
         backLabel="プロジェクトへ戻る"
         actions={

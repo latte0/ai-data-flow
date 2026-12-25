@@ -28,6 +28,7 @@ import { HelpTooltip } from '@/components/ui/help-tooltip';
 import { HowToPanel } from '@/components/ui/how-to-panel';
 import { useKeyboardShortcuts } from '@/hooks/use-keyboard-shortcuts';
 import { CreateCompanyDialog } from '@/components/company/CreateCompanyDialog';
+import { responseMessage } from '@/lib/response-message';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
@@ -54,6 +55,7 @@ export default function ProjectsPage() {
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
   const [createOrgOpen, setCreateOrgOpen] = useState(false);
   const [howToOpen, setHowToOpen] = useState(false);
   const [newProject, setNewProject] = useState({ name: '', slug: '', description: '' });
@@ -141,7 +143,12 @@ export default function ProjectsPage() {
   };
 
   const handleCreateProject = async () => {
-    if (!newProject.name || !newProject.slug || !selectedOrg) return;
+    if (!selectedOrg) return;
+    if (!newProject.name || !newProject.slug) {
+      setCreateError('プロジェクト名とスラッグを入力してください');
+      return;
+    }
+    setCreateError(null);
 
     try {
       const headers = getHeaders();
@@ -154,9 +161,19 @@ export default function ProjectsPage() {
         await fetchProjects(selectedOrg.id);
         setIsCreateDialogOpen(false);
         setNewProject({ name: '', slug: '', description: '' });
+      } else {
+        setCreateError(
+          await responseMessage(
+            res,
+            res.status === 409
+              ? 'このスラッグは同じ会社の別のプロジェクトで使われています'
+              : 'プロジェクトを作成できませんでした',
+          ),
+        );
       }
     } catch (err) {
       console.error('Failed to create project:', err);
+      setCreateError('プロジェクトを作成できませんでした。通信状況を確認してください');
     }
   };
 
@@ -241,7 +258,13 @@ export default function ProjectsPage() {
               { keys: '?', desc: 'この操作方法を開く' },
             ]}
           />
-        <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
+        <Dialog
+          open={isCreateDialogOpen}
+          onOpenChange={(open) => {
+            setIsCreateDialogOpen(open);
+            setCreateError(null);
+          }}
+        >
           <DialogTrigger asChild>
             <Button className="bg-blue-600 hover:bg-blue-700">
               <Plus className="h-4 w-4 mr-2" />
@@ -287,6 +310,9 @@ export default function ProjectsPage() {
                 />
               </div>
             </div>
+            {createError && (
+              <p role="alert" className="text-sm text-red-600">{createError}</p>
+            )}
             <DialogFooter>
               <Button variant="outline" onClick={() => setIsCreateDialogOpen(false)} className="border-gray-300 text-gray-700">
                 キャンセル

@@ -233,6 +233,23 @@ export interface Role {
   updatedAt?: string;
 }
 
+/**
+ * 役割一覧を読み込み直したときの表示。saved（前回読み込んだ値）から変えた
+ * 「役割と責任」の入力は、保存ボタンを押すまで残す。
+ */
+export function rebaseRoleDrafts(drafts: Role[], saved: Role[], next: Role[]): Role[] {
+  return next.map((role) => {
+    const draft = drafts.find((r) => r.id === role.id);
+    const prev = saved.find((r) => r.id === role.id);
+    if (!draft || !prev) return role;
+    const merged = { ...role };
+    for (const key of ['responsibility', 'decisionScope', 'kpi'] as const) {
+      if ((draft[key] ?? '') !== (prev[key] ?? '')) merged[key] = draft[key];
+    }
+    return merged;
+  });
+}
+
 /** 報告・連絡カレンダー（ReportCalendar テーブル） */
 export interface ReportCalendar {
   id: string;
@@ -382,6 +399,21 @@ export interface AdoptionStatus {
   order: number;
   createdAt?: string;
   updatedAt?: string;
+}
+
+/** (stakeholderId, systemId) の検索キー。systemId null（全体）は ''。 */
+export function adoptionKey(stakeholderId: string, systemId: string | null): string {
+  return `${stakeholderId}__${systemId ?? ''}`;
+}
+
+/** 検索キー → 導入状況。重複があれば先頭の行を使う（サーバーが更新するのも同じ行）。 */
+export function indexAdoptions(adoptions: AdoptionStatus[]): Map<string, AdoptionStatus> {
+  const map = new Map<string, AdoptionStatus>();
+  for (const a of adoptions) {
+    const key = adoptionKey(a.stakeholderId, a.systemId);
+    if (!map.has(key)) map.set(key, a);
+  }
+  return map;
 }
 
 /** upsert で送る入力（(projectId, stakeholderId, systemId) で一意）。 */

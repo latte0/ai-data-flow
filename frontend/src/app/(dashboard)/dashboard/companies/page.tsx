@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { HelpTooltip } from '@/components/ui/help-tooltip';
 import { HowToPanel } from '@/components/ui/how-to-panel';
+import { responseMessage } from '@/lib/response-message';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
@@ -134,7 +135,7 @@ export default function CompaniesPage() {
           prev.map((o) => (o.id === org.id ? { ...o, status: next } : o)),
         );
       } else {
-        setError('ステータスの変更に失敗しました');
+        setError(await responseMessage(res, 'ステータスの変更に失敗しました'));
       }
     } catch (err) {
       console.error('Failed to update status:', err);
@@ -186,7 +187,7 @@ export default function CompaniesPage() {
             steps={[
               '「会社を作成」から会社名・スラッグ（URL用の短い識別子）・説明を入力して会社を作成します。',
               'スラッグは英小文字・数字・ハイフン（例: acme-inc）で入力してください。',
-              '各会社のカードの「停止 / 再開」でステータスを切り替えられます。停止中の会社はサービスを利用できません。',
+              '各会社のカードの「停止 / 再開」でステータスを切り替えられます（記録用の区分です。停止中でも利用は制限されません）。',
               '「設定」を押すと、その会社のAnthropic APIキーやメンバー管理画面へ移動します。',
             ]}
             shortcuts={[{ keys: '?', desc: 'この操作方法を開く' }]}

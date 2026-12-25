@@ -36,6 +36,7 @@ import {
   overviewMatrixApi,
   type OverviewMatrixSummary,
 } from '@/lib/overview-matrix';
+import { copyMatrixContent } from '@/lib/overview-matrix-cells';
 
 const CELL_MODE_LABEL: Record<string, string> = {
   TEXT: '自由記述',
@@ -115,37 +116,24 @@ export default function OverviewMatrixListPage() {
     setBusyId(item.id);
     try {
       const src = await overviewMatrixApi.get(item.id);
+      const name = `${src.matrix.name}（コピー）`;
       const created = await overviewMatrixApi.create(projectId, {
-        name: `${src.matrix.name}（コピー）`,
+        name,
         purpose: src.matrix.purpose,
       });
-      await overviewMatrixApi.replace(created.matrix.id, {
-        name: `${src.matrix.name}（コピー）`,
-        purpose: src.matrix.purpose,
-        cellMode: src.matrix.cellMode,
-        tagOptions: src.matrix.tagOptions,
-        axes: src.axes.map((a) => ({
-          axisIndex: a.axisIndex,
-          name: a.name,
-          side: a.side,
-          items: a.items.map((it) => ({
-            id: it.id,
-            label: it.label,
-            order: it.order,
-            sourceType: it.sourceType,
-            sourceId: it.sourceId,
-          })),
-        })),
-        cells: src.cells.map((c) => ({
-          rowItemId: c.rowItemId,
-          colItemId: c.colItemId,
-          layerItemId: c.layerItemId,
-          value: c.value,
-          note: c.note,
-          isApplicable: c.isApplicable,
-          reason: c.reason,
-        })),
-      });
+      try {
+        await overviewMatrixApi.replace(created.matrix.id, {
+          name,
+          purpose: src.matrix.purpose,
+          cellMode: src.matrix.cellMode,
+          tagOptions: src.matrix.tagOptions,
+          ...copyMatrixContent(src),
+        });
+      } catch (err) {
+        // 中身の複製に失敗したら、空の表だけが残らないよう片付ける
+        await overviewMatrixApi.remove(created.matrix.id).catch(() => {});
+        throw err;
+      }
       await fetchList();
     } catch (err) {
       console.error('Failed to duplicate overview matrix:', err);

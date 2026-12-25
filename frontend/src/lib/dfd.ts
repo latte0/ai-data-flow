@@ -1,3 +1,5 @@
+import { responseMessage } from '@/lib/response-message';
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
 export type DfdNodeKind = 'FUNCTION' | 'EXTERNAL_ENTITY' | 'DATA_STORE';
@@ -130,15 +132,18 @@ export const dfdApi = {
   },
   async addNode(diagramId: string, body: Partial<DfdNode> & { kind: DfdNodeKind; label: string }): Promise<DfdNode> {
     const res = await fetch(`${API_URL}/api/dfd-diagrams/${diagramId}/nodes`, { method: 'POST', headers: headers(), body: JSON.stringify(body) });
-    if (!res.ok) throw new Error('ノード追加に失敗しました');
+    if (!res.ok) throw new Error(await responseMessage(res, 'ノード追加に失敗しました'));
     return res.json();
   },
   async updateNode(id: string, patch: Partial<DfdNode>): Promise<DfdNode> {
     const res = await fetch(`${API_URL}/api/dfd-nodes/${id}`, { method: 'PATCH', headers: headers(), body: JSON.stringify(patch) });
-    if (!res.ok) throw new Error('ノード更新に失敗しました');
+    if (!res.ok) throw new Error(await responseMessage(res, 'ノード更新に失敗しました'));
     return res.json();
   },
-  async deleteNode(id: string): Promise<void> { await fetch(`${API_URL}/api/dfd-nodes/${id}`, { method: 'DELETE', headers: headers() }); },
+  async deleteNode(id: string): Promise<void> {
+    const res = await fetch(`${API_URL}/api/dfd-nodes/${id}`, { method: 'DELETE', headers: headers() });
+    if (!res.ok) throw new Error(await responseMessage(res, 'ノードの削除に失敗しました'));
+  },
   async addFlow(
     diagramId: string,
     body: {
@@ -150,7 +155,7 @@ export const dfdApi = {
     },
   ): Promise<DfdFlow> {
     const res = await fetch(`${API_URL}/api/dfd-diagrams/${diagramId}/flows`, { method: 'POST', headers: headers(), body: JSON.stringify(body) });
-    if (!res.ok) throw new Error('データフロー追加に失敗しました');
+    if (!res.ok) throw new Error(await responseMessage(res, 'データフロー追加に失敗しました'));
     return res.json();
   },
   /**
@@ -168,12 +173,16 @@ export const dfdApi = {
     },
   ): Promise<DfdFlow> {
     const res = await fetch(`${API_URL}/api/dfd-flows/${id}`, { method: 'PATCH', headers: headers(), body: JSON.stringify(patch) });
-    if (!res.ok) throw new Error('データフロー更新に失敗しました');
+    if (!res.ok) throw new Error(await responseMessage(res, 'データフロー更新に失敗しました'));
     return res.json();
   },
-  async deleteFlow(id: string): Promise<void> { await fetch(`${API_URL}/api/dfd-flows/${id}`, { method: 'DELETE', headers: headers() }); },
+  async deleteFlow(id: string): Promise<void> {
+    const res = await fetch(`${API_URL}/api/dfd-flows/${id}`, { method: 'DELETE', headers: headers() });
+    if (!res.ok) throw new Error(await responseMessage(res, 'データフローの削除に失敗しました'));
+  },
   async savePositions(diagramId: string, positions: { id: string; positionX: number; positionY: number }[]): Promise<void> {
-    await fetch(`${API_URL}/api/dfd-diagrams/${diagramId}/positions`, { method: 'PUT', headers: headers(), body: JSON.stringify({ positions }) });
+    const res = await fetch(`${API_URL}/api/dfd-diagrams/${diagramId}/positions`, { method: 'PUT', headers: headers(), body: JSON.stringify({ positions }) });
+    if (!res.ok) throw new Error(await responseMessage(res, '位置の保存に失敗しました'));
   },
 
   // ===== 注釈（付箋・コメント） =====
@@ -260,17 +269,17 @@ export const informationTypeApi = {
   },
   async create(projectId: string, body: { name: string; category?: InformationCategory; description?: string | null; subProjectId?: string | null; order?: number }): Promise<InformationType> {
     const res = await fetch(`${API_URL}/api/projects/${projectId}/information-types`, { method: 'POST', headers: headers(), body: JSON.stringify(body) });
-    if (!res.ok) throw new Error('情報種別の作成に失敗しました');
+    if (!res.ok) throw new Error(await responseMessage(res, '情報種別の作成に失敗しました'));
     return res.json();
   },
   async update(id: string, patch: { name?: string; category?: InformationCategory; description?: string | null; subProjectId?: string | null; order?: number }): Promise<InformationType> {
     const res = await fetch(`${API_URL}/api/information-types/${id}`, { method: 'PATCH', headers: headers(), body: JSON.stringify(patch) });
-    if (!res.ok) throw new Error('情報種別の更新に失敗しました');
+    if (!res.ok) throw new Error(await responseMessage(res, '情報種別の更新に失敗しました'));
     return res.json();
   },
   async delete(id: string): Promise<void> {
     const res = await fetch(`${API_URL}/api/information-types/${id}`, { method: 'DELETE', headers: headers() });
-    if (!res.ok) throw new Error('情報種別の削除に失敗しました');
+    if (!res.ok) throw new Error(await responseMessage(res, '情報種別の削除に失敗しました'));
   },
   async listAttachments(informationTypeId: string): Promise<InformationTypeAttachment[]> {
     const res = await fetch(`${API_URL}/api/information-types/${informationTypeId}/attachments`, { headers: headers() });

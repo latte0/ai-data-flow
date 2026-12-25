@@ -43,7 +43,8 @@ export interface Task {
   progress: number;
   estimatedHours: number | null;
   actualHours: number | null;
-  milestone: boolean;
+  /** マイルストーン名（例: 要件定義完了）。未設定は null。 */
+  milestone: string | null;
   category: string | null;
   order: number;
   /** 由来となる課題ツリーのノード（打ち手 / 調査）への紐付け。未設定なら null。 */
@@ -69,6 +70,9 @@ export interface Task {
   storyPoints?: number | null;
   /** スプリント識別子（任意の文字列）。未設定は null。 */
   sprint?: string | null;
+  /** ベースライン（承認時点の計画日程）。未設定は null。 */
+  baselineStartDate?: string | null;
+  baselineDueDate?: string | null;
 }
 
 /** 課題ツリーのノード種別。タスク紐付けで使うのは CAUSE / COUNTERMEASURE。 */
@@ -83,10 +87,20 @@ export interface IssueNodeRef {
   treeTitle: string;
 }
 
+/**
+ * 依存タイプ。FS=先行の終了後に開始 / SS=先行の開始後に開始 /
+ * FF=先行の終了後に終了 / SF=先行の開始後に終了。
+ */
+export type TaskDependencyType = 'FS' | 'SS' | 'FF' | 'SF';
+
 export interface TaskDependency {
   id: string;
   predecessorId: string;
   successorId: string;
+  /** 未指定は FS。 */
+  type?: TaskDependencyType;
+  /** ラグ（日）。負の値は前倒し。未指定は 0。 */
+  lagDays?: number;
 }
 
 export interface TasksResponse {
@@ -103,6 +117,8 @@ export interface ImportBacklogRowError {
 /** POST /projects/:id/tasks/import-backlog の結果。 */
 export interface ImportBacklogResult {
   created: number;
+  /** 課題キーが同じ既存タスクを更新した件数。 */
+  updated: number;
   skipped: number;
   errors: ImportBacklogRowError[];
 }
@@ -131,6 +147,29 @@ export type TaskInput = Partial<Omit<Task, 'id' | 'projectId'>> & {
   title: string;
 };
 
+/** 一括更新の 1 件。省略した項目は変更しない（null は解除）。 */
+export type TaskBulkUpdate = { id: string } & Partial<
+  Pick<
+    Task,
+    | 'parentId'
+    | 'status'
+    | 'priority'
+    | 'issueType'
+    | 'epicId'
+    | 'storyPoints'
+    | 'sprint'
+    | 'assigneeName'
+    | 'assigneeRoleId'
+    | 'subProjectId'
+    | 'startDate'
+    | 'dueDate'
+    | 'progress'
+    | 'milestone'
+    | 'category'
+    | 'order'
+  >
+>;
+
 /** プロジェクトの担当ロール（assigneeRole 選択肢） */
 export interface TaskRole {
   id: string;
@@ -143,6 +182,7 @@ export interface TaskRole {
 export interface TaskComment {
   id: string;
   taskId: string;
+  authorUserId: string | null;
   authorName: string | null;
   body: string;
   createdAt: string;
@@ -427,12 +467,35 @@ export const tasksApi = {
       headers: authHeaders(),
     }).then((r) => handle<void>(r)),
 
-  /** POST /api/tasks/:id/dependencies { predecessorId } */
-  addDep: (taskId: string, predecessorId: string) =>
+  /** PUT /api/projects/:projectId/tasks/bulk — 全件成功か、全件変更なしのどちらか。 */
+  bulkUpdate: (projectId: string, updates: TaskBulkUpdate[]) =>
+    fetch(`${API_URL}/api/projects/${projectId}/tasks/bulk`, {
+      method: 'PUT',
+      headers: authHeaders(),
+      body: JSON.stringify({ updates }),
+    }).then((r) => handle<{ tasks: Task[] }>(r)),
+
+  /** POST /api/projects/:projectId/tasks/baseline — 現在の日程を計画として記録 / 消去。 */
+  setBaseline: (projectId: string, options: { clear?: boolean } = {}) =>
+    fetch(`${API_URL}/api/projects/${projectId}/tasks/baseline`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(options),
+    }).then((r) => handle<{ updated: number }>(r)),
+
+  /**
+   * POST /api/tasks/:id/dependencies { predecessorId, type?, lagDays? }
+   * 既にある組に対して呼ぶと、依存タイプ / ラグだけを変更する。
+   */
+  addDep: (
+    taskId: string,
+    predecessorId: string,
+    options: { type?: TaskDependencyType; lagDays?: number } = {}
+  ) =>
     fetch(`${API_URL}/api/tasks/${taskId}/dependencies`, {
       method: 'POST',
       headers: authHeaders(),
-      body: JSON.stringify({ predecessorId }),
+      body: JSON.stringify({ predecessorId, ...options }),
     }).then((r) => handle<TaskDependency>(r)),
 
   /** DELETE /api/tasks/dependencies/:depId */
@@ -442,9 +505,9 @@ export const tasksApi = {
       headers: authHeaders(),
     }).then((r) => handle<void>(r)),
 
-  /** GET /api/projects/:projectId/roles */
+  /** GET /api/roles/project/:projectId */
   listRoles: (projectId: string) =>
-    fetch(`${API_URL}/api/projects/${projectId}/roles`, {
+    fetch(`${API_URL}/api/roles/project/${projectId}`, {
       headers: authHeaders(),
     }).then((r) => handle<TaskRole[]>(r)),
 
@@ -725,6 +788,47 @@ export function countTaskStatuses(tasks: Task[]): TaskStatusCounts {
   return counts;
 }
 
+/** 親をたどって祖先の id を近い順に返す（循環データでも止まる）。 */
+function ancestorIds(taskById: Map<string, Task>, task: Task | undefined): string[] {
+  const ids: string[] = [];
+  let parentId = task?.parentId;
+  while (parentId && taskById.has(parentId) && !ids.includes(parentId)) {
+    ids.push(parentId);
+    parentId = taskById.get(parentId)?.parentId;
+  }
+  return ids;
+}
+
+/**
+ * 絞り込みの結果。matched は条件に合うタスク（件数・集計・ボード用）、
+ * visible はそこに階層を見せるための祖先を足したもの（ツリー表示用）。
+ */
+export function filterTasksWithAncestors(
+  tasks: Task[],
+  matches: (task: Task) => boolean
+): { matched: Set<string>; visible: Set<string> } {
+  const taskById = new Map(tasks.map((t) => [t.id, t]));
+  const hits = tasks.filter(matches);
+  const matched = new Set(hits.map((t) => t.id));
+  const visible = new Set(matched);
+  for (const t of hits) ancestorIds(taskById, t).forEach((id) => visible.add(id));
+  return { matched, visible };
+}
+
+/**
+ * ストーリーポイントの合計。targets の中で配下にも SP があるタスクは、
+ * 配下の見積もりと二重に数えないよう自身の SP を含めない。
+ */
+export function totalStoryPoints(targets: Task[], allTasks: Task[]): number {
+  const taskById = new Map(allTasks.map((t) => [t.id, t]));
+  const estimated = targets.filter((t) => t.storyPoints != null);
+  const brokenDown = new Set(estimated.flatMap((t) => ancestorIds(taskById, t)));
+  return estimated.reduce(
+    (sum, t) => (brokenDown.has(t.id) ? sum : sum + (t.storyPoints ?? 0)),
+    0
+  );
+}
+
 /** ツリーを深さ優先でフラット化（描画用：順序＋depth を保持） */
 export function flattenTaskTree(tree: TaskTreeNode[]): TaskTreeNode[] {
   const out: TaskTreeNode[] = [];
@@ -764,4 +868,22 @@ export function collectDescendantIds(
     }
   }
   return result;
+}
+
+/**
+ * 先行タスクに選べない id（親子のあいだに依存は張れない）。
+ * 自分と子孫、選んだ親とその祖先。新規作成中は taskId を null にする。
+ */
+export function unselectablePredecessorIds(
+  tasks: Task[],
+  taskId: string | null,
+  parentId: string | null
+): Set<string> {
+  const taskById = new Map(tasks.map((t) => [t.id, t]));
+  const ids = taskId ? collectDescendantIds(tasks, taskId).add(taskId) : new Set<string>();
+  if (parentId) {
+    ids.add(parentId);
+    ancestorIds(taskById, taskById.get(parentId)).forEach((id) => ids.add(id));
+  }
+  return ids;
 }

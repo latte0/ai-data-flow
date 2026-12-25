@@ -36,6 +36,7 @@ import { EditGate } from '@/components/edit-gate';
 import { useReadOnly } from '@/components/read-only-context';
 import { FeatureSectionIo } from '@/components/io/FeatureSectionIo';
 import { Card, CardContent } from '@/components/ui/card';
+import { confirmDeleteMeeting } from '@/lib/meeting-documents';
 import { useTableSort } from '@/lib/use-table-sort';
 import { SortableTh } from '@/components/ui/sortable-th';
 import {
@@ -52,12 +53,14 @@ import {
   orderDomainTree,
 } from '@/lib/stakeholders';
 import { subProjectApi, type SubProjectMaster } from '@/lib/masters';
+import { GoogleShareGuide } from '@/components/google/GoogleShareGuide';
 import {
   listRisks,
   riskScore,
   scoreBand,
   scoreBandBadgeClasses,
   lifecycleMeta,
+  riskLifecycle,
   type Risk,
 } from '@/lib/risks';
 
@@ -339,7 +342,7 @@ export default function MeetingsPage() {
   };
 
   const handleDelete = async (m: Meeting) => {
-    if (!confirm(`会議体「${m.name || '（無題）'}」を削除しますか？`)) return;
+    if (!(await confirmDeleteMeeting(projectId, m))) return;
     setError(null);
     try {
       await deleteMeeting(m.id);
@@ -411,6 +414,8 @@ export default function MeetingsPage() {
           </>
         }
       />
+
+      <GoogleShareGuide projectId={projectId} />
 
       <EditGate dim={false}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1108,7 +1113,7 @@ export default function MeetingsPage() {
                             r.probabilityScore,
                             r.impactScore,
                           );
-                          const lc = lifecycleMeta(r.lifecycle ?? 'IDENTIFIED');
+                          const lc = lifecycleMeta(riskLifecycle(r));
                           return (
                             <li
                               key={r.id}

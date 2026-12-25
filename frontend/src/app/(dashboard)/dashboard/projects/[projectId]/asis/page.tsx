@@ -13,7 +13,6 @@ import {
   ClipboardList,
   Layers,
   ChevronRight,
-  Columns2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -39,6 +38,7 @@ import {
 // 領域（SubProject）は TOBE と共通の SubProject マスタから取得する（@/lib/masters に統一）。
 import { subProjectApi, type SubProjectMaster } from '@/lib/masters';
 import { SubProjectPicker } from '@/components/ui/sub-project-picker';
+import { LinkedTobeList } from './_components/LinkedTobeList';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
@@ -116,22 +116,19 @@ const priorityBadge: Record<GapItem['priority'], string> = {
 };
 
 // 領域でグループ化したので、カードは領域バッジを省略しフロー名のみを表示する。
-// カード下部に「対応TOBE」セレクタを置き、選択した TOBE フロー側の asisFlowId を
-// このASISフローID に設定する（紐づけは BusinessFlow.asisFlowId に保存される）。
+// カード下部に「対応TOBE」を並べる（紐づけは TOBE 側の BusinessFlow.asisFlowId に保存される）。
 function FlowCard({
   flow,
   projectId,
-  tobeFlows,
-  linkedTobeId,
+  flows,
   onOpen,
-  onChangeTobe,
+  onLinkTobe,
 }: {
   flow: BusinessFlow;
   projectId: string;
-  tobeFlows: BusinessFlow[];
-  linkedTobeId: string | null;
+  flows: BusinessFlow[];
   onOpen: () => void;
-  onChangeTobe: (tobeFlowId: string | null) => void;
+  onLinkTobe: (tobeFlowId: string, asisFlowId: string | null) => void;
 }) {
   return (
     <div
@@ -152,39 +149,12 @@ function FlowCard({
         </span>
         <ChevronRight className="h-4 w-4 shrink-0 text-gray-300 group-hover:text-amber-600" />
       </button>
-      {/* 対応TOBE セレクタ。クリックがカード遷移へ波及しないよう stopPropagation。 */}
-      <label
-        className="flex items-center gap-2 text-xs text-muted-foreground"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <span className="shrink-0">対応TOBE</span>
-        <select
-          value={linkedTobeId ?? UNASSIGNED}
-          onChange={(e) =>
-            onChangeTobe(e.target.value === UNASSIGNED ? null : e.target.value)
-          }
-          className="min-w-0 flex-1 rounded-md border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900 focus:outline-none focus:ring-1 focus:ring-amber-400"
-        >
-          <option value={UNASSIGNED}>—</option>
-          {tobeFlows.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      {/* 対応TOBE が設定されている時だけ ASIS⇔TOBE 比較ビューへの導線を出す。
-          カード本体のクリック（onOpen）へ波及しないよう stopPropagation。 */}
-      {linkedTobeId && (
-        <Link
-          href={`/dashboard/projects/${projectId}/flows/compare?asis=${flow.id}&tobe=${linkedTobeId}`}
-          onClick={(e) => e.stopPropagation()}
-          className="inline-flex items-center gap-1 self-start text-xs font-medium text-indigo-600 hover:underline"
-        >
-          <Columns2 className="h-3.5 w-3.5" />
-          比較
-        </Link>
-      )}
+      <LinkedTobeList
+        projectId={projectId}
+        asisFlowId={flow.id}
+        flows={flows}
+        onLink={onLinkTobe}
+      />
     </div>
   );
 }
@@ -252,12 +222,6 @@ export default function AsisManagementPage() {
     [flows]
   );
 
-  // 各ASISカードの「対応TOBE」セレクタ用：TOBE 業務フローの一覧。
-  const tobeFlows = useMemo(
-    () => flows.filter((f) => f.kind === 'TOBE'),
-    [flows]
-  );
-
   // 領域→サブ領域 を入れ子（DFS）で並べたセレクタ用の一覧。
   const flatSubProjects = useMemo(
     () => flattenSubProjects(subProjects),
@@ -287,59 +251,26 @@ export default function AsisManagementPage() {
   const openFlow = (id: string) =>
     router.push(`/dashboard/projects/${projectId}/flows/${id}`);
 
-  // 紐づけは TOBE 側の asisFlowId に保存する（選んだ TOBE を PUT）。
-  // 単一の TOBE フローの asisFlowId を更新し、成功したらローカル flows を反映する。
-  const putTobeAsisFlow = async (
-    tobeFlowId: string,
-    asisFlowId: string | null
-  ) => {
-    const res = await fetch(`${API_URL}/api/business-flows/${tobeFlowId}`, {
-      method: 'PUT',
-      headers: authHeaders(),
-      body: JSON.stringify({ asisFlowId }),
-    });
-    return res.ok;
-  };
-
-  // このASISフローに対応づける TOBE を切り替える。
-  // 選択した TOBE の asisFlowId を このASISID に設定し、これまで紐づいていた別の TOBE は解除する。
-  // 選択解除（null）の場合は、現在紐づいている TOBE の asisFlowId を null にする。
-  const handleChangeTobe = async (
-    asisFlowId: string,
-    nextTobeFlowId: string | null
-  ) => {
+  // TOBE 1 件の対応ASISを変える（紐づけは TOBE 側の asisFlowId に保存する。null で外す）。
+  // 1 つの ASIS に複数の TOBE が対応しうるため、ほかの TOBE には触らない。
+  const handleLinkTobe = async (tobeFlowId: string, asisFlowId: string | null) => {
     setError(null);
-    const prevTobe = tobeFlows.find((t) => t.asisFlowId === asisFlowId) ?? null;
-    if (prevTobe?.id === nextTobeFlowId) return; // 変化なし
-
-    const prev = flows;
-    // 楽観的更新：旧 TOBE を解除し、新 TOBE に このASISID を設定。
-    setFlows((cur) =>
-      cur.map((f) => {
-        if (prevTobe && f.id === prevTobe.id) return { ...f, asisFlowId: null };
-        if (nextTobeFlowId && f.id === nextTobeFlowId)
-          return { ...f, asisFlowId };
-        return f;
-      })
-    );
+    const previous = flows.find((f) => f.id === tobeFlowId)?.asisFlowId ?? null;
+    const applyLink = (id: string | null) =>
+      setFlows((cur) => cur.map((f) => (f.id === tobeFlowId ? { ...f, asisFlowId: id } : f)));
+    applyLink(asisFlowId); // 楽観的更新（失敗したら戻す）
     try {
-      const tasks: Promise<boolean>[] = [];
-      // 以前の紐づけ先（別の TOBE）を解除。
-      if (prevTobe && prevTobe.id !== nextTobeFlowId)
-        tasks.push(putTobeAsisFlow(prevTobe.id, null));
-      // 新たに選んだ TOBE に このASISID を設定。
-      if (nextTobeFlowId)
-        tasks.push(putTobeAsisFlow(nextTobeFlowId, asisFlowId));
-      const results = await Promise.all(tasks);
-      if (results.some((ok) => !ok)) {
-        setFlows(prev);
-        setError('対応TOBEの更新に失敗しました');
-      }
+      const res = await fetch(`${API_URL}/api/business-flows/${tobeFlowId}`, {
+        method: 'PUT',
+        headers: authHeaders(),
+        body: JSON.stringify({ asisFlowId }),
+      });
+      if (res.ok) return;
     } catch (err) {
       console.error('Failed to update asisFlowId:', err);
-      setFlows(prev);
-      setError('対応TOBEの更新中にエラーが発生しました');
     }
+    applyLink(previous);
+    setError('対応TOBEの更新に失敗しました');
   };
 
   const handleCreate = async () => {
@@ -491,15 +422,9 @@ export default function AsisManagementPage() {
                           key={flow.id}
                           flow={flow}
                           projectId={projectId}
-                          tobeFlows={tobeFlows}
-                          linkedTobeId={
-                            tobeFlows.find((t) => t.asisFlowId === flow.id)
-                              ?.id ?? null
-                          }
+                          flows={flows}
                           onOpen={() => openFlow(flow.id)}
-                          onChangeTobe={(tobeFlowId) =>
-                            handleChangeTobe(flow.id, tobeFlowId)
-                          }
+                          onLinkTobe={handleLinkTobe}
                         />
                       ))}
                     </div>
@@ -522,15 +447,9 @@ export default function AsisManagementPage() {
                           key={flow.id}
                           flow={flow}
                           projectId={projectId}
-                          tobeFlows={tobeFlows}
-                          linkedTobeId={
-                            tobeFlows.find((t) => t.asisFlowId === flow.id)
-                              ?.id ?? null
-                          }
+                          flows={flows}
                           onOpen={() => openFlow(flow.id)}
-                          onChangeTobe={(tobeFlowId) =>
-                            handleChangeTobe(flow.id, tobeFlowId)
-                          }
+                          onLinkTobe={handleLinkTobe}
                         />
                       ))}
                     </div>
@@ -669,7 +588,7 @@ export default function AsisManagementPage() {
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="例: 仕入先発注（現状）"
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleCreate();
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleCreate();
                 }}
                 autoFocus
               />

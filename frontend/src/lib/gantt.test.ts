@@ -24,7 +24,7 @@ function makeTask(partial: Partial<Task> & { id: string }): Task {
     progress: 0,
     estimatedHours: null,
     actualHours: null,
-    milestone: false,
+    milestone: null,
     category: null,
     order: 0,
     issueNodeId: null,

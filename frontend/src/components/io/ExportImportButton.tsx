@@ -7,6 +7,7 @@
  *   （ファイル名は `fileBaseName`＋日時）。閲覧権限でも実行できる。
  * - インポート: ファイル選択(.json) → パース → mode（置換 replace / 追加 merge）を選ぶ確認
  *   ダイアログ → `onImport(parsed, mode)` 実行 → 成功トースト＋`onDone()`（一覧リフレッシュ）。
+ *   応答に warnings（飛ばした行など）があれば、閉じるまで消えないダイアログで一覧を出す。
  *   `canEdit=false` のときインポートボタンは無効。
  *
  * 既存作法に合わせ Button / Dialog / useToast / lucide アイコンを使用。fetch は呼び出し側が
@@ -25,7 +26,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { useToast } from '@/components/ui/use-toast';
-import { downloadJson, readJsonFile, type ImportMode } from '@/lib/io';
+import { downloadJson, readJsonFile, warningsOf, type ImportMode } from '@/lib/io';
 
 export interface ExportImportButtonProps {
   /** ボタン群のラベルの中核（例: "リスク"）。"○○をエクスポート" のように使う。 */
@@ -72,12 +73,19 @@ export function ExportImportButton({
     null,
   );
 
+  // 取り込めたが知らせることがあるとき（飛ばした行・外れた紐づけなど）の一覧。
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
+
   const handleExport = async () => {
     setExporting(true);
     try {
       const data = await getExport();
       downloadJson(data, fileBaseName);
-      toast({ title: `${label}をエクスポートしました` });
+      const notes = warningsOf(data);
+      toast({
+        title: `${label}をエクスポートしました`,
+        description: notes.length > 0 ? notes.join('\n') : undefined,
+      });
     } catch (err) {
       toast({
         variant: 'destructive',
@@ -109,11 +117,18 @@ export function ExportImportButton({
     if (!pending || !onImport) return;
     setImporting(true);
     try {
-      await onImport(pending.data, mode);
-      toast({
-        title: `${label}をインポートしました`,
-        description: mode === 'replace' ? '置換で取り込みました' : '追加で取り込みました',
-      });
+      const notes = warningsOf(await onImport(pending.data, mode));
+      if (notes.length === 0) {
+        toast({
+          title: `${label}をインポートしました`,
+          description: !withModeChoice
+            ? undefined
+            : mode === 'replace'
+              ? '置換で取り込みました'
+              : '追加で取り込みました',
+        });
+      }
+      setImportWarnings(notes);
       setPending(null);
       onDone?.();
     } catch (err) {
@@ -210,11 +225,13 @@ export function ExportImportButton({
                 </li>
                 <li>
                   <span className="font-medium text-destructive">置換（replace）</span>
-                  ：この機能の既存データを削除してから取り込みます。
+                  ：ファイルの内容に合わせます。ファイルに無い既存データは削除され、
+                  それに紐づくほかの機能のデータも外れるか消えます（件数は取り込み後に表示します）。
+                  添付ファイルは削除しません。
                 </li>
               </ul>
             </div>
-          ) : (
+          ) : importHint ? null : (
             <p className="text-sm text-muted-foreground">
               既存データに追加（merge）で取り込みます。
             </p>
@@ -249,6 +266,35 @@ export function ExportImportButton({
               <span className={importing ? 'ml-1.5' : ''}>
                 {withModeChoice ? '追加で取り込む' : '取り込む'}
               </span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 取り込み結果の注意。トーストだと読み切る前に消えるためダイアログで出す */}
+      <Dialog
+        open={importWarnings.length > 0}
+        onOpenChange={(open) => {
+          if (!open) setImportWarnings([]);
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{label}をインポートしました</DialogTitle>
+            <DialogDescription>
+              取り込みは完了しました。次の点を確認してください。
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="max-h-80 list-disc space-y-1.5 overflow-y-auto pl-5 text-sm">
+            {importWarnings.map((w) => (
+              <li key={w} className="break-words">
+                {w}
+              </li>
+            ))}
+          </ul>
+          <DialogFooter>
+            <Button type="button" onClick={() => setImportWarnings([])}>
+              閉じる
             </Button>
           </DialogFooter>
         </DialogContent>

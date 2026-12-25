@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
@@ -31,10 +31,14 @@ export function useAnalysisSheet<T extends Record<string, unknown>>(
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // 読み込めた（または未作成の）ときだけ true。PUT は全置換なので、
+  // 読み込み前・読み込み失敗のまま保存すると既存の行を消してしまう。
+  const loadedRef = useRef(false);
 
   const fetchSheet = useCallback(async () => {
     setLoading(true);
     setError(null);
+    loadedRef.current = false;
     try {
       const res = await fetch(
         `${API_URL}/api/projects/${projectId}/${encodeURIComponent(path)}`,
@@ -44,8 +48,11 @@ export function useAnalysisSheet<T extends Record<string, unknown>>(
         const data = await res.json();
         const fetched = Array.isArray(data?.rows) ? (data.rows as T[]) : [];
         if (fetched.length > 0) setRows(fetched);
+        loadedRef.current = true;
       } else if (res.status !== 404) {
         setError('読み込みに失敗しました');
+      } else {
+        loadedRef.current = true;
       }
     } catch (err) {
       console.error('Failed to fetch analysis sheet:', err);
@@ -62,8 +69,17 @@ export function useAnalysisSheet<T extends Record<string, unknown>>(
   }, [fetchSheet]);
 
   const save = useCallback(
-    async (next?: T[]) => {
-      const payload = next ?? rows;
+    async () => {
+      if (!loadedRef.current) {
+        setError('読み込みが完了していないため保存できません。再読み込みしてください');
+        return;
+      }
+      // GET の行に付く id は保存用 DTO に無いキー（送ると 400）なので除く
+      const payload = rows.map((row) => {
+        const rest: Record<string, unknown> = { ...row };
+        delete rest.id;
+        return rest;
+      });
       setSaving(true);
       setError(null);
       try {

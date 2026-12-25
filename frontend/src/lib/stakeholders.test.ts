@@ -6,8 +6,13 @@ import {
   pickRaci,
   cycleRaci,
   orderDomainTree,
+  indexAdoptions,
+  adoptionKey,
+  rebaseRoleDrafts,
   INFLUENCE_LEVELS,
   SUPPORT_LEVELS,
+  type AdoptionStatus,
+  type Role,
   type Stakeholder,
 } from './stakeholders';
 
@@ -171,5 +176,29 @@ describe('buildInfluenceSupportGrid', () => {
     const all = Array.from(grid.values()).flat();
     expect(all).not.toContain('d');
     expect(all).not.toContain('e');
+  });
+});
+
+describe('indexAdoptions', () => {
+  it('同じ人・同じシステムの行が重複していれば、先頭の行を使う（保存先と同じ行）', () => {
+    const row = (id: string, systemId: string | null) =>
+      ({ id, stakeholderId: 's1', systemId }) as AdoptionStatus;
+    const map = indexAdoptions([row('古い', null), row('新しい', null), row('別システム', 'sys1')]);
+    expect(map.get(adoptionKey('s1', null))?.id).toBe('古い');
+    expect(map.get(adoptionKey('s1', 'sys1'))?.id).toBe('別システム');
+  });
+});
+
+describe('rebaseRoleDrafts（役割と責任の再読み込み）', () => {
+  const role = (props: Partial<Role>) => ({ id: 'r1', name: '営業', ...props }) as Role;
+
+  it('入力中の欄だけ残し、ほかは読み込んだ値にする', () => {
+    const saved = [role({ responsibility: '旧', kpi: null })];
+    const drafts = [role({ responsibility: '入力中', kpi: null })];
+    const next = [role({ name: '営業部', responsibility: '旧', kpi: '受注率' }), role({ id: 'r2' })];
+    expect(rebaseRoleDrafts(drafts, saved, next)).toEqual([
+      role({ name: '営業部', responsibility: '入力中', kpi: '受注率' }),
+      role({ id: 'r2' }),
+    ]);
   });
 });

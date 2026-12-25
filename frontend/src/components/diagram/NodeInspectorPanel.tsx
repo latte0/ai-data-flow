@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { X, Trash2, Sparkles, Plus, Maximize2 } from 'lucide-react';
 import { FileDropZone } from '@/components/ui/file-drop-zone';
+import { useToast } from '@/components/ui/use-toast';
 import { uploadProjectFile } from '@/lib/upload';
 import { nodeAttachmentApi, type DiagramNodeKind, type NodeAttachmentDto } from '@/lib/node-attachments';
 import { AttachmentViewer } from './AttachmentViewer';
@@ -17,6 +18,7 @@ export interface NodeInspectorPanelProps {
 }
 
 export function NodeInspectorPanel({ projectId, nodeKind, nodeId, nodeLabel, onClose }: NodeInspectorPanelProps) {
+  const { toast } = useToast();
   const [items, setItems] = useState<NodeAttachmentDto[]>([]);
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<'files' | 'kg'>('files');
@@ -28,6 +30,10 @@ export function NodeInspectorPanel({ projectId, nodeKind, nodeId, nodeLabel, onC
   }, [projectId, nodeKind, nodeId]);
   useEffect(() => { reload(); }, [reload]);
 
+  const showError = useCallback((err: unknown, title: string) => {
+    toast({ variant: 'destructive', title, description: err instanceof Error ? err.message : undefined });
+  }, [toast]);
+
   const onFiles = useCallback(async (files: File[]) => {
     setBusy(true);
     try {
@@ -35,9 +41,13 @@ export function NodeInspectorPanel({ projectId, nodeKind, nodeId, nodeLabel, onC
         const att = await uploadProjectFile(projectId, f);
         await nodeAttachmentApi.create(projectId, { nodeKind, nodeId, attachmentId: att.id });
       }
-      reload();
-    } finally { setBusy(false); }
-  }, [projectId, nodeKind, nodeId, reload]);
+    } catch (err) {
+      showError(err, 'ファイルを添付できませんでした');
+    } finally {
+      reload(); // 途中で失敗しても、添付できた分は表示する
+      setBusy(false);
+    }
+  }, [projectId, nodeKind, nodeId, reload, showError]);
 
   // ピッカー（アップロード/既存/スクショ）で選んだ Attachment をこのノードに紐づける。
   const attachExisting = useCallback(async (attachmentId: string, caption?: string) => {
@@ -46,8 +56,14 @@ export function NodeInspectorPanel({ projectId, nodeKind, nodeId, nodeLabel, onC
   }, [projectId, nodeKind, nodeId, reload]);
 
   const remove = useCallback(async (id: string) => {
-    await nodeAttachmentApi.remove(id); reload();
-  }, [reload]);
+    if (!window.confirm('この添付をノードから外しますか？（ファイル自体は残ります）')) return;
+    try {
+      await nodeAttachmentApi.remove(id);
+    } catch (err) {
+      showError(err, '添付を外せませんでした');
+    }
+    reload();
+  }, [reload, showError]);
 
   // ライトボックス用に添付（実体あり）のみを並べる。
   const gallery = useMemo<LightboxItem[]>(

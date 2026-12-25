@@ -47,7 +47,9 @@ import {
   Wand2,
   AlertCircle,
 } from 'lucide-react';
+import { AiModelSelect } from '@/components/prompts/ai-model-select';
 import { Button } from '@/components/ui/button';
+import { toast } from '@/components/ui/use-toast';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import {
@@ -203,6 +205,8 @@ function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v));
 }
 
+const NO_IMAGES: DiagramElementDto[] = [];
+
 export interface ObjectMapCanvasProps {
   objects: DataObjectDto[];
   relations: ObjectRelationDto[];
@@ -288,6 +292,8 @@ export interface ObjectMapCanvasProps {
     id: string,
     patch: { positionX?: number; positionY?: number; width?: number; height?: number },
   ) => void;
+  /** 画像要素の削除（確認済み） */
+  onDeleteImage?: (id: string) => void | Promise<void>;
 }
 
 export function ObjectMapCanvas({
@@ -317,10 +323,11 @@ export function ObjectMapCanvas({
   onDeleteScope: onDeleteScopeRaw,
   onImportMermaid,
   readOnly = false,
-  imageElements: imageElementsProp = [],
+  imageElements = NO_IMAGES,
   projectId,
   onImageCreated,
   onImageGeometryChanged,
+  onDeleteImage,
 }: ObjectMapCanvasProps) {
   // 閲覧専用時は編集系コールバックを no-op に差し替える（ドラッグ確定・接続・編集・削除を無効化）。
   const noop = useCallback(() => {}, []);
@@ -407,8 +414,6 @@ export function ObjectMapCanvas({
   const scopeMembersRef = useRef<Array<{ id: string; baseX: number; baseY: number }>>([]);
 
   // ===== 画像要素（ImageElement） =====
-  // ドロップで追加した画像要素の楽観的ローカル管理（親から受け取った配列にマージして使う）
-  const [localImageElements, setLocalImageElements] = useState<DiagramElementDto[]>([]);
   // ドラッグ/リサイズ中の画像要素の一時ジオメトリ
   const [imageDraft, setImageDraft] = useState<
     Record<string, { x: number; y: number; w: number; h: number }>
@@ -430,15 +435,6 @@ export function ObjectMapCanvas({
   // ドラッグドロップ中のオーバーレイ表示
   const [isDragOver, setIsDragOver] = useState(false);
 
-  // 親から受け取った + ローカル楽観追加をマージした画像要素リスト
-  const imageElements = useMemo(() => {
-    const localIds = new Set(localImageElements.map((el) => el.id));
-    return [
-      ...imageElementsProp.filter((el) => !localIds.has(el.id)),
-      ...localImageElements,
-    ];
-  }, [imageElementsProp, localImageElements]);
-
   // ===== Mermaidから生成ダイアログ =====
   const [showMermaidImport, setShowMermaidImport] = useState(false);
   const [mermaidImportText, setMermaidImportText] = useState('');
@@ -452,6 +448,7 @@ export function ObjectMapCanvas({
     () => annotations.filter((a) => a.kind === 'SCOPE'),
     [annotations],
   );
+  const hiddenScopes = scopeAnnotations.filter((a) => a.visible === false);
   const noteAnnotations = useMemo(
     () => annotations.filter((a) => a.kind !== 'SCOPE'),
     [annotations],
@@ -643,14 +640,16 @@ export function ObjectMapCanvas({
         if (d.moved) {
           suppressClickRef.current = true;
           const w = screenToWorld(ev.clientX, ev.clientY);
-          onObjectMoved(d.id, Math.round(w.x - d.dx), Math.round(w.y - d.dy));
+          // 囲みを非表示にしている間は、見えない囲みの領域へ編入しない
+          const move = scopesShown ? onObjectMoved : onObjectMovedSilent;
+          move(d.id, Math.round(w.x - d.dx), Math.round(w.y - d.dy));
         }
         setDragPos({});
       };
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
     },
-    [connectMode, screenToWorld, onObjectMoved],
+    [connectMode, screenToWorld, scopesShown, onObjectMoved, onObjectMovedSilent],
   );
 
   const handleNodeClick = useCallback(
@@ -1117,12 +1116,14 @@ export function ObjectMapCanvas({
           width: 200,
           height: 150,
         });
-        setLocalImageElements((prev) => [...prev, created]);
         onImageCreated?.(created);
         setSelectedImageId(created.id);
-      } catch {
-        // ドロップ失敗は静かに無視（ユーザーが気付かないのでコンソールは残す）
-        console.error('Image drop failed');
+      } catch (err) {
+        toast({
+          variant: 'destructive',
+          title: '画像を追加できませんでした',
+          description: err instanceof Error ? err.message : undefined,
+        });
       }
     },
     [readOnly, projectId, screenToWorld, onImageCreated],
@@ -1615,6 +1616,26 @@ export function ObjectMapCanvas({
                         onClick={(e) => e.stopPropagation()}
                       />
                     )}
+                    {/* 右上の削除ボタン */}
+                    {!readOnly && onDeleteImage && (
+                      <g
+                        role="button"
+                        aria-label="画像を削除"
+                        transform={`translate(${w + 2},${-2})`}
+                        style={{ cursor: 'pointer' }}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!window.confirm('この画像を削除しますか？')) return;
+                          setSelectedImageId(null);
+                          void onDeleteImage(el.id);
+                        }}
+                      >
+                        <title>画像を削除</title>
+                        <circle r={10} fill="#ffffff" stroke="#ef4444" strokeWidth={1.5} />
+                        <path d="M -4 -4 L 4 4 M 4 -4 L -4 4" stroke="#ef4444" strokeWidth={2} />
+                      </g>
+                    )}
                   </>
                 )}
               </g>
@@ -1875,6 +1896,19 @@ export function ObjectMapCanvas({
           {scopesShown ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
           囲み{scopesShown ? '表示' : '非表示'}
         </Button>
+        {/* 個別に隠した囲みはクリックで選べないため、ここから戻す */}
+        {!readOnly && hiddenScopes.length > 0 && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-8 gap-1.5 px-2 text-xs"
+            onClick={() => hiddenScopes.forEach((a) => void onUpdateScope(a.id, { visible: true }))}
+            title="個別に非表示にした囲みを、すべて表示に戻します"
+          >
+            <Eye className="h-4 w-4" />
+            隠した囲みを戻す（{hiddenScopes.length}）
+          </Button>
+        )}
         {!readOnly && (
           <>
             <div className="mx-0.5 h-5 w-px bg-gray-200" />
@@ -2248,6 +2282,10 @@ export function ObjectMapCanvas({
             }
             rows={12}
             className={`min-h-[240px] text-gray-800 ${mermaidImportMode === 'mermaid' ? 'font-mono text-xs' : 'text-sm'}`}
+            disabled={mermaidImporting}
+          />
+          <AiModelSelect
+            promptKey={mermaidImportMode === 'mermaid' ? 'mermaid-to-object-map' : 'object-map-from-text'}
             disabled={mermaidImporting}
           />
           {mermaidImportError && (

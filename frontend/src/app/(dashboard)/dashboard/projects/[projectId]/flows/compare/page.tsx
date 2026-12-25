@@ -197,6 +197,13 @@ export default function FlowComparePage() {
     [tobeForAsis, pushSelection, tobeId]
   );
 
+  // ASIS だけを指定した URL で開いたときも、対応する TOBE を選んでおく。
+  useEffect(() => {
+    if (!asisId || tobeId) return;
+    const auto = tobeForAsis(asisId);
+    if (auto) pushSelection(asisId, auto);
+  }, [asisId, tobeId, tobeForAsis, pushSelection]);
+
   // TOBE セレクタ変更。
   const handleSelectTobe = useCallback(
     (id: string | null) => {

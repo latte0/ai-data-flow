@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { PageHeader } from '@/components/ui/page-header';
 import { Card, CardContent } from '@/components/ui/card';
+import { AiModelSelect } from '@/components/prompts/ai-model-select';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -37,7 +38,6 @@ import {
 } from '@/lib/llm-usage';
 import {
   knowledgeSettingsApi,
-  CLAUDE_MODEL_OPTIONS,
   type ProjectKnowledgeSettings,
 } from '@/lib/knowledge';
 
@@ -105,7 +105,6 @@ export default function AiUsagePage() {
       const saved = await knowledgeSettingsApi.update(projectId, {
         aiExtractionEnabled: next.aiExtractionEnabled,
         ocrEnabled: next.ocrEnabled,
-        defaultModel: next.defaultModel,
         imagingMode: next.imagingMode,
         maxFilesPerBatch: next.maxFilesPerBatch,
       });
@@ -293,34 +292,12 @@ export default function AiUsagePage() {
                 </span>
               </label>
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label className="text-xs">既定モデル（空欄でサーバ既定）</Label>
-                  <Select
-                    value={settings.defaultModel || '__default__'}
-                    onValueChange={(v) =>
-                      void saveSettings({
-                        defaultModel: v === '__default__' ? null : v,
-                      })
-                    }
-                    disabled={!canEdit}
-                  >
-                    <SelectTrigger className="h-9">
-                      <SelectValue placeholder="サーバ既定" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__default__">
-                        サーバ既定（EXTRACTION_MODEL）
-                      </SelectItem>
-                      {CLAUDE_MODEL_OPTIONS.map((m) => (
-                        <SelectItem key={m.value} value={m.value}>
-                          {m.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+              <div className="space-y-2">
+                <AiModelSelect promptKey="knowledge-extract" label="抽出に使うモデル" />
+                <AiModelSelect promptKey="page-transcribe" label="全文転記に使うモデル" />
+              </div>
 
+              <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label className="text-xs">Office→画像化の方針</Label>
                   <Select

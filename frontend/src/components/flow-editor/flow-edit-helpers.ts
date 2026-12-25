@@ -147,3 +147,133 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   if (!el || typeof el !== 'object') return false;
   return isEditableTagName(el.tagName) || el.isContentEditable === true;
 }
+
+/**
+ * 接続辺が固定されている矢印を「自動」（null）へ戻すためのパッチ。
+ * 既に自動の矢印は含めない（整形の連打で無駄な保存をしない）。
+ */
+export function edgesToAutoHandles(
+  edges: Array<{ id: string; sourceHandle?: string | null; targetHandle?: string | null }>,
+): Array<{ id: string; sourceHandle: null; targetHandle: null }> {
+  return edges
+    .filter((e) => e.sourceHandle || e.targetHandle)
+    .map((e) => ({ id: e.id, sourceHandle: null, targetHandle: null }));
+}
+
+/** 詳細（子）フローを持てるノード種別か（サーバの FlowNodeEntity.isBusinessBlock と同じ）。 */
+export function supportsChildFlow(type: string): boolean {
+  return type === 'PROCESS' || type === 'DECISION';
+}
+
+/** computeLaneBands が未割当レーンに付ける ID。 */
+const UNASSIGNED_LANE_ID = '__unassigned__';
+/** 未割当レーンがまだ無いときに見込む厚み（computeLaneBands の最小厚と同じ）。 */
+const NEW_LANE_THICKNESS = 110;
+
+/**
+ * ロール（null は未割当）のレーンがクロス軸方向に占める範囲。
+ * 未割当レーンは未割当ノードがあるときだけ描かれるため、まだ無ければ最後のレーンの次の場所を返す。
+ */
+export function laneSlotFor(
+  lanes: Array<{ roleId: string; top: number; height: number; left?: number; width?: number }>,
+  roleId: string | null,
+  orientation: HelperOrientation,
+): { start: number; thickness: number } | null {
+  const slotOf = (lane: (typeof lanes)[number]) =>
+    orientation === 'horizontal'
+      ? { start: lane.top, thickness: lane.height }
+      : { start: lane.left ?? 0, thickness: lane.width ?? 0 };
+  const lane = lanes.find((l) => l.roleId === (roleId ?? UNASSIGNED_LANE_ID));
+  if (lane) return slotOf(lane);
+  if (roleId !== null || lanes.length === 0) return null;
+  const last = slotOf(lanes[lanes.length - 1]);
+  return { start: last.start + last.thickness, thickness: NEW_LANE_THICKNESS };
+}
+
+type InformationDirection = 'INPUT' | 'OUTPUT';
+
+/** プロパティパネルの入力欄の値。roleId の空文字は「（未割当）」。 */
+export interface NodeFormValues {
+  label: string;
+  type: string;
+  roleId: string;
+  processingTime: string;
+  handledCount: string;
+  supplement: string;
+  inputIds: string[];
+  outputIds: string[];
+}
+
+export function nodeFormValues(node: {
+  label?: string | null;
+  type?: string;
+  roleId?: string | null;
+  role?: { id: string } | null;
+  processingTime?: string | null;
+  handledCount?: string | null;
+  supplement?: string | null;
+  informationLinks?: Array<{
+    informationTypeId: string;
+    direction: InformationDirection;
+    order: number;
+  }>;
+}): NodeFormValues {
+  const idsOf = (direction: InformationDirection) =>
+    (node.informationLinks ?? [])
+      .filter((l) => l.direction === direction)
+      .sort((a, b) => a.order - b.order)
+      .map((l) => l.informationTypeId);
+  return {
+    label: node.label ?? '',
+    type: node.type ?? 'PROCESS',
+    roleId: node.roleId ?? node.role?.id ?? '',
+    processingTime: node.processingTime ?? '',
+    handledCount: node.handledCount ?? '',
+    supplement: node.supplement ?? '',
+    inputIds: idsOf('INPUT'),
+    outputIds: idsOf('OUTPUT'),
+  };
+}
+
+export interface NodeFormPatch {
+  label?: string;
+  type?: string;
+  /** null は割当を外す。 */
+  roleId?: string | null;
+  processingTime?: string;
+  handledCount?: string;
+  supplement?: string;
+}
+
+/**
+ * プロパティパネルで利用者が触った項目（edits）のうち、保存済みの値（saved）と違うものだけを
+ * 送る内容にする。パネルを開いたままの間にキャンバスや他の人が変えた項目を、古い値で戻さないため。
+ */
+export function planNodeFormSave(
+  edits: Partial<NodeFormValues>,
+  saved: NodeFormValues,
+): {
+  patch: NodeFormPatch | null;
+  links: Array<{ informationTypeId: string; direction: InformationDirection; order: number }> | null;
+} {
+  const patch: NodeFormPatch = {};
+  for (const key of ['label', 'type', 'processingTime', 'handledCount', 'supplement'] as const) {
+    const value = edits[key];
+    if (value !== undefined && value !== saved[key]) patch[key] = value;
+  }
+  if (edits.roleId !== undefined && edits.roleId !== saved.roleId) {
+    patch.roleId = edits.roleId || null;
+  }
+
+  const inputIds = edits.inputIds ?? saved.inputIds;
+  const outputIds = edits.outputIds ?? saved.outputIds;
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
+  const linksChanged = !same(inputIds, saved.inputIds) || !same(outputIds, saved.outputIds);
+  const toLinks = (ids: string[], direction: InformationDirection) =>
+    ids.map((informationTypeId, order) => ({ informationTypeId, direction, order }));
+
+  return {
+    patch: Object.keys(patch).length > 0 ? patch : null,
+    links: linksChanged ? [...toLinks(inputIds, 'INPUT'), ...toLinks(outputIds, 'OUTPUT')] : null,
+  };
+}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import {
@@ -10,11 +10,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { useReadOnly } from '@/components/read-only-context';
 import { HelpTooltip } from '@/components/ui/help-tooltip';
 import { SortableTh } from '@/components/ui/sortable-th';
 import { Check, X, Loader2, ClipboardList } from 'lucide-react';
 import { useTableSort } from '@/lib/use-table-sort';
-import { gapLedgerApi } from '@/lib/gap-ledger';
+import { diffLedgerRows, gapLedgerApi } from '@/lib/gap-ledger';
 import {
   roadmapPhaseApi,
   phaseStorageKey,
@@ -78,6 +79,14 @@ type ScoreRow = {
   toComplete: string; // 補完すべきこと
 };
 
+// 台帳行がまだ無い GAP の表示初期値（保存時はここからの差分だけを送る）
+const DEFAULT_SCORE: Omit<ScoreRow, 'gapId'> = {
+  impact: '',
+  difficulty: 'MID',
+  phase: 'NONE',
+  toComplete: '',
+};
+
 // 台帳テーブルの1行（GAP item + メタ + 完備チェックの導出値）
 type LedgerRow = {
   item: LedgerGapItem;
@@ -119,24 +128,30 @@ function useGapLedgerMeta(projectId: string) {
   const [rows, setRows] = useState<ScoreRow[]>([]);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // サーバーに保存済みの値（gapId → 行）。保存時はここからの差分だけを送り、
+  // 他の人・ロードマップ画面が変えた GAP やキーを上書きしない。
+  const savedRef = useRef<Record<string, ScoreRow>>({});
 
   useEffect(() => {
     let active = true;
     (async () => {
+      setError(null);
       try {
         const fetched = await gapLedgerApi.list(projectId);
         if (!active) return;
-        setRows(
-          fetched.map((r) => ({
-            gapId: r.gapId,
-            impact: r.impact ?? '',
-            difficulty: r.difficulty ?? 'MID',
-            phase: r.phase ?? 'NONE',
-            toComplete: r.toComplete ?? '',
-          })),
-        );
+        const loaded = fetched.map((r) => ({
+          gapId: r.gapId,
+          impact: r.impact ?? DEFAULT_SCORE.impact,
+          difficulty: r.difficulty ?? DEFAULT_SCORE.difficulty,
+          phase: r.phase ?? DEFAULT_SCORE.phase,
+          toComplete: r.toComplete ?? DEFAULT_SCORE.toComplete,
+        }));
+        savedRef.current = Object.fromEntries(loaded.map((r) => [r.gapId, r]));
+        setRows(loaded);
       } catch (err) {
         console.error('Failed to load gap ledger:', err);
+        if (active) setError('GAP台帳の読み込みに失敗しました。再読み込みしてください');
       }
     })();
     return () => {
@@ -149,32 +164,26 @@ function useGapLedgerMeta(projectId: string) {
     setSavedAt(null);
   }, []);
 
-  const save = useCallback(
-    async (next?: ScoreRow[]) => {
-      const payload = next ?? rows;
-      setSaving(true);
-      try {
-        await gapLedgerApi.save(
-          projectId,
-          payload.map((r) => ({
-            gapId: r.gapId,
-            impact: r.impact,
-            difficulty: r.difficulty,
-            phase: r.phase,
-            toComplete: r.toComplete,
-          })),
-        );
-        setSavedAt(Date.now());
-      } catch (err) {
-        console.error('Failed to save gap ledger:', err);
-      } finally {
-        setSaving(false);
-      }
-    },
-    [projectId, rows],
-  );
+  const save = useCallback(async () => {
+    const changed = diffLedgerRows(savedRef.current, rows, DEFAULT_SCORE);
+    setSaving(true);
+    setError(null);
+    try {
+      if (changed.length > 0) await gapLedgerApi.save(projectId, changed);
+      savedRef.current = {
+        ...savedRef.current,
+        ...Object.fromEntries(rows.map((r) => [r.gapId, r])),
+      };
+      setSavedAt(Date.now());
+    } catch (err) {
+      console.error('Failed to save gap ledger:', err);
+      setError(err instanceof Error ? err.message : 'GAP台帳の保存に失敗しました');
+    } finally {
+      setSaving(false);
+    }
+  }, [projectId, rows]);
 
-  return { rows, setRows: update, saving, savedAt, save };
+  return { rows, setRows: update, saving, savedAt, error, save };
 }
 
 export function LedgerTab({
@@ -191,9 +200,11 @@ export function LedgerTab({
     setRows: setMeta,
     saving,
     savedAt,
+    error,
     save,
   } = useGapLedgerMeta(projectId);
 
+  const { canEdit } = useReadOnly();
   const [onlyIncomplete, setOnlyIncomplete] = useState(false);
 
   // フェーズマスタ（RoadmapPhase）。list がバックエンドで初期3フェーズ（Q/P2/P3）をシード。
@@ -230,13 +241,7 @@ export function LedgerTab({
   );
 
   const metaFor = (gapId: string): ScoreRow =>
-    meta.find((m) => m.gapId === gapId) ?? {
-      gapId,
-      impact: '',
-      difficulty: 'MID',
-      phase: 'NONE',
-      toComplete: '',
-    };
+    meta.find((m) => m.gapId === gapId) ?? { gapId, ...DEFAULT_SCORE };
 
   const setMetaField = (gapId: string, patch: Partial<ScoreRow>) => {
     setMeta((prev) => {
@@ -352,6 +357,7 @@ export function LedgerTab({
                 onSave={save}
                 saving={saving}
                 savedAt={savedAt}
+                error={error}
                 addLabel=""
               />
             </div>
@@ -517,6 +523,7 @@ export function LedgerTab({
                           ) : (
                             <Input
                               value={r.meta.toComplete}
+                              disabled={!canEdit}
                               onChange={(e) =>
                                 setMetaField(r.item.id, {
                                   toComplete: e.target.value,
@@ -615,6 +622,7 @@ export function LedgerTab({
                             <td className="px-2 py-2">
                               <Input
                                 value={r.meta.impact}
+                                disabled={!canEdit}
                                 onChange={(e) =>
                                   setMetaField(r.item.id, {
                                     impact: e.target.value,
@@ -627,6 +635,7 @@ export function LedgerTab({
                             <td className="px-2 py-2">
                               <Select
                                 value={r.meta.difficulty}
+                                disabled={!canEdit}
                                 onValueChange={(v) =>
                                   setMetaField(r.item.id, { difficulty: v })
                                 }
@@ -668,6 +677,7 @@ export function LedgerTab({
                               <div className="flex items-center gap-1.5">
                                 <Select
                                   value={phaseValueOf(r.meta.phase)}
+                                  disabled={!canEdit}
                                   onValueChange={(v) =>
                                     setMetaField(r.item.id, { phase: v })
                                   }

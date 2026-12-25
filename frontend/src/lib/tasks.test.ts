@@ -3,6 +3,9 @@ import {
   buildTaskTree,
   computeWbsNumbers,
   collectDescendantIds,
+  filterTasksWithAncestors,
+  totalStoryPoints,
+  unselectablePredecessorIds,
   type Task,
 } from './tasks';
 
@@ -22,7 +25,7 @@ function makeTask(partial: Partial<Task> & { id: string }): Task {
     progress: 0,
     estimatedHours: null,
     actualHours: null,
-    milestone: false,
+    milestone: null,
     category: null,
     order: 0,
     issueNodeId: null,
@@ -121,5 +124,65 @@ describe('collectDescendantIds', () => {
   it('葉ノードは空集合', () => {
     const tasks = [makeTask({ id: 'a' }), makeTask({ id: 'b' })];
     expect(collectDescendantIds(tasks, 'a').size).toBe(0);
+  });
+});
+
+describe('filterTasksWithAncestors', () => {
+  const tasks = [
+    makeTask({ id: 'root', status: 'CLOSED' }),
+    makeTask({ id: 'mid', parentId: 'root', status: 'CLOSED' }),
+    makeTask({ id: 'leaf', parentId: 'mid', status: 'OPEN' }),
+    makeTask({ id: 'other', status: 'CLOSED' }),
+  ];
+
+  it('条件に合うタスクと、階層を見せるために残す祖先を区別する', () => {
+    const { matched, visible } = filterTasksWithAncestors(tasks, (t) => t.status === 'OPEN');
+    expect(Array.from(matched)).toEqual(['leaf']);
+    expect(Array.from(visible).sort()).toEqual(['leaf', 'mid', 'root']);
+  });
+
+  it('祖先自身も条件に合えば、どちらにも入る', () => {
+    const { matched } = filterTasksWithAncestors(tasks, (t) => t.id === 'leaf' || t.id === 'root');
+    expect(Array.from(matched).sort()).toEqual(['leaf', 'root']);
+  });
+});
+
+describe('totalStoryPoints', () => {
+  const tasks = [
+    makeTask({ id: 'story', storyPoints: 8 }),
+    makeTask({ id: 'sub', parentId: 'story' }),
+    makeTask({ id: 'a', parentId: 'sub', storyPoints: 3 }),
+    makeTask({ id: 'b', parentId: 'story', storyPoints: 2 }),
+  ];
+
+  it('配下に SP があるタスク自身の SP は二重に数えない', () => {
+    expect(totalStoryPoints(tasks, tasks)).toBe(5);
+  });
+
+  it('配下が集計の対象外か SP 未入力なら、自身の SP を数える', () => {
+    expect(totalStoryPoints([tasks[0], tasks[1]], tasks)).toBe(8);
+  });
+
+  it('間の階層が集計の対象外でも、二重に数えない', () => {
+    expect(totalStoryPoints([tasks[0], tasks[2]], tasks)).toBe(3);
+  });
+});
+
+describe('unselectablePredecessorIds', () => {
+  const tasks = [
+    makeTask({ id: 'root' }),
+    makeTask({ id: 'mid', parentId: 'root' }),
+    makeTask({ id: 'self', parentId: 'mid' }),
+    makeTask({ id: 'child', parentId: 'self' }),
+    makeTask({ id: 'other' }),
+  ];
+
+  it('自分と子孫、選んだ親とその祖先は先行タスクにできない', () => {
+    expect(Array.from(unselectablePredecessorIds(tasks, 'self', 'mid')).sort()).toEqual(['child', 'mid', 'root', 'self']);
+  });
+
+  it('新規作成でも、選んだ親とその祖先は除く', () => {
+    expect(Array.from(unselectablePredecessorIds(tasks, null, 'mid')).sort()).toEqual(['mid', 'root']);
+    expect(unselectablePredecessorIds(tasks, null, '').size).toBe(0);
   });
 });

@@ -11,9 +11,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { Loader2, Plus, Trash2, X, Save, FileText, Search } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
+import { GoogleShareGuide } from '@/components/google/GoogleShareGuide';
 import { HowToPanel } from '@/components/ui/how-to-panel';
 import { EditGate } from '@/components/edit-gate';
 import { Card, CardContent } from '@/components/ui/card';
+import { toDateTimeLocal } from '@/lib/local-date';
 import { listMeetings, type Meeting } from '@/lib/stakeholders';
 import {
   type MeetingOccurrence,
@@ -39,8 +41,7 @@ function occToDraft(o: MeetingOccurrence | null): Draft {
   return {
     title: o?.title ?? '',
     meetingId: o?.meetingId ?? '',
-    // ISO → datetime-local（分まで）。ズレを避けるため先頭16文字を使う。
-    heldAt: o?.heldAt ? o.heldAt.slice(0, 16) : '',
+    heldAt: toDateTimeLocal(o?.heldAt),
     attendees: o?.attendees ?? '',
     agenda: o?.agenda ?? '',
     minutes: o?.minutes ?? '',
@@ -213,6 +214,8 @@ export default function MeetingOccurrencesPage() {
           />
         }
       />
+
+      <GoogleShareGuide projectId={projectId} />
 
       <EditGate dim={false}>
         {/* 検索バー：キーワードは題名・議事録・決定・ネクストアクション・出席者・アジェンダを横断。 */}

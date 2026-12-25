@@ -203,6 +203,40 @@ export function computeAutoArrange(
   return result;
 }
 
+/**
+ * まだ位置の無いテーブル（原点 0,0 のまま）だけの配置を返す。
+ * 配置済みのテーブルがあれば、その範囲の下に並べる（既存の配置は動かさない・重ねない）。
+ */
+export function placeUnpositioned(
+  objects: DataObjectDto[],
+  tables: ErTableDto[],
+): Map<string, Point> {
+  const isUnpositioned = (t: ErTableDto) => t.erPositionX === 0 && t.erPositionY === 0;
+  const arranged = computeAutoArrange(objects, tables.filter(isUnpositioned));
+  const occupied = unionRect(
+    tables
+      .filter((t) => !isUnpositioned(t))
+      .map((t) => ({ x: t.erPositionX, y: t.erPositionY, w: CARD_W, h: cardHeight(t, 'all') })),
+  );
+  if (!occupied) return arranged;
+
+  const dx = occupied.x - ARRANGE_ORIGIN_X;
+  const dy = occupied.y + occupied.h + ARRANGE_GROUP_GAP - ARRANGE_ORIGIN_Y;
+  return new Map(
+    Array.from(arranged, ([id, p]): [string, Point] => [id, { x: p.x + dx, y: p.y + dy }]),
+  );
+}
+
+// ========== 関係線の端 ==========
+
+/** from から to へ distance だけ進んだ点（端の 1 / N 表記の位置）。短い線では長さの3割まで。 */
+export function pointFrom(from: Point, to: Point, distance: number): Point {
+  const length = Math.hypot(to.x - from.x, to.y - from.y);
+  if (length === 0) return from;
+  const t = Math.min(distance / length, 0.3);
+  return { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t };
+}
+
 // ========== テキスト省略 ==========
 
 /**

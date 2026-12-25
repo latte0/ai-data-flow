@@ -21,7 +21,8 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { KeyRound, LayoutGrid, Loader2, Maximize2, Minus, Plus, Table2 } from 'lucide-react';
-import type { ErGraphDto, ErTableDto, RelationCardinality } from '@/lib/data-objects';
+import type { ErGraphDto, ErTableDto } from '@/lib/data-objects';
+import { CARDINALITY_STYLES } from '../../object-map/_components/object-map-shared';
 import {
   CARD_W,
   HEADER_H,
@@ -37,18 +38,15 @@ import {
   rectBoundaryPoint,
   rectCenter,
   unionRect,
+  pointFrom,
   visibleColumns,
   type ErDisplayMode,
   type Point,
   type Rect,
 } from './er-layout';
 
-/** カーディナリティの短縮表記（関係線上に表示） */
-const CARDINALITY_SHORT: Record<RelationCardinality, string> = {
-  ONE_TO_ONE: '1-1',
-  ONE_TO_MANY: '1-N',
-  MANY_TO_MANY: 'N-N',
-};
+/** 関係線の端から 1 / N 表記までの距離 */
+const CARDINALITY_MARK_OFFSET = 16;
 
 interface Transform {
   x: number;
@@ -370,26 +368,36 @@ export function ErCanvas({
             const srcIndex = graph.objects.findIndex((o) => o.id === rel.sourceObjectId);
             const srcObj = graph.objects[srcIndex];
             const color = srcObj ? objectColor(srcObj, srcIndex) : '#94a3b8';
+            // 中央に「1-N」とまとめて書くと、囲みの左右が逆のとき N 側を取り違えるため、両端に書く
+            const { sourceMark, targetMark } = CARDINALITY_STYLES[rel.cardinality];
+            const marks = [
+              { key: 'source', mark: sourceMark, at: pointFrom(a, b, CARDINALITY_MARK_OFFSET) },
+              { key: 'target', mark: targetMark, at: pointFrom(b, a, CARDINALITY_MARK_OFFSET) },
+            ];
             return (
               <g key={rel.id} pointerEvents="none">
                 <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={color} strokeWidth={1.6} strokeDasharray="4 4" strokeOpacity={0.75} />
-                <text
-                  x={mid.x}
-                  y={mid.y - 4}
-                  fontSize={11}
-                  fontWeight={700}
-                  fill={color}
-                  textAnchor="middle"
-                  stroke="#f9fafb"
-                  strokeWidth={3.5}
-                  paintOrder="stroke"
-                >
-                  {CARDINALITY_SHORT[rel.cardinality]}
-                </text>
+                {marks.map(({ key, mark, at }) => (
+                  <text
+                    key={key}
+                    x={at.x}
+                    y={at.y}
+                    fontSize={12}
+                    fontWeight={700}
+                    fill={color}
+                    textAnchor="middle"
+                    dominantBaseline="middle"
+                    stroke="#f9fafb"
+                    strokeWidth={3.5}
+                    paintOrder="stroke"
+                  >
+                    {mark}
+                  </text>
+                ))}
                 {rel.label && (
                   <text
                     x={mid.x}
-                    y={mid.y + 11}
+                    y={mid.y - 4}
                     fontSize={9.5}
                     fill="#64748b"
                     textAnchor="middle"

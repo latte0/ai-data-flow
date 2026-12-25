@@ -22,10 +22,10 @@ import { retryKnowledgeDocumentPage } from '@/lib/knowledge';
 
 // ---- ステータスバッジのメタ（integrations の SyncRun テーブルと同系統の見た目） ----
 const statusMeta: Record<JobStatus, { label: string; badge: string }> = {
-  QUEUED: { label: 'QUEUED', badge: 'text-gray-600 bg-gray-50 border-gray-300' },
-  RUNNING: { label: 'RUNNING', badge: 'text-blue-700 bg-blue-50 border-blue-300' },
-  SUCCEEDED: { label: 'SUCCEEDED', badge: 'text-emerald-700 bg-emerald-50 border-emerald-300' },
-  FAILED: { label: 'FAILED', badge: 'text-red-700 bg-red-50 border-red-300' },
+  QUEUED: { label: '待機中', badge: 'text-gray-600 bg-gray-50 border-gray-300' },
+  RUNNING: { label: '実行中', badge: 'text-blue-700 bg-blue-50 border-blue-300' },
+  SUCCEEDED: { label: '成功', badge: 'text-emerald-700 bg-emerald-50 border-emerald-300' },
+  FAILED: { label: '失敗', badge: 'text-red-700 bg-red-50 border-red-300' },
 };
 
 // ---- ジョブ種別の日本語表示 ----
@@ -34,6 +34,8 @@ const typeMeta: Record<string, string> = {
   AI_MERMAID_FLOW: 'Mermaid → 業務フロー',
   AI_KPI: 'KPI 生成',
   AI_ISSUE_SUGGEST: '課題ノード提案',
+  AI_RAG_SUMMARIZE: 'RAG用の概要作成',
+  TRACKER_IMPORT: '課題トラッカーの取り込み',
   KG_INGEST_FILE: '資料取り込み',
   KG_INGEST_PAGE: 'ページ抽出',
   KG_MERGE_INGEST_FILE: 'ページ結果の統合',
@@ -121,7 +123,7 @@ function JobsTable({
               onToggle={toggleSort}
               className={`${thClass} w-[120px]`}
             >
-              <HelpTooltip text="ジョブの状態。QUEUED（待機）→RUNNING（実行中）→SUCCEEDED（成功）またはFAILED（失敗）。FAILED時は結果欄に失敗理由が表示されます。" />
+              <HelpTooltip text="処理の状態。待機中 → 実行中 → 成功 または 失敗 の順に進みます。失敗したときは、結果の欄に理由が表示されます。" />
             </SortableTh>
             <SortableTh
               label="種別"

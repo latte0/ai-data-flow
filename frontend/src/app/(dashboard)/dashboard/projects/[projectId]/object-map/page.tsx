@@ -30,7 +30,6 @@ import {
   type DataObjectAnnotationDto,
   type DataObjectAnnotationKind,
   type ObjectGraphDto,
-  type PositionItem,
   type RelationCardinality,
 } from '@/lib/data-objects';
 import { ObjectMapCanvas } from './_components/ObjectMapCanvas';
@@ -39,7 +38,14 @@ import { ObjectListTable } from './_components/ObjectListTable';
 import { RelationListTable } from './_components/RelationListTable';
 import { ObjectScopeLinkPanel } from './_components/ObjectScopeLinkPanel';
 import { ScopeMembersPanel } from './_components/ScopeMembersPanel';
-import { CARD_W, CARD_H, DEFAULT_OBJECT_COLOR, OBJECT_COLORS } from './_components/object-map-shared';
+import {
+  CARD_W,
+  CARD_H,
+  DEFAULT_OBJECT_COLOR,
+  OBJECT_COLORS,
+  findScopeAt,
+  nextObjectName,
+} from './_components/object-map-shared';
 import { useReadOnly } from '@/components/read-only-context';
 import { EditGate } from '@/components/edit-gate';
 import { FeatureSectionIo } from '@/components/io/FeatureSectionIo';
@@ -49,6 +55,7 @@ import {
 } from '@/components/background-jobs-panel';
 import { enqueueAiJob } from '@/lib/jobs';
 import { useBackgroundJob } from '@/hooks/use-background-job';
+import { useBatchedSave } from '@/hooks/use-batched-save';
 import type { ObjectGraphDto as JobObjectGraph } from '@/lib/data-objects';
 
 /** スコープ囲みの既定色（インディゴ。キャンバスの DEFAULT_SCOPE_COLOR と揃える） */
@@ -82,7 +89,7 @@ export default function ObjectMapPage() {
   // handleImportMermaid はこのジョブの終端状態に解決/棄却する Promise を返す
   // （キャンバス側ダイアログのスピナー/エラー表示はこの Promise に従う）。
   const [mermaidJobId, setMermaidJobId] = useState<string | null>(null);
-  const { job: mermaidJob } = useBackgroundJob(mermaidJobId);
+  const { job: mermaidJob, polling: mermaidPolling, error: mermaidJobError } = useBackgroundJob(mermaidJobId);
   // ダイアログに返した Promise の resolve/reject をフック側の終端で呼ぶための保管。
   const mermaidSettlers = useRef<{ resolve: () => void; reject: (e: Error) => void } | null>(null);
 
@@ -130,14 +137,14 @@ export default function ObjectMapPage() {
   const refresh = useCallback(() => load(false), [load]);
 
   // ===== 位置のデバウンス保存 =====
-  const pendingPos = useRef(new Map<string, PositionItem>());
-  const posTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (posTimer.current) clearTimeout(posTimer.current);
-    };
-  }, []);
+  const { add: queueObjectPosition } = useBatchedSave<{ x: number; y: number }>((items) => {
+    void dataObjectApi
+      .savePositions(
+        projectId,
+        Array.from(items, ([id, p]) => ({ id, positionX: p.x, positionY: p.y })),
+      )
+      .catch((err) => showError(err, '位置の保存に失敗しました'));
+  });
 
   const handleObjectMoved = useCallback(
     (id: string, x: number, y: number) => {
@@ -152,18 +159,9 @@ export default function ObjectMapPage() {
             }
           : g,
       );
-      pendingPos.current.set(id, { id, positionX: x, positionY: y });
-      if (posTimer.current) clearTimeout(posTimer.current);
-      posTimer.current = setTimeout(() => {
-        const items = Array.from(pendingPos.current.values());
-        pendingPos.current.clear();
-        if (items.length === 0) return;
-        void dataObjectApi
-          .savePositions(projectId, items)
-          .catch((err) => showError(err, '位置の保存に失敗しました'));
-      }, 600);
+      queueObjectPosition(id, { x, y });
     },
-    [projectId, showError],
+    [queueObjectPosition],
   );
 
   // ===== オブジェクト =====
@@ -171,11 +169,9 @@ export default function ObjectMapPage() {
     const count = graph?.objects.length ?? 0;
     try {
       const created = await dataObjectApi.createObject(projectId, {
-        name: `オブジェクト${count + 1}`,
+        name: nextObjectName(graph?.objects.map((o) => o.name) ?? []),
         color: OBJECT_COLORS[count % OBJECT_COLORS.length] ?? DEFAULT_OBJECT_COLOR,
-        positionX: 80 + (count % 4) * 240,
-        positionY: 80 + Math.floor(count / 4) * 150,
-        order: count,
+        // 位置と並び順は、既存と重ならないようサーバが決める
       });
       // 楽観: サーバ返却の実体を即追加（全体 refresh しない＝即反映）
       setGraph((g) => (g ? { ...g, objects: [...g.objects, created] } : g));
@@ -348,14 +344,13 @@ export default function ObjectMapPage() {
   );
 
   // 付箋/メモ位置のデバウンス保存（オブジェクト位置と同じパターン）
-  const pendingAnnotationPos = useRef(new Map<string, PositionItem>());
-  const annotationPosTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (annotationPosTimer.current) clearTimeout(annotationPosTimer.current);
-    };
-  }, []);
+  const { add: queueAnnotationPosition } = useBatchedSave<{ positionX: number; positionY: number }>(
+    (items) => {
+      void Promise.all(
+        Array.from(items, ([id, p]) => dataObjectAnnotationApi.update(id, p)),
+      ).catch((err) => showError(err, '付箋/メモの位置の保存に失敗しました'));
+    },
+  );
 
   const handleAnnotationMoved = useCallback(
     (id: string, x: number, y: number) => {
@@ -363,20 +358,9 @@ export default function ObjectMapPage() {
       setAnnotations((list) =>
         list.map((a) => (a.id === id ? { ...a, positionX: x, positionY: y } : a)),
       );
-      pendingAnnotationPos.current.set(id, { id, positionX: x, positionY: y });
-      if (annotationPosTimer.current) clearTimeout(annotationPosTimer.current);
-      annotationPosTimer.current = setTimeout(() => {
-        const items = Array.from(pendingAnnotationPos.current.values());
-        pendingAnnotationPos.current.clear();
-        if (items.length === 0) return;
-        void Promise.all(
-          items.map((it) =>
-            dataObjectAnnotationApi.update(it.id, { positionX: it.positionX, positionY: it.positionY }),
-          ),
-        ).catch((err) => showError(err, '付箋/メモの位置の保存に失敗しました'));
-      }, 600);
+      queueAnnotationPosition(id, { positionX: x, positionY: y });
     },
-    [showError],
+    [queueAnnotationPosition],
   );
 
   const handleUpdateAnnotationText = useCallback(
@@ -432,16 +416,60 @@ export default function ObjectMapPage() {
 
   // スコープ囲みの位置/サイズのデバウンス保存（オブジェクト位置と同じパターン）。
   // 確定後、その囲みに領域(subProjectId)があれば applyScopeLinks→グラフ再取得で内側を自動紐付け。
-  const pendingScopeGeom = useRef(
-    new Map<string, { positionX: number; positionY: number; width: number; height: number }>(),
-  );
-  const scopeGeomTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (scopeGeomTimer.current) clearTimeout(scopeGeomTimer.current);
-    };
-  }, []);
+  const { add: queueScopeGeometry } = useBatchedSave<{
+    positionX: number;
+    positionY: number;
+    width: number;
+    height: number;
+  }>((items) => {
+    const entries = Array.from(items);
+    void (async () => {
+      try {
+        // まず位置/サイズを保存
+        await Promise.all(
+          entries.map(([scopeId, g]) =>
+            dataObjectAnnotationApi.update(scopeId, {
+              positionX: g.positionX,
+              positionY: g.positionY,
+              width: g.width,
+              height: g.height,
+            }),
+          ),
+        );
+        // 領域が設定済みの囲みは内側オブジェクトを自動紐付け。
+        // 結果(objectIds/subProjectId)で**ローカル楽観更新**し、全体 refresh はしない（即反映）。
+        const withArea = entries.filter(([scopeId]) => {
+          const sc = annotations.find((a) => a.id === scopeId);
+          return sc?.subProjectId;
+        });
+        if (withArea.length > 0) {
+          const results = await Promise.all(
+            withArea.map(([scopeId]) => dataObjectAnnotationApi.applyScopeLinks(scopeId)),
+          );
+          const linked = new Map<string, string>(); // objectId -> subProjectId
+          for (const r of results) {
+            for (const oid of r.objectIds) linked.set(oid, r.subProjectId);
+          }
+          if (linked.size > 0) {
+            setGraph((g) =>
+              g
+                ? {
+                    ...g,
+                    objects: g.objects.map((o) =>
+                      linked.has(o.id)
+                        ? { ...o, subProjectId: linked.get(o.id)! }
+                        : o,
+                    ),
+                  }
+                : g,
+            );
+          }
+        }
+      } catch (err) {
+        showError(err, 'スコープ囲みの保存に失敗しました');
+      }
+    })();
+  });
 
   const handleScopeGeometryChanged = useCallback(
     (
@@ -462,61 +490,9 @@ export default function ObjectMapPage() {
             : a,
         ),
       );
-      pendingScopeGeom.current.set(id, geom);
-      if (scopeGeomTimer.current) clearTimeout(scopeGeomTimer.current);
-      scopeGeomTimer.current = setTimeout(() => {
-        const entries = Array.from(pendingScopeGeom.current.entries());
-        pendingScopeGeom.current.clear();
-        if (entries.length === 0) return;
-        void (async () => {
-          try {
-            // まず位置/サイズを保存
-            await Promise.all(
-              entries.map(([scopeId, g]) =>
-                dataObjectAnnotationApi.update(scopeId, {
-                  positionX: g.positionX,
-                  positionY: g.positionY,
-                  width: g.width,
-                  height: g.height,
-                }),
-              ),
-            );
-            // 領域が設定済みの囲みは内側オブジェクトを自動紐付け。
-            // 結果(objectIds/subProjectId)で**ローカル楽観更新**し、全体 refresh はしない（即反映）。
-            const withArea = entries.filter(([scopeId]) => {
-              const sc = annotations.find((a) => a.id === scopeId);
-              return sc?.subProjectId;
-            });
-            if (withArea.length > 0) {
-              const results = await Promise.all(
-                withArea.map(([scopeId]) => dataObjectAnnotationApi.applyScopeLinks(scopeId)),
-              );
-              const linked = new Map<string, string>(); // objectId -> subProjectId
-              for (const r of results) {
-                for (const oid of r.objectIds) linked.set(oid, r.subProjectId);
-              }
-              if (linked.size > 0) {
-                setGraph((g) =>
-                  g
-                    ? {
-                        ...g,
-                        objects: g.objects.map((o) =>
-                          linked.has(o.id)
-                            ? { ...o, subProjectId: linked.get(o.id)! }
-                            : o,
-                        ),
-                      }
-                    : g,
-                );
-              }
-            }
-          } catch (err) {
-            showError(err, 'スコープ囲みの保存に失敗しました');
-          }
-        })();
-      }, 600);
+      queueScopeGeometry(id, geom);
     },
-    [annotations, refresh, showError],
+    [queueScopeGeometry],
   );
 
   // スコープ囲みのプロパティ更新（領域/色/枠線/表示）。
@@ -622,15 +598,22 @@ export default function ObjectMapPage() {
     void refresh().finally(() => settlers?.resolve()); // 再取得後にダイアログを閉じる
   }, [mermaidJob, refresh]);
 
-  // ===== 画像要素（ImageElement）の作成・ジオメトリ変更（デバウンス保存） =====
-  const pendingImgGeom = useRef(new Map<string, Partial<DiagramElementDto>>());
-  const imgGeomTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
+  // 状況を確認できなくなった（権限なし・ログイン切れ等）ときも、ダイアログを待たせたままにしない。
   useEffect(() => {
-    return () => {
-      if (imgGeomTimer.current) clearTimeout(imgGeomTimer.current);
-    };
-  }, []);
+    if (!mermaidJobId || mermaidPolling || !mermaidJobError) return;
+    mermaidSettlers.current?.reject(new Error(mermaidJobError));
+    mermaidSettlers.current = null;
+    setMermaidJobId(null);
+  }, [mermaidJobId, mermaidPolling, mermaidJobError]);
+
+  // ===== 画像要素（ImageElement）の作成・ジオメトリ変更（デバウンス保存） =====
+  const { add: queueImageGeometry, discard: discardImageGeometry } = useBatchedSave<
+    Partial<DiagramElementDto>
+  >((items) => {
+    items.forEach((patch, id) => {
+      void diagramElementApi.patch(id, patch).catch((err) => showError(err, '画像要素の保存に失敗しました'));
+    });
+  });
 
   const handleImageCreated = useCallback((el: DiagramElementDto) => {
     setImageElements((prev) => [...prev, el]);
@@ -642,17 +625,22 @@ export default function ObjectMapPage() {
       setImageElements((prev) =>
         prev.map((el) => (el.id === id ? { ...el, ...patch } : el)),
       );
-      pendingImgGeom.current.set(id, { ...(pendingImgGeom.current.get(id) ?? {}), ...patch });
-      if (imgGeomTimer.current) clearTimeout(imgGeomTimer.current);
-      imgGeomTimer.current = setTimeout(() => {
-        const entries = Array.from(pendingImgGeom.current.entries());
-        pendingImgGeom.current.clear();
-        for (const [eid, p] of entries) {
-          void diagramElementApi.patch(eid, p).catch((err) => showError(err, '画像要素の保存に失敗しました'));
-        }
-      }, 600);
+      queueImageGeometry(id, patch);
     },
-    [showError],
+    [queueImageGeometry],
+  );
+
+  const handleDeleteImage = useCallback(
+    async (id: string) => {
+      discardImageGeometry(id);
+      try {
+        await diagramElementApi.remove(id);
+        setImageElements((prev) => prev.filter((el) => el.id !== id));
+      } catch (err) {
+        showError(err, '画像の削除に失敗しました');
+      }
+    },
+    [discardImageGeometry, showError],
   );
 
   // ===== オブジェクトの領域紐付け（領域紐付けパネル） =====
@@ -686,17 +674,7 @@ export default function ObjectMapPage() {
       const obj = graph?.objects.find((o) => o.id === id);
       const cx = x + CARD_W / 2;
       const cy = y + CARD_H / 2;
-      const scope = annotations.find((a) => {
-        if (a.kind !== 'SCOPE' || !a.subProjectId) return false;
-        const w = a.width ?? 320;
-        const h = a.height ?? 200;
-        return (
-          cx >= a.positionX &&
-          cx <= a.positionX + w &&
-          cy >= a.positionY &&
-          cy <= a.positionY + h
-        );
-      });
+      const scope = findScopeAt(annotations, { x: cx, y: cy });
       if (!scope || !scope.subProjectId) return;
       // ① 領域編入（未所属/別領域なら）
       if (obj && obj.subProjectId !== scope.subProjectId) {
@@ -905,6 +883,7 @@ export default function ObjectMapPage() {
                 projectId={projectId}
                 onImageCreated={handleImageCreated}
                 onImageGeometryChanged={handleImageGeometryChanged}
+                onDeleteImage={handleDeleteImage}
               />
             </div>
             {selectedObject && (

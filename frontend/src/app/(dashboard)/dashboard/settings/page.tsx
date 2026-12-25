@@ -9,6 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { User, Key, Loader2, Bot, Check, AlertCircle, Eye, EyeOff, Upload, Trash2 } from 'lucide-react'
 import { UserAvatar } from '@/components/ui/user-avatar'
 import { authApi } from '@/lib/api'
+import { PasswordChangeCard } from '@/components/account/PasswordChangeCard'
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
@@ -19,9 +20,8 @@ export default function AccountSettingsPage() {
   const [email, setEmail] = useState('');
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [avatarBusy, setAvatarBusy] = useState(false);
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
+  // Google ログインだけの人は false（現在のパスワードを聞かずに設定できる）
+  const [hasPassword, setHasPassword] = useState(true);
   // 公開API/MCP用のサービスアカウントAPIキー（sk_…）。IPROくん等の外部連携で使う。発行時だけ平文が返る。
   const [apiKeys, setApiKeys] = useState<Array<{ id: string; name: string; role?: string; organizationId?: string | null; keyPrefix: string; projectId: string | null; projectIds?: string[]; createdAt: string }>>([]);
   const [newKeyName, setNewKeyName] = useState('');
@@ -62,6 +62,7 @@ export default function AccountSettingsPage() {
         setName(me?.name ?? '');
         setEmail(me?.email ?? '');
         setAvatarUrl(me?.avatarUrl ?? null);
+        setHasPassword(me?.hasPassword !== false);
       })
       .catch(() => {
         /* 未ログイン等は空のまま */
@@ -238,27 +239,6 @@ export default function AccountSettingsPage() {
       setMessage({ type: 'success', text: 'プロフィールを更新しました' });
     } catch {
       setMessage({ type: 'error', text: '更新に失敗しました' });
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handlePasswordChange = async () => {
-    if (newPassword !== confirmPassword) {
-      setMessage({ type: 'error', text: 'パスワードが一致しません' });
-      return;
-    }
-    setLoading(true);
-    setMessage(null);
-    try {
-      // TODO: パスワード変更API
-      await new Promise(resolve => setTimeout(resolve, 500));
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      setMessage({ type: 'success', text: 'パスワードを変更しました' });
-    } catch (err) {
-      setMessage({ type: 'error', text: '変更に失敗しました' });
     } finally {
       setLoading(false);
     }
@@ -554,54 +534,7 @@ export default function AccountSettingsPage() {
             </CardContent>
           </Card>
 
-          <Card className="bg-white border-gray-200 mt-6">
-            <CardHeader>
-              <CardTitle className="text-gray-900">パスワード変更</CardTitle>
-              <CardDescription className="text-gray-500">
-                セキュリティのためパスワードを定期的に更新してください
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="space-y-2">
-                <Label className="text-gray-700">現在のパスワード</Label>
-                <Input
-                  type="password"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  className="bg-white border-gray-300 text-gray-900"
-                />
-              </div>
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-2">
-                  <Label className="text-gray-700">新しいパスワード</Label>
-                  <Input
-                    type="password"
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    className="bg-white border-gray-300 text-gray-900"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label className="text-gray-700">確認用</Label>
-                  <Input
-                    type="password"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    className="bg-white border-gray-300 text-gray-900"
-                  />
-                </div>
-              </div>
-              <div className="flex justify-end">
-                <Button
-                  onClick={handlePasswordChange}
-                  disabled={loading}
-                  className="bg-blue-600 hover:bg-blue-700"
-                >
-                  パスワード変更
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
+          <PasswordChangeCard hasPassword={hasPassword} onChanged={() => setHasPassword(true)} />
         </TabsContent>
 
         {/* AI Settings Tab */}

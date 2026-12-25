@@ -85,17 +85,24 @@ export function EditableMemoBoard<T extends MemoRow, TInput>({
   api,
   columns,
   entityLabel,
+  onRowsChange,
 }: {
   projectId: string;
   api: MemoApi<T, TInput>;
   columns: MemoColumn<T>[];
   /** 「○○を追加」「○○を削除しますか？」等に使う名称。 */
   entityLabel: string;
+  /** 読み込み・追加・編集・削除のあとの全行（この行を選択肢に使う別の表を追従させる用）。 */
+  onRowsChange?: (rows: T[]) => void;
 }) {
   const { rows, loading, error, reload, setRows } = useMemoData(
     projectId,
     api,
   );
+
+  useEffect(() => {
+    if (!loading && !error) onRowsChange?.(rows);
+  }, [rows, loading, error, onRowsChange]);
 
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);

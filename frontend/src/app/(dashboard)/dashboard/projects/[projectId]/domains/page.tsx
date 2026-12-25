@@ -13,7 +13,7 @@
  * - 削除
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import {
@@ -33,6 +33,8 @@ import { EditGate } from '@/components/edit-gate';
 import { useReadOnly } from '@/components/read-only-context';
 import { FeatureSectionIo } from '@/components/io/FeatureSectionIo';
 import { subProjectApi, type SubProjectMaster } from '@/lib/masters';
+import { countDescendants } from '@/lib/tree-descendants';
+import { useToast } from '@/components/ui/use-toast';
 import {
   listStakeholders,
   listAssignments,
@@ -292,7 +294,7 @@ export default function DomainsPage() {
                 '「領域を追加」フォームに名前を入れて追加します（最上位の分類軸）。',
                 '「サブ領域を追加」で名前を入れ、親領域を選んで追加します（領域の下に入れ子表示）。',
                 '各行の名前をクリックして編集し、フォーカスを外すと保存されます。',
-                'ゴミ箱アイコンで削除できます（サブ領域を持つ領域は先にサブ領域を削除してください）。',
+                'ゴミ箱アイコンで削除できます。領域を削除すると、その下のサブ領域もまとめて削除されます。',
               ]}
             />
             <FeatureSectionIo
@@ -317,7 +319,7 @@ export default function DomainsPage() {
               value={newDomainName}
               onChange={(e) => setNewDomainName(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleCreateDomain();
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleCreateDomain();
               }}
               placeholder="領域名（例：受注・出荷）"
               className="flex-1 rounded border border-gray-300 px-2.5 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-blue-400"
@@ -348,7 +350,7 @@ export default function DomainsPage() {
               value={newSubName}
               onChange={(e) => setNewSubName(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleCreateSub();
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleCreateSub();
               }}
               placeholder="サブ領域名（例：与信確認）"
               className="flex-1 rounded border border-gray-300 px-2.5 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-blue-400"
@@ -387,6 +389,7 @@ export default function DomainsPage() {
                 key={row.id}
                 item={row}
                 depth={depth}
+                descendantCount={countDescendants(items, row.id)}
                 projectId={projectId}
                 flows={flowsBySubProject.get(row.id) ?? []}
                 assignees={assigneesBySubProject.get(row.id) ?? []}
@@ -461,6 +464,7 @@ function FlowList({ projectId, flows }: { projectId: string; flows: FlowLite[] }
 function DomainRow({
   item,
   depth,
+  descendantCount,
   projectId,
   flows,
   assignees,
@@ -469,6 +473,8 @@ function DomainRow({
 }: {
   item: SubProjectMaster;
   depth: number;
+  /** 削除すると一緒に消える、下位のサブ領域の数。 */
+  descendantCount: number;
   projectId: string;
   flows: FlowLite[];
   /** この領域の担当者（ステークホルダー×RACI の逆引き）。 */
@@ -479,6 +485,9 @@ function DomainRow({
 }) {
   const [name, setName] = useState(item.name);
   const [busy, setBusy] = useState(false);
+  const { toast } = useToast();
+  // Esc で抜けたときの blur では保存しない（setName の反映前に blur が走り、編集中の名前が保存されるため）。
+  const cancelledRef = useRef(false);
 
   // 親側で再読込されると最新値に追従する
   useEffect(() => {
@@ -486,6 +495,11 @@ function DomainRow({
   }, [item.name]);
 
   const handleSaveName = useCallback(async () => {
+    if (cancelledRef.current) {
+      cancelledRef.current = false;
+      setName(item.name);
+      return;
+    }
     const v = name.trim();
     if (!v || v === item.name) {
       setName(item.name); // 空 or 無変更は元に戻す
@@ -497,22 +511,27 @@ function DomainRow({
       await onChanged();
     } catch {
       setName(item.name); // 失敗時は元に戻す
+      toast({ variant: 'destructive', title: '名前を保存できませんでした', description: '元の名前に戻しました。もう一度お試しください。' });
     } finally {
       setBusy(false);
     }
-  }, [name, item.id, item.name, onChanged]);
+  }, [name, item.id, item.name, onChanged, toast]);
 
   const handleDelete = useCallback(async () => {
     const label = depth === 0 ? '領域' : 'サブ領域';
-    if (!confirm(`${label}「${item.name}」を削除しますか？`)) return;
+    const cascade =
+      descendantCount > 0 ? `\nこの下のサブ領域 ${descendantCount} 件も一緒に削除されます。` : '';
+    if (!confirm(`${label}「${item.name}」を削除しますか？${cascade}\n元に戻せません。`)) return;
     setBusy(true);
     try {
       await subProjectApi.delete(item.id);
       await onChanged();
+    } catch {
+      toast({ variant: 'destructive', title: `${label}を削除できませんでした`, description: 'もう一度お試しください。' });
     } finally {
       setBusy(false);
     }
-  }, [item.id, item.name, depth, onChanged]);
+  }, [item.id, item.name, depth, descendantCount, onChanged, toast]);
 
   const isSub = depth > 0;
   // この領域に属するフローの先頭位置（フロー一覧のインデントは行の名前に揃える）
@@ -534,9 +553,10 @@ function DomainRow({
           onChange={(e) => setName(e.target.value)}
           onBlur={() => void handleSaveName()}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return; // 変換中の Enter / Esc は IME の操作
             if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
             if (e.key === 'Escape') {
-              setName(item.name);
+              cancelledRef.current = true;
               (e.target as HTMLInputElement).blur();
             }
           }}

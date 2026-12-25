@@ -8,7 +8,7 @@
 //   2) テキスト貼付      … すでに UTF-8 文字列なのでそのまま送る。
 //
 // 送信先は POST /projects/:id/tasks/import-backlog { csv }。
-// 結果（created / skipped / errors[]）を表示し、成功時は親に取込完了を通知して
+// 結果（created / updated / skipped / errors[]）を表示し、成功時は親に取込完了を通知して
 // タスク一覧をリフレッシュさせる。
 
 import { useRef, useState } from 'react';
@@ -48,7 +48,7 @@ export function BacklogImportDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   projectId: string;
-  /** 取込が成功（1件以上 created もしくは API 完了）したときに呼ばれる。一覧リフレッシュ用。 */
+  /** 取込が成功（1件以上 作成・更新）したときに呼ばれる。一覧リフレッシュ用。 */
   onImported: () => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -114,8 +114,8 @@ export function BacklogImportDialog({
     try {
       const res = await tasksApi.importBacklog(projectId, payload);
       setResult(res);
-      // 1件でも作成されたら一覧をリフレッシュ（エラーがあっても部分成功を反映）
-      if (res.created > 0) onImported();
+      // 1件でも作成・更新されたら一覧をリフレッシュ（エラーがあっても部分成功を反映）
+      if (res.created > 0 || res.updated > 0) onImported();
     } catch (err) {
       setError(
         err instanceof Error ? err.message : '取り込みに失敗しました',
@@ -135,7 +135,7 @@ export function BacklogImportDialog({
           </DialogTitle>
           <DialogDescription className="text-gray-500">
             Backlog（nulab）の課題エクスポート CSV を取り込みます。CSV
-            ファイルを選択するか、テキストを貼り付けてください。
+            ファイルを選択するか、テキストを貼り付けてください。キー（課題キー）の列があれば、同じ課題は再取込しても重複せず更新されます。
           </DialogDescription>
         </DialogHeader>
 
@@ -252,7 +252,11 @@ export function BacklogImportDialog({
               <div className="flex flex-wrap items-center gap-4 text-sm">
                 <span className="inline-flex items-center gap-1.5 text-emerald-700">
                   <CheckCircle2 className="h-4 w-4" />
-                  取込: <strong className="tabular-nums">{result.created}</strong> 件
+                  作成: <strong className="tabular-nums">{result.created}</strong> 件
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-blue-700">
+                  <CheckCircle2 className="h-4 w-4" />
+                  更新: <strong className="tabular-nums">{result.updated}</strong> 件
                 </span>
                 <span className="inline-flex items-center gap-1.5 text-gray-500">
                   <X className="h-4 w-4" />
@@ -295,7 +299,7 @@ export function BacklogImportDialog({
                   </table>
                 </div>
               )}
-              {result.created > 0 && (
+              {(result.created > 0 || result.updated > 0) && (
                 <p className="text-xs text-gray-500">
                   取り込んだタスクは一覧に反映されました。
                 </p>

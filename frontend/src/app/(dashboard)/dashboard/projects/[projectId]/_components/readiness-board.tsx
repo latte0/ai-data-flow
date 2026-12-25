@@ -12,6 +12,7 @@ import {
   CircleDot,
 } from 'lucide-react';
 import { Card } from '@/components/ui/card';
+import { AiModelSelect } from '@/components/prompts/ai-model-select';
 import { Button } from '@/components/ui/button';
 import { HelpTooltip } from '@/components/ui/help-tooltip';
 import {
@@ -119,7 +120,7 @@ export function ReadinessBoard({ projectId }: { projectId: string }) {
             <h2 className="text-base font-semibold text-gray-800">
               設定の充実度
             </h2>
-            <HelpTooltip text="各方法論エリア（背景→現状把握→課題→設計→推進）に何件データが登録されているかから、プロジェクトの充実度を自動集計しています。未着手のエリアが「今 設定すべきこと」の目安になります。右の『LLMで分析させる』で、優先順位や抜け漏れをAI(Haiku)が講評します。" />
+            <HelpTooltip text="各方法論エリア（背景→現状把握→課題→設計→推進）に何件データが登録されているかから、プロジェクトの充実度を自動集計しています。未着手のエリアが「今 設定すべきこと」の目安になります。右の『LLMで分析させる』で、優先順位や抜け漏れをAIが講評します。" />
           </div>
           <div className="flex items-baseline gap-1.5">
             <span className="text-3xl font-bold text-gray-900">
@@ -131,6 +132,8 @@ export function ReadinessBoard({ projectId }: { projectId: string }) {
             </span>
           </div>
         </div>
+        <div className="flex flex-wrap items-center gap-3">
+        <AiModelSelect promptKey="project-readiness" label="モデル" disabled={analyzing} />
         <Button
           type="button"
           onClick={runAnalyze}
@@ -144,6 +147,7 @@ export function ReadinessBoard({ projectId }: { projectId: string }) {
           )}
           LLMで分析させる
         </Button>
+        </div>
       </div>
 
       {/* 全体バー */}

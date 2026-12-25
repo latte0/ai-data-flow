@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { getJob, isTerminalStatus, type Job } from '@/lib/jobs';
+import { getJob, isPermanentJobError, isTerminalStatus, type Job } from '@/lib/jobs';
 
 /** ポーリング間隔（ms）。 */
 const POLL_INTERVAL_MS = 1500;
@@ -11,7 +11,10 @@ export interface UseBackgroundJobState {
   job: Job | null;
   /** ポーリング中か（jobId があり、まだ終端状態でない）。 */
   polling: boolean;
-  /** 取得失敗時のエラーメッセージ（通信失敗など）。 */
+  /**
+   * 取得失敗時のエラーメッセージ（通信失敗など）。
+   * polling が false なのに入っているときは、直らない失敗（権限なし・存在しない等）で確認をやめている。
+   */
   error: string | null;
 }
 
@@ -21,6 +24,7 @@ export interface UseBackgroundJobState {
  *  - jobId が null の間は何もしない（job=null, polling=false）。
  *  - jobId が変わると即座に 1 回取得し、以後 1.5 秒ごとにポーリングする。
  *  - status が SUCCEEDED / FAILED（終端）になったら自動停止する。
+ *  - 待っても直らない失敗（4xx。408/429 を除く）でも自動停止し、error に理由を残す。
  *  - アンマウント時・jobId 変更時は進行中のタイマーをクリアする。
  *
  * 返り値の job をそのまま読み、SUCCEEDED で result を適用、FAILED で error を表示する。
@@ -56,6 +60,7 @@ export function useBackgroundJob(jobId: string | null): UseBackgroundJobState {
         const next = await getJob(jobId);
         if (cancelled) return;
         setJob(next);
+        setError(null);
         if (isTerminalStatus(next.status)) {
           // 終端 → ポーリング停止。
           setPolling(false);
@@ -65,6 +70,10 @@ export function useBackgroundJob(jobId: string | null): UseBackgroundJobState {
         if (cancelled) return;
         // 通信失敗は致命ではない（次のポーリングで回復しうる）が、表示用に保持する。
         setError(err instanceof Error ? err.message : 'ジョブの取得に失敗しました');
+        if (isPermanentJobError(err)) {
+          setPolling(false);
+          return;
+        }
       }
       // 未終端 or 一時的な失敗 → 次のポーリングを予約。
       if (!cancelled) {

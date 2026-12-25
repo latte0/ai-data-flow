@@ -49,7 +49,7 @@ import { useTabParam } from '@/hooks/use-tab-param';
 import { AnalysisTab } from './_components/analysis-tab';
 import { LedgerTab } from './_components/ledger-tab';
 import { useReadOnly } from '@/components/read-only-context';
-import { EditGate } from '@/components/edit-gate';
+import { createKeyedQueue } from '@/lib/keyed-queue';
 import { FeatureSectionIo } from '@/components/io/FeatureSectionIo';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
@@ -148,6 +148,10 @@ export default function GapItemsPage() {
   const [items, setItems] = useState<GapItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // 行の保存・削除の失敗（一覧は残したまま上部に表示する）
+  const [saveError, setSaveError] = useState<string | null>(null);
+  // 同じ行への保存は、操作した順に1件ずつ送る
+  const [runInOrder] = useState(createKeyedQueue);
 
   // 課題ツリー作成中のGAP id
   const [creatingTreeId, setCreatingTreeId] = useState<string | null>(null);
@@ -278,15 +282,6 @@ export default function GapItemsPage() {
   const asisFlowOptions = flows.filter((f) => f.kind === 'ASIS');
   const tobeFlowOptions = flows.filter((f) => f.kind === 'TOBE');
 
-  // 既存GAPで使われている gapDescription の重複なし候補（GAPセルのコンボボックス候補）
-  const gapDescriptionOptions = Array.from(
-    new Set(
-      items
-        .map((it) => it.gapDescription?.trim())
-        .filter((v): v is string => !!v),
-    ),
-  );
-
   // ASISセル: 行の asisFlowId を既存ASISフローから選択して PUT 更新
   const handleAsisFlowSelect = (item: GapItem, value: string) => {
     const next = value === NONE ? null : value;
@@ -390,32 +385,39 @@ export default function GapItemsPage() {
     }
   };
 
-  // 部分更新（PUT）
-  const patchItem = async (id: string, body: Record<string, unknown>) => {
+  // 1行の保存（部分更新・解決・再オープン）。失敗したら入力内容を残したまま知らせる
+  const saveRow = async (id: string, method: 'PUT' | 'POST', path: string, body?: unknown) => {
+    setSaveError(null);
     try {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/gap-items/${id}`, {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify(body),
+      const updated = await runInOrder(id, async () => {
+        const res = await fetch(`${API_URL}/api/gap-items/${id}${path}`, {
+          method,
+          headers: getHeaders(),
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        if (!res.ok) throw new Error(`status ${res.status}`);
+        return (await res.json()) as GapItem;
       });
-      if (res.ok) {
-        const updated: GapItem = await res.json();
-        setItems((prev) => prev.map((it) => (it.id === id ? updated : it)));
-      } else {
-        await fetchItems();
-      }
+      setItems((prev) => prev.map((it) => (it.id === id ? updated : it)));
+      return true;
     } catch (err) {
-      console.error('Failed to update gap item:', err);
-      await fetchItems();
+      console.error('Failed to save gap item:', err);
+      setSaveError('保存に失敗しました。通信状態を確認して、もう一度操作してください。');
+      return false;
     }
   };
+
+  const patchItem = (id: string, body: Record<string, unknown>) => saveRow(id, 'PUT', '', body);
 
   // セル inline 編集（blur 時に値が変わっていれば PUT）
   const handleCellBlur = (item: GapItem, field: EditableField, value: string) => {
     const next = value.trim() === '' ? null : value;
     const current = item[field] ?? null;
     if (next === current) return;
+    if (field === 'businessArea' && next === null) {
+      setSaveError('業務領域は空にできません。');
+      return;
+    }
     patchItem(item.id, { [field]: next });
   };
 
@@ -431,26 +433,15 @@ export default function GapItemsPage() {
 
   // 解決 / 再オープン（status: OPEN ⇄ RESOLVED）
   const setStatus = async (item: GapItem, action: 'resolve' | 'reopen') => {
-    try {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/gap-items/${item.id}/${action}`, {
-        method: 'POST',
-        headers,
-      });
-      if (res.ok) {
-        const updated: GapItem = await res.json();
-        setItems((prev) => prev.map((it) => (it.id === item.id ? updated : it)));
-        if (statusFilter !== ALL) await fetchItems();
-      }
-    } catch (err) {
-      console.error(`Failed to ${action} gap item:`, err);
-    }
+    const saved = await saveRow(item.id, 'POST', `/${action}`);
+    if (saved && statusFilter !== ALL) await fetchItems();
   };
   const handleResolve = (item: GapItem) => setStatus(item, 'resolve');
   const handleReopen = (item: GapItem) => setStatus(item, 'reopen');
 
   const handleDelete = async (id: string) => {
     if (!confirm('このGAP（課題）を削除してもよろしいですか？')) return;
+    setSaveError(null);
     try {
       const headers = getHeaders();
       const res = await fetch(`${API_URL}/api/gap-items/${id}`, {
@@ -459,9 +450,12 @@ export default function GapItemsPage() {
       });
       if (res.ok || res.status === 204) {
         setItems((prev) => prev.filter((it) => it.id !== id));
+      } else {
+        setSaveError('GAPの削除に失敗しました。');
       }
     } catch (err) {
       console.error('Failed to delete gap item:', err);
+      setSaveError('GAPの削除に失敗しました。');
     }
   };
 
@@ -611,8 +605,12 @@ export default function GapItemsPage() {
         </TabsList>
 
         <TabsContent value="list" className="space-y-6">
-      <EditGate dim={false}>
-      {/* フィルタ + 集計 */}
+      {saveError && (
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          {saveError}
+        </div>
+      )}
+      {/* フィルタ + 集計（閲覧専用でも使える。編集する欄だけを個別に無効にする） */}
       <Card className="bg-white border-gray-200">
         <CardContent className="p-4">
           <div className="flex flex-wrap items-center gap-4">
@@ -710,7 +708,11 @@ export default function GapItemsPage() {
             <p className="text-sm text-gray-500 mb-4">
               この差分＝本当の課題を1行ずつ洗い出していきましょう。
             </p>
-            <Button onClick={() => setIsCreateOpen(true)} className="bg-blue-600 hover:bg-blue-700">
+            <Button
+              onClick={() => setIsCreateOpen(true)}
+              disabled={!canEdit}
+              className="bg-blue-600 hover:bg-blue-700"
+            >
               <Plus className="h-4 w-4 mr-2" />
               最初のGAPを追加
             </Button>
@@ -728,12 +730,6 @@ export default function GapItemsPage() {
         <Card className="bg-white border-gray-200 overflow-hidden">
           <CardContent className="p-0">
             <div className="overflow-x-auto">
-              {/* GAPセルのコンボボックス候補（既存 gapDescription の重複なし） */}
-              <datalist id="gap-description-options">
-                {gapDescriptionOptions.map((v) => (
-                  <option key={v} value={v} />
-                ))}
-              </datalist>
               <table className="w-full border-collapse text-sm">
                 <thead>
                   <tr className="bg-gray-50 text-left text-gray-600">
@@ -833,6 +829,7 @@ export default function GapItemsPage() {
                         <td className="px-3 py-2 align-top">
                           <textarea
                             defaultValue={item.businessArea}
+                            disabled={!canEdit}
                             onBlur={(e) =>
                               handleCellBlur(item, 'businessArea', e.target.value)
                             }
@@ -865,9 +862,21 @@ export default function GapItemsPage() {
                             </div>
                           )}
                         </td>
-                        {/* ASIS: 既存ASISフローから選択 */}
-                        <td className="px-3 py-2 align-top">
+                        {/* ASIS: 現状の説明 + 既存ASISフローから選択 */}
+                        <td className="min-w-[180px] space-y-1 px-3 py-2 align-top">
+                          <textarea
+                            defaultValue={item.asisDescription ?? ''}
+                            placeholder="現状（数値込み）"
+                            aria-label="ASIS（現状）"
+                            disabled={!canEdit}
+                            onBlur={(e) =>
+                              handleCellBlur(item, 'asisDescription', e.target.value)
+                            }
+                            rows={2}
+                            className="w-full resize-y bg-transparent text-gray-900 outline-none focus:bg-white focus:ring-1 focus:ring-blue-300 rounded px-1 py-0.5 placeholder:text-gray-400"
+                          />
                           <Select
+                            disabled={!canEdit}
                             value={item.asisFlowId ?? NONE}
                             onValueChange={(v) => handleAsisFlowSelect(item, v)}
                           >
@@ -884,9 +893,21 @@ export default function GapItemsPage() {
                             </SelectContent>
                           </Select>
                         </td>
-                        {/* TOBE: 既存TOBEフローから選択 */}
-                        <td className="px-3 py-2 align-top">
+                        {/* TOBE: あるべき姿の説明 + 既存TOBEフローから選択 */}
+                        <td className="min-w-[180px] space-y-1 px-3 py-2 align-top">
+                          <textarea
+                            defaultValue={item.tobeDescription ?? ''}
+                            placeholder="あるべき姿"
+                            aria-label="TOBE（あるべき姿）"
+                            disabled={!canEdit}
+                            onBlur={(e) =>
+                              handleCellBlur(item, 'tobeDescription', e.target.value)
+                            }
+                            rows={2}
+                            className="w-full resize-y bg-transparent text-gray-900 outline-none focus:bg-white focus:ring-1 focus:ring-blue-300 rounded px-1 py-0.5 placeholder:text-gray-400"
+                          />
                           <Select
+                            disabled={!canEdit}
                             value={item.tobeFlowId ?? NONE}
                             onValueChange={(v) => handleTobeFlowSelect(item, v)}
                           >
@@ -903,22 +924,24 @@ export default function GapItemsPage() {
                             </SelectContent>
                           </Select>
                         </td>
-                        {/* GAP: 既存の値から選択 or 自由入力できるコンボボックス */}
-                        <td className="px-3 py-2 align-top bg-amber-50/40">
-                          <input
+                        {/* GAP（差分＝本当の課題） */}
+                        <td className="min-w-[200px] px-3 py-2 align-top bg-amber-50/40">
+                          <textarea
                             defaultValue={item.gapDescription ?? ''}
+                            disabled={!canEdit}
+                            rows={4}
                             placeholder="差分＝本当の課題（TOBE − ASIS）"
-                            list="gap-description-options"
                             onBlur={(e) =>
                               handleCellBlur(item, 'gapDescription', e.target.value)
                             }
-                            className="w-full bg-transparent text-gray-900 outline-none focus:bg-white focus:ring-1 focus:ring-amber-400 rounded px-1 py-1 placeholder:text-gray-400"
+                            className="w-full resize-y bg-transparent text-gray-900 outline-none focus:bg-white focus:ring-1 focus:ring-amber-400 rounded px-1 py-1 placeholder:text-gray-400"
                           />
                         </td>
                         {/* 優先度 */}
                         <td className="px-3 py-2 align-top">
                           <Select
                             value={item.priority}
+                            disabled={!canEdit}
                             onValueChange={(v) =>
                               handlePriorityChange(item, v as Priority)
                             }
@@ -936,9 +959,10 @@ export default function GapItemsPage() {
                           </Select>
                         </td>
                         {/* 担当 */}
-                        <td className="px-3 py-2 align-top">
+                        <td className="min-w-[130px] px-3 py-2 align-top">
                           <input
                             defaultValue={item.ownerName ?? ''}
+                            disabled={!canEdit}
                             placeholder="担当者"
                             onBlur={(e) => handleCellBlur(item, 'ownerName', e.target.value)}
                             className="w-full bg-transparent text-gray-700 outline-none focus:bg-white focus:ring-1 focus:ring-blue-300 rounded px-1 py-1 placeholder:text-gray-300"
@@ -955,6 +979,7 @@ export default function GapItemsPage() {
                             <button
                               type="button"
                               onClick={() => handleToggleOutOfScope(item)}
+                              disabled={!canEdit}
                               title={
                                 outOfScope
                                   ? 'スコープ外（クリックで対応対象に戻す）'
@@ -987,7 +1012,7 @@ export default function GapItemsPage() {
                               size="sm"
                               className="h-8 text-xs border-blue-300 text-blue-700 hover:bg-blue-50"
                               onClick={() => handleCreateIssueTree(item)}
-                              disabled={creatingTreeId === item.id}
+                              disabled={!canEdit || creatingTreeId === item.id}
                             >
                               {creatingTreeId === item.id ? (
                                 <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
@@ -1007,6 +1032,7 @@ export default function GapItemsPage() {
                                 size="sm"
                                 className="h-8 w-8 p-0 text-amber-600 hover:text-amber-700 hover:bg-amber-50"
                                 onClick={() => handleReopen(item)}
+                                disabled={!canEdit}
                                 title="再オープン（OPENに戻す）"
                               >
                                 <RotateCcw className="h-4 w-4" />
@@ -1017,6 +1043,7 @@ export default function GapItemsPage() {
                                 size="sm"
                                 className="h-8 w-8 p-0 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50"
                                 onClick={() => handleResolve(item)}
+                                disabled={!canEdit}
                                 title="解決済みにする"
                               >
                                 <Check className="h-4 w-4" />
@@ -1027,6 +1054,7 @@ export default function GapItemsPage() {
                               size="sm"
                               className="h-8 w-8 p-0 text-red-500 hover:text-red-600 hover:bg-red-50"
                               onClick={() => handleDelete(item.id)}
+                              disabled={!canEdit}
                               title="削除"
                             >
                               <Trash2 className="h-4 w-4" />
@@ -1042,21 +1070,16 @@ export default function GapItemsPage() {
           </CardContent>
         </Card>
       )}
-      </EditGate>
         </TabsContent>
 
         {/* 分析タブ: bunseki 公式を実装したミニツール群 */}
         <TabsContent value="analysis">
-          <EditGate dim={false}>
-            <AnalysisTab projectId={projectId} />
-          </EditGate>
+          <AnalysisTab projectId={projectId} />
         </TabsContent>
 
         {/* 課題一覧 / 対応表タブ: 既存GAP itemsの台帳＋完備チェック＋優先度スコア＋TOBE3段階 */}
         <TabsContent value="ledger">
-          <EditGate dim={false}>
-            <LedgerTab projectId={projectId} items={items} loading={loading} />
-          </EditGate>
+          <LedgerTab projectId={projectId} items={items} loading={loading} />
         </TabsContent>
       </Tabs>
 

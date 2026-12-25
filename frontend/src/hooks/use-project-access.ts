@@ -37,12 +37,17 @@ function authHeaders(): Record<string, string> {
  * バックエンドのレスポンスは { accessLevel: "EDIT"|"VIEW"|null }。
  * GET でも ProjectAccessGuard が view 権限を要求するため、権限なし(null)のユーザーは
  * 403 で弾かれる。その場合・通信失敗時はいずれも「権限なし(null)」= 編集不可として扱う
- * （フェイルセーフで編集させない）。
+ * （フェイルセーフで編集させない）。ただし 403 以外の失敗は一時的なものなので覚えておかず、
+ * 次に使うときに取り直す（覚えると、再読み込みするまで編集できないままになる）。
  */
 function fetchAccessLevel(projectId: string): Promise<ProjectAccessLevel> {
   const existing = cache.get(projectId)
   if (existing) return existing.promise
 
+  const entry = {} as CacheEntry
+  const forget = () => {
+    if (cache.get(projectId) === entry) cache.delete(projectId)
+  }
   const promise = (async (): Promise<ProjectAccessLevel> => {
     try {
       const res = await fetch(
@@ -51,17 +56,19 @@ function fetchAccessLevel(projectId: string): Promise<ProjectAccessLevel> {
       )
       if (!res.ok) {
         // 403（権限なし）等はすべて null（編集不可）に倒す。
+        if (res.status !== 403) forget()
         return null
       }
       const data = (await res.json()) as { accessLevel?: ProjectAccessLevel }
       const level = data?.accessLevel
       return level === 'EDIT' || level === 'VIEW' ? level : null
     } catch {
+      forget()
       return null
     }
   })()
 
-  const entry: CacheEntry = { promise }
+  entry.promise = promise
   promise.then((value) => {
     entry.value = value
   })

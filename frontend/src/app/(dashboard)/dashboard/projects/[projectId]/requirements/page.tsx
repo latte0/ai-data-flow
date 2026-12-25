@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
+import { AiModelSelect } from '@/components/prompts/ai-model-select';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -126,6 +127,10 @@ export default function RequirementsPage() {
 
   // 手動追加
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  // 一覧の取得・削除の失敗
+  const [listError, setListError] = useState<string | null>(null);
   const [newRequirement, setNewRequirement] = useState({
     title: '',
     description: '',
@@ -143,15 +148,19 @@ export default function RequirementsPage() {
 
   const fetchRequirements = useCallback(async () => {
     setLoading(true);
+    setListError(null);
     try {
       const headers = getHeaders();
       const res = await fetch(`${API_URL}/api/requirements/project/${projectId}`, { headers });
       if (res.ok) {
         const data = await res.json();
         setRequirements(data);
+      } else {
+        setListError('要求の取得に失敗しました');
       }
     } catch (err) {
       console.error('Failed to fetch requirements:', err);
+      setListError('要求の取得に失敗しました');
     } finally {
       setLoading(false);
     }
@@ -256,8 +265,10 @@ export default function RequirementsPage() {
 
   // 手動追加
   const handleAddRequirement = async () => {
-    if (!newRequirement.title.trim()) return;
+    if (!newRequirement.title.trim() || adding) return;
 
+    setAdding(true);
+    setAddError(null);
     try {
       const headers = getHeaders();
       const res = await fetch(`${API_URL}/api/requirements`, {
@@ -280,9 +291,14 @@ export default function RequirementsPage() {
           priority: 'MEDIUM',
           parentId: '',
         });
+      } else {
+        setAddError('要求の追加に失敗しました');
       }
     } catch (err) {
       console.error('Failed to add requirement:', err);
+      setAddError('要求の追加に失敗しました');
+    } finally {
+      setAdding(false);
     }
   };
 
@@ -292,13 +308,15 @@ export default function RequirementsPage() {
 
     try {
       const headers = getHeaders();
-      await fetch(`${API_URL}/api/requirements/${id}`, {
+      const res = await fetch(`${API_URL}/api/requirements/${id}`, {
         method: 'DELETE',
         headers,
       });
+      if (!res.ok) throw new Error(`status ${res.status}`);
       await fetchRequirements();
     } catch (err) {
       console.error('Failed to delete:', err);
+      setListError('要求の削除に失敗しました');
     }
   };
 
@@ -323,16 +341,21 @@ export default function RequirementsPage() {
       ?.click();
   }, []);
 
+  // ダイアログを開いている間のショートカットは無視する
+  // （開き直すと parentId が消え、子要求のつもりが最上位に追加されてしまう）
+  const dialogOpen = isAddDialogOpen || isAiDialogOpen;
+
   const openManualAdd = useCallback(() => {
-    if (!canEdit) return;
+    if (!canEdit || dialogOpen) return;
     setNewRequirement((prev) => ({ ...prev, parentId: '' }));
+    setAddError(null);
     setIsAddDialogOpen(true);
-  }, [canEdit]);
+  }, [canEdit, dialogOpen]);
 
   useKeyboardShortcuts([
     { combo: 'n', handler: openManualAdd },
     { combo: 'mod+enter', handler: openManualAdd },
-    { combo: 'g', handler: () => { if (canEdit) setIsAiDialogOpen(true); } },
+    { combo: 'g', handler: () => { if (canEdit && !dialogOpen) setIsAiDialogOpen(true); } },
     { combo: 'shift+/', handler: openHowTo },
   ]);
 
@@ -400,13 +423,15 @@ export default function RequirementsPage() {
               )}
             </div>
 
-            {/* アクション */}
+            {/* アクション（閲覧専用時は出さない） */}
+            {canEdit && (
             <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
               <Button
                 variant="ghost"
                 size="sm"
                 className="h-8 w-8 p-0"
                 onClick={() => {
+                  setAddError(null);
                   setNewRequirement({ ...newRequirement, parentId: req.id });
                   setIsAddDialogOpen(true);
                 }}
@@ -424,6 +449,7 @@ export default function RequirementsPage() {
                 <Trash2 className="h-4 w-4" />
               </Button>
             </div>
+            )}
           </div>
 
           {/* 子要求 */}
@@ -498,10 +524,7 @@ export default function RequirementsPage() {
                 AIで生成
               </Button>
               <Button
-                onClick={() => {
-                  setNewRequirement({ ...newRequirement, parentId: '' });
-                  setIsAddDialogOpen(true);
-                }}
+                onClick={openManualAdd}
                 className="bg-blue-600 hover:bg-blue-700"
               >
                 <Plus className="h-4 w-4 mr-2" />
@@ -512,8 +535,13 @@ export default function RequirementsPage() {
         </div>
       </div>
 
-      {/* 要求一覧 */}
-      <EditGate dim={false}>
+      {listError && (
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          {listError}
+        </div>
+      )}
+
+      {/* 要求一覧（展開は閲覧専用でも使える） */}
       {requirements.length > 0 ? (
         <Card className="bg-white border-gray-200">
           <CardContent className="p-4">{renderRequirementTree(requirements)}</CardContent>
@@ -528,6 +556,7 @@ export default function RequirementsPage() {
             <p className="text-sm text-gray-400 mb-4">
               AIで自然言語から生成するか、手動で追加してください
             </p>
+            {canEdit && (
             <div className="flex gap-2">
               <Button
                 variant="outline"
@@ -538,13 +567,14 @@ export default function RequirementsPage() {
                 AIで生成
               </Button>
               <Button
-                onClick={() => setIsAddDialogOpen(true)}
+                onClick={openManualAdd}
                 className="bg-blue-600 hover:bg-blue-700"
               >
                 <Plus className="h-4 w-4 mr-2" />
                 手動で追加
               </Button>
             </div>
+            )}
           </CardContent>
         </Card>
       )}
@@ -675,7 +705,6 @@ export default function RequirementsPage() {
           )}
         </CardContent>
       </Card>
-      </EditGate>
 
       {/* AI生成ダイアログ */}
       <Dialog open={isAiDialogOpen} onOpenChange={setIsAiDialogOpen}>
@@ -701,6 +730,10 @@ export default function RequirementsPage() {
               onChange={(e) => setAiInput(e.target.value)}
               className="min-h-[200px] bg-white border-gray-300"
             />
+
+            <div className="space-y-2">
+              <AiModelSelect promptKey="requirement-parse" disabled={aiLoading} />
+            </div>
 
             {aiError && (
               <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
@@ -812,6 +845,12 @@ export default function RequirementsPage() {
                 </Select>
               </div>
             </div>
+
+            {addError && (
+              <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
+                {addError}
+              </div>
+            )}
           </div>
 
           <DialogFooter>
@@ -820,7 +859,7 @@ export default function RequirementsPage() {
             </Button>
             <Button
               onClick={handleAddRequirement}
-              disabled={!newRequirement.title.trim()}
+              disabled={!newRequirement.title.trim() || adding}
               className="bg-blue-600 hover:bg-blue-700"
             >
               追加

@@ -42,7 +42,7 @@ describe('deriveDefinitionFromFlow', () => {
       node({ id: 'n1', label: '照会', order: 1, roleId: 'r-buyer' }),
       node({ id: 'n2', label: '発注', order: 2, roleId: 'r-buyer' }),
       node({ id: 'n3', label: '確認', order: 3, roleId: 'r-sales' }),
-      node({ id: 'n4', type: 'SYSTEM_INTEGRATION', label: 'FAX送信', order: 4 }),
+      node({ id: 'n4', type: 'SYSTEM_INTEGRATION', label: 'FAX送信', order: 4, roleId: 'r-sys' }),
     ];
     const d = deriveDefinitionFromFlow(nodes, [], roles);
     expect(d.owner).toBe('購買部');
@@ -102,9 +102,13 @@ describe('deriveDefinitionFromFlow', () => {
     expect(hasDerivableContent(d)).toBe(false);
   });
 
-  it('ノードが無くても SYSTEM ロールがあれば使用システムは導出される', () => {
-    const d = deriveDefinitionFromFlow([], [], roles);
-    expect(d.system).toBe('基幹システム');
-    expect(hasDerivableContent(d)).toBe(true);
+  it('使用システムに、このフローのノードが使っていないシステムは入れない', () => {
+    const others: Role[] = [...roles, { id: 'r-hr', name: '人事システム', color: '#444', type: 'SYSTEM' }];
+    const nodes = [
+      node({ id: 'n1', label: '在庫を照会', order: 1, roleId: 'r-sys' }),
+      node({ id: 'n2', label: '発注', order: 2, roleId: 'r-buyer' }),
+    ];
+    expect(deriveDefinitionFromFlow(nodes, [], others).system).toBe('基幹システム');
+    expect(deriveDefinitionFromFlow([], [], others).system).toBeNull();
   });
 });

@@ -43,7 +43,7 @@ import {
   CAUSE_CATEGORIES,
   NEEDS_MTG_OPTIONS,
   countByPriority,
-  suggestPriority,
+  suggestRiskPriority,
   listRisks,
   createRisk,
   updateRisk,
@@ -56,6 +56,7 @@ import {
   RISK_LIFECYCLES,
   riskLifecycleMeta,
   lifecycleMeta,
+  riskLifecycle,
   pickScore,
   riskScore,
   scoreBand,
@@ -154,7 +155,7 @@ function riskToDraft(r: Risk | null): Draft {
     responsePlan: r?.responsePlan ?? '',
     contingencyPlan: r?.contingencyPlan ?? '',
     trigger: r?.trigger ?? '',
-    lifecycle: r?.lifecycle ?? 'IDENTIFIED',
+    lifecycle: r ? riskLifecycle(r) : 'IDENTIFIED',
   };
 }
 
@@ -467,7 +468,7 @@ export function RiskTableBoard({ projectId }: { projectId: string }) {
           return false;
         }
       }
-      if (filterLifecycle && (r.lifecycle ?? 'IDENTIFIED') !== filterLifecycle) {
+      if (filterLifecycle && riskLifecycle(r) !== filterLifecycle) {
         return false;
       }
       return true;
@@ -511,7 +512,7 @@ export function RiskTableBoard({ projectId }: { projectId: string }) {
       // ライフサイクルは状態遷移順（特定→…→終結）。未知値は末尾。
       lifecycle: (r: Risk) => {
         const idx = (RISK_LIFECYCLES as readonly string[]).indexOf(
-          r.lifecycle ?? 'IDENTIFIED',
+          riskLifecycle(r),
         );
         return idx >= 0 ? idx : RISK_LIFECYCLES.length;
       },
@@ -584,19 +585,15 @@ export function RiskTableBoard({ projectId }: { projectId: string }) {
       return next;
     });
 
-  // 優先度の提案: 旧（高/中/低）の確率×影響があればそれを優先し、
-  // 無ければ PMBOK の P×I スコア帯（高=15+/中=5+/低）から導出する。
-  const suggestFromDraft = (): string => {
-    const legacy = suggestPriority(draft.probability, draft.impact);
-    if (legacy) return legacy;
-    const score = riskScore(
-      draft.probabilityScore ? Number.parseInt(draft.probabilityScore, 10) : null,
-      draft.impactScore ? Number.parseInt(draft.impactScore, 10) : null,
-    );
-    if (score == null) return '';
-    const band = scoreBand(score);
-    return band === 'high' ? '高' : band === 'mid' ? '中' : '低';
-  };
+  const suggestFromDraft = (): string =>
+    suggestRiskPriority({
+      probabilityScore: draft.probabilityScore
+        ? Number.parseInt(draft.probabilityScore, 10)
+        : null,
+      impactScore: draft.impactScore ? Number.parseInt(draft.impactScore, 10) : null,
+      probability: draft.probability,
+      impact: draft.impact,
+    });
   const applySuggestedPriority = () => {
     const suggestion = suggestFromDraft();
     if (suggestion) setDraftField('priority', suggestion);
@@ -1042,7 +1039,7 @@ export function RiskTableBoard({ projectId }: { projectId: string }) {
                     ? stakeholderById.get(r.ownerStakeholderId)
                     : undefined;
                   const score = riskScore(r.probabilityScore, r.impactScore);
-                  const lc = lifecycleMeta(r.lifecycle ?? 'IDENTIFIED');
+                  const lc = lifecycleMeta(riskLifecycle(r));
                   const isOpportunity =
                     normalizeRiskType(r.riskType) === 'OPPORTUNITY';
                   const legacyType = (r.type ?? '').trim();
@@ -1129,8 +1126,11 @@ export function RiskTableBoard({ projectId }: { projectId: string }) {
                           </span>
                         )}
                       </td>
-                      {/* 期限（超過=赤 / 7日以内=amber） */}
-                      <DeadlineCell value={r.deadline} />
+                      {/* 期限（超過=赤 / 7日以内=amber。終結したリスクは強調しない） */}
+                      <DeadlineCell
+                        value={r.deadline}
+                        closed={riskLifecycle(r) === 'CLOSED'}
+                      />
                       {/* 担当（名前バッジ） */}
                       <td className="px-3 py-2 align-middle">
                         {ownerLabel ? (
@@ -1806,8 +1806,8 @@ function Dash() {
   return <span className="text-gray-300">—</span>;
 }
 
-/** 期限セル。超過=赤バッジ / 7日以内=amberバッジ / それ以外はプレーン表示。 */
-function DeadlineCell({ value }: { value: string | null }) {
+/** 期限セル。超過=赤バッジ / 7日以内=amberバッジ / それ以外・終結済みはプレーン表示。 */
+function DeadlineCell({ value, closed }: { value: string | null; closed: boolean }) {
   const v = (value ?? '').trim();
   if (!v) {
     return (
@@ -1816,7 +1816,7 @@ function DeadlineCell({ value }: { value: string | null }) {
       </td>
     );
   }
-  const urgency = deadlineUrgency(v);
+  const urgency = closed ? 'normal' : deadlineUrgency(v);
   if (urgency === 'overdue') {
     return (
       <td className="px-3 py-2 align-middle">

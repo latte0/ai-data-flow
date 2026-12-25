@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { EditGate } from '@/components/edit-gate';
 import {
   Select,
   SelectContent,
@@ -22,16 +23,21 @@ import {
   Filter as FunnelIcon,
 } from 'lucide-react';
 import { createGapItem } from '@/lib/gap-items';
+import {
+  computeGapFactors,
+  computeLeakFunnel,
+  numVal,
+  rankPareto,
+  type GapRow,
+  type LeakRow,
+  type ParetoRow,
+} from '../_lib/analysis-calc';
 import { useAnalysisSheet } from '../_lib/use-analysis-sheet';
 import { SheetToolbar } from './sheet-toolbar';
 
 const yen = (n: number) =>
   n.toLocaleString('ja-JP', { maximumFractionDigits: 0 });
 const pct = (n: number) => `${n.toFixed(1)}%`;
-const numVal = (v: string | undefined) => {
-  const n = Number(String(v ?? '').replace(/[, ]/g, ''));
-  return Number.isFinite(n) ? n : 0;
-};
 
 /** 分析結果の1行を打ち手（GAP item）として起票する小ボタン。 */
 function AddAsActionButton({
@@ -79,13 +85,11 @@ function AddAsActionButton({
 
 /* ──────────────────────────────────────────────────────────────
    1) 80/20 分析（パレート / ABCランク）
-   金額降順 → 累積金額 → 累積シェア% → ABCランク（≤80%=A / ≤95%=B / >95%=C）
+   金額降順 → 累積金額 → 累積シェア% → ABCランク（80%に達するまで=A / 95%まで=B / 残り=C）
    上位約20%品目で約80%を占めるか＝パレート成立/不成立を文章表示。
    ────────────────────────────────────────────────────────────── */
-type ParetoRow = { code: string; count: string; amount: string };
-
 function ParetoTool({ projectId }: { projectId: string }) {
-  const { rows, setRows, saving, savedAt, save, loading } =
+  const { rows, setRows, saving, savedAt, save, loading, error } =
     useAnalysisSheet<ParetoRow>(projectId, 'analysis-pareto', [
       { code: '', count: '', amount: '' },
     ]);
@@ -96,24 +100,7 @@ function ParetoTool({ projectId }: { projectId: string }) {
   const set = (i: number, k: keyof ParetoRow, v: string) =>
     setRows((p) => p.map((r, idx) => (idx === i ? { ...r, [k]: v } : r)));
 
-  const ranked = useMemo(() => {
-    const valid = rows
-      .map((r) => ({ ...r, amt: numVal(r.amount) }))
-      .filter((r) => r.code.trim() !== '' || r.amt !== 0);
-    const total = valid.reduce((s, r) => s + r.amt, 0);
-    const sorted = [...valid].sort((a, b) => b.amt - a.amt);
-    let cum = 0;
-    return {
-      total,
-      n: sorted.length,
-      list: sorted.map((r, i) => {
-        cum += r.amt;
-        const cumShare = total > 0 ? (cum / total) * 100 : 0;
-        const rank = cumShare <= 80 ? 'A' : cumShare <= 95 ? 'B' : 'C';
-        return { ...r, idx: i, cum, cumShare, rank };
-      }),
-    };
-  }, [rows]);
+  const ranked = useMemo(() => rankPareto(rows), [rows]);
 
   // パレート判定: 上位約20%の品目で何%を占めるか
   const pareto = useMemo(() => {
@@ -143,7 +130,7 @@ function ParetoTool({ projectId }: { projectId: string }) {
             <h3 className="font-semibold text-gray-900 flex items-center gap-2">
               <BarChart3 className="h-5 w-5 text-blue-600" />
               80/20 分析（パレート / ABCランク）
-              <HelpTooltip text="品目を金額の大きい順に並べ、累積シェアで上位少数が全体の大半を占めるか（パレート）を判定。A=累積≤80%（主力）/B=≤95%/C=>95%（撤退候補）。" />
+              <HelpTooltip text="品目を金額の大きい順に並べ、累積シェアで上位少数が全体の大半を占めるか（パレート）を判定。A=上位から累積80%に達するまで（主力）/B=95%に達するまで/C=残り（撤退候補）。" />
             </h3>
             <p className="text-xs text-gray-500 mt-0.5">
               コード／件数（任意）／金額を入力 → 金額降順で累積シェア%とA/B/Cランクを自動計算。
@@ -154,6 +141,7 @@ function ParetoTool({ projectId }: { projectId: string }) {
             onSave={save}
             saving={saving}
             savedAt={savedAt}
+            error={error}
           />
         </div>
 
@@ -272,7 +260,7 @@ function ParetoTool({ projectId }: { projectId: string }) {
                       <tr
                         key={r.idx}
                         className={`border-b border-gray-100 ${
-                          r.cumShare <= 80 ? 'bg-emerald-50/40' : ''
+                          r.rank === 'A' ? 'bg-emerald-50/40' : ''
                         }`}
                       >
                         <td className="px-3 py-1.5 text-gray-500">{r.idx + 1}</td>
@@ -348,7 +336,7 @@ const DIFF_LABEL: Record<SensRow['difficulty'], string> = {
 };
 
 function SensitivityTool({ projectId }: { projectId: string }) {
-  const { rows, setRows, saving, savedAt, save, loading } =
+  const { rows, setRows, saving, savedAt, save, loading, error } =
     useAnalysisSheet<SensRow>(projectId, 'analysis-sensitivity', [
       { measure: '', stars: '3', difficulty: 'MID' },
     ]);
@@ -395,6 +383,7 @@ function SensitivityTool({ projectId }: { projectId: string }) {
             onSave={save}
             saving={saving}
             savedAt={savedAt}
+            error={error}
             addLabel="打ち手を追加"
           />
         </div>
@@ -577,17 +566,8 @@ function SensitivityTool({ projectId }: { projectId: string }) {
    ギャップ = 自社 − ベンチ（マイナス=劣後）。要因ごとに寄与/シェア%/打ち手有無、
    ✗要因を除いた○要因の寄与合計 = 埋められるギャップ。
    ────────────────────────────────────────────────────────────── */
-type GapRow = {
-  metric: string;
-  self: string;
-  benchmark: string;
-  factor: string;
-  contribution: string;
-  hasAction: 'YES' | 'NO';
-};
-
 function GapAnalysisTool({ projectId }: { projectId: string }) {
-  const { rows, setRows, saving, savedAt, save, loading } =
+  const { rows, setRows, saving, savedAt, save, loading, error } =
     useAnalysisSheet<GapRow>(projectId, 'analysis-gap', [
       {
         metric: '',
@@ -615,19 +595,7 @@ function GapAnalysisTool({ projectId }: { projectId: string }) {
   const set = (i: number, patch: Partial<GapRow>) =>
     setRows((p) => p.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
 
-  const computed = useMemo(() => {
-    const valid = rows.filter(
-      (r) => r.metric.trim() !== '' || r.factor.trim() !== '',
-    );
-    const gapTotal = valid.reduce((s, r) => s + numVal(r.contribution), 0);
-    const denom = Math.abs(gapTotal);
-    return valid.map((r, idx) => {
-      const gap = numVal(r.self) - numVal(r.benchmark);
-      const contribution = numVal(r.contribution);
-      const factorShare = denom > 0 ? (Math.abs(contribution) / denom) * 100 : 0;
-      return { ...r, idx, gap, contribution, factorShare };
-    });
-  }, [rows]);
+  const computed = useMemo(() => computeGapFactors(rows), [rows]);
 
   const totals = useMemo(() => {
     const gapTotal = computed.reduce((s, r) => s + r.contribution, 0);
@@ -656,6 +624,7 @@ function GapAnalysisTool({ projectId }: { projectId: string }) {
             onSave={save}
             saving={saving}
             savedAt={savedAt}
+            error={error}
             addLabel="要因を追加"
           />
         </div>
@@ -846,10 +815,8 @@ function GapAnalysisTool({ projectId }: { projectId: string }) {
    4) 漏れ分析（ファネル歩留り / 真因段特定）
    段歩留り = 当段 ÷ 前段。全体歩留り = 最終 ÷ 最初。歩留り最小段=漏れの真因段。
    ────────────────────────────────────────────────────────────── */
-type LeakRow = { stage: string; passCount: string; hypothesis: string };
-
 function LeakFunnelTool({ projectId }: { projectId: string }) {
-  const { rows, setRows, saving, savedAt, save, loading } =
+  const { rows, setRows, saving, savedAt, save, loading, error } =
     useAnalysisSheet<LeakRow>(projectId, 'analysis-leak', [
       { stage: '', passCount: '', hypothesis: '' },
     ]);
@@ -860,30 +827,7 @@ function LeakFunnelTool({ projectId }: { projectId: string }) {
   const set = (i: number, patch: Partial<LeakRow>) =>
     setRows((p) => p.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
 
-  const computed = useMemo(() => {
-    const valid = rows.filter(
-      (r) => r.stage.trim() !== '' || r.passCount.trim() !== '',
-    );
-    const withYield = valid.map((r, i) => {
-      const cnt = numVal(r.passCount);
-      const prev = i > 0 ? numVal(valid[i - 1].passCount) : 0;
-      const stageYield = i === 0 ? 100 : prev > 0 ? (cnt / prev) * 100 : 0;
-      return { ...r, idx: i, cnt, stageYield, isFirst: i === 0 };
-    });
-    const first = withYield[0]?.cnt ?? 0;
-    const last = withYield[withYield.length - 1]?.cnt ?? 0;
-    const totalYield = first > 0 ? (last / first) * 100 : 0;
-    // 真因段 = 段歩留り最小（最初の段は基準なので除外）
-    let worstIdx = -1;
-    let worstYield = Infinity;
-    withYield.forEach((r) => {
-      if (!r.isFirst && r.stageYield < worstYield) {
-        worstYield = r.stageYield;
-        worstIdx = r.idx;
-      }
-    });
-    return { withYield, totalYield, worstIdx };
-  }, [rows]);
+  const computed = useMemo(() => computeLeakFunnel(rows), [rows]);
 
   return (
     <Card className="bg-white border-gray-200">
@@ -904,6 +848,7 @@ function LeakFunnelTool({ projectId }: { projectId: string }) {
             onSave={save}
             saving={saving}
             savedAt={savedAt}
+            error={error}
             addLabel="段を追加"
           />
         </div>
@@ -1090,10 +1035,13 @@ export function AnalysisTab({ projectId }: { projectId: string }) {
         計算はすべてブラウザ側で即時実行され、入力行は保存ボタンで保存されます。各結果行の「打ち手として追加」でGAP一覧に課題を起票できます。
       </p>
 
-      {tool === 'pareto' && <ParetoTool projectId={projectId} />}
-      {tool === 'sensitivity' && <SensitivityTool projectId={projectId} />}
-      {tool === 'gap' && <GapAnalysisTool projectId={projectId} />}
-      {tool === 'leak' && <LeakFunnelTool projectId={projectId} />}
+      {/* ツールの切替は閲覧専用でも使える。入力・保存だけを無効にする */}
+      <EditGate dim={false}>
+        {tool === 'pareto' && <ParetoTool projectId={projectId} />}
+        {tool === 'sensitivity' && <SensitivityTool projectId={projectId} />}
+        {tool === 'gap' && <GapAnalysisTool projectId={projectId} />}
+        {tool === 'leak' && <LeakFunnelTool projectId={projectId} />}
+      </EditGate>
     </div>
   );
 }

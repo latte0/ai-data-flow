@@ -11,6 +11,7 @@ import {
   DialogDescription,
   DialogFooter,
 } from '@/components/ui/dialog';
+import { AiModelSelect } from '@/components/prompts/ai-model-select';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -138,6 +139,7 @@ export function ExcelAiImportDialog({
                 className="min-h-[72px] bg-white"
               />
             </div>
+            <AiModelSelect promptKey="task-extract" disabled={loading} />
             {error && (
               <div className="flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2 text-sm text-red-700">
                 <AlertCircle className="mt-0.5 h-4 w-4 flex-shrink-0" />

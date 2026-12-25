@@ -52,9 +52,10 @@ export interface PromptSettingsResponse {
   maxLength: number
 }
 
+/** 省略した項目は現在の値のまま新しい版になる。 */
 export interface UpdatePromptSettingsInput {
-  model: string
-  systemPrompt: string
+  model?: string
+  systemPrompt?: string
 }
 
 function headers(): Record<string, string> {

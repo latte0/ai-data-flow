@@ -3,6 +3,8 @@ import {
   computeLayers,
   computeFlowLayout,
   computeLaneBands,
+  resolveAutoHandles,
+  resolveNodePositions,
   DEFAULT_LAYOUT_OPTIONS,
   DEFAULT_LANE_BANDS_OPTIONS,
   type LayoutInputNode,
@@ -500,78 +502,194 @@ describe('computeFlowLayout (edge-precedence timeline)', () => {
 });
 
 // ===========================================
-// computeFlowLayout — 最近接サイド接続ハンドル（edges 返り値）
+// 時間軸の起点（開始ノードから左→右へ流れること）
 // ===========================================
-describe('computeFlowLayout (nearest-side edge handles)', () => {
-  it('ターゲットが右にある水平エッジは source=right / target=left', () => {
-    // a→b（同レーン・チェーン）→ b は a の右
+describe('computeFlowLayout (timeline root)', () => {
+  const xOf = (layout: ReturnType<typeof computeFlowLayout>, id: string) =>
+    layout.nodes.find((n) => n.id === id)!.x;
+
+  it('差し戻しのある循環でも、作成順に関係なく開始ノードから右へ並ぶ', () => {
+    // MCP / 取り込みで作ったノードは order が全て 0 で、並びは作成順に左右される。
+    // 途中の工程（review）が先頭にあると、以前は review を起点に描いて逆流していた。
     const nodes: LayoutInputNode[] = [
-      { id: 'a', roleId: 'r-customer', order: 0 },
-      { id: 'b', roleId: 'r-customer', order: 0 },
+      { id: 'review', type: 'DECISION', roleId: 'r-approver' },
+      { id: 'end', type: 'END', roleId: 'r-customer' },
+      { id: 'input', type: 'PROCESS', roleId: 'r-customer' },
+      { id: 'start', type: 'START', roleId: 'r-customer' },
     ];
-    const edges: LayoutInputEdge[] = [{ id: 'e1', source: 'a', target: 'b' }];
-    const layout = computeFlowLayout(nodes, edges, roles, {
-      orientation: 'horizontal',
-    });
-    expect(layout.edges).toHaveLength(1);
-    const e = layout.edges.find((x) => x.id === 'e1')!;
-    expect(e.sourceHandle).toBe('right');
-    expect(e.targetHandle).toBe('left');
+    const edges: LayoutInputEdge[] = [
+      { id: 'e1', source: 'start', target: 'input' },
+      { id: 'e2', source: 'input', target: 'review' },
+      { id: 'e3', source: 'review', target: 'input' }, // 差し戻し
+      { id: 'e4', source: 'review', target: 'end' },
+    ];
+    const layout = computeFlowLayout(nodes, edges, roles);
+    const xs = ['start', 'input', 'review', 'end'].map((id) => xOf(layout, id));
+    expect(xs).toEqual([...xs].sort((a, b) => a - b));
+    expect(new Set(xs).size).toBe(4);
   });
 
-  it('ターゲットが下にある垂直エッジは source=bottom / target=top', () => {
-    // 別ロール間のエッジで、vertical では x が分離・チェーンで y が下に進む。
-    // a(customer)→b(customer) を vertical で並べると b は a の真下。
+  it('START が無ければ、入ってくる矢印の無いノードを起点にする', () => {
     const nodes: LayoutInputNode[] = [
-      { id: 'a', roleId: 'r-customer', order: 0 },
-      { id: 'b', roleId: 'r-customer', order: 0 },
-    ];
-    const edges: LayoutInputEdge[] = [{ id: 'e1', source: 'a', target: 'b' }];
-    const layout = computeFlowLayout(nodes, edges, roles, {
-      orientation: 'vertical',
-    });
-    const e = layout.edges.find((x) => x.id === 'e1')!;
-    expect(e.sourceHandle).toBe('bottom');
-    expect(e.targetHandle).toBe('top');
-  });
-
-  it('source と target で必ず反対辺になる（top↔bottom / left↔right）', () => {
-    const nodes: LayoutInputNode[] = [
-      { id: 'a', roleId: 'r-customer', order: 0 },
-      { id: 'b', roleId: 'r-approver', order: 0 },
-      { id: 'c', roleId: 'r-system', order: 0 },
+      { id: 'c', roleId: 'r-customer' },
+      { id: 'b', roleId: 'r-customer' },
+      { id: 'a', roleId: 'r-customer' },
     ];
     const edges: LayoutInputEdge[] = [
       { id: 'e1', source: 'a', target: 'b' },
       { id: 'e2', source: 'b', target: 'c' },
+      { id: 'e3', source: 'c', target: 'b' },
     ];
-    const opposite: Record<string, string> = {
-      top: 'bottom',
-      bottom: 'top',
-      left: 'right',
-      right: 'left',
-    };
-    for (const orientation of ['horizontal', 'vertical'] as const) {
-      const layout = computeFlowLayout(nodes, edges, roles, { orientation });
-      for (const e of layout.edges) {
-        expect(opposite[e.sourceHandle]).toBe(e.targetHandle);
-      }
+    const layout = computeFlowLayout(nodes, edges, roles);
+    expect(xOf(layout, 'a')).toBeLessThan(xOf(layout, 'b'));
+    expect(xOf(layout, 'b')).toBeLessThan(xOf(layout, 'c'));
+  });
+});
+
+// ===========================================
+// resolveAutoHandles — 接続辺が未指定（自動）の矢印が出入りする辺
+// ===========================================
+describe('resolveAutoHandles', () => {
+  const at = (id: string, x: number, y: number, width = 100, height = 40) => ({
+    id,
+    x,
+    y,
+    width,
+    height,
+  });
+  const sides = (
+    nodes: Parameters<typeof resolveAutoHandles>[0],
+    source: string,
+    target: string,
+    others: LayoutInputEdge[] = [],
+  ) => {
+    const h = resolveAutoHandles(nodes, [{ id: 'e', source, target }, ...others]).get('e')!;
+    return `${h.sourceHandle}>${h.targetHandle}`;
+  };
+
+  it('相手のいる側から出て、向かい合う辺へ入る', () => {
+    const nodes = [at('c', 200, 200), at('r', 400, 200), at('l', 0, 200), at('u', 200, 0), at('d', 200, 400)];
+    expect(sides(nodes, 'c', 'r')).toBe('right>left');
+    expect(sides(nodes, 'c', 'l')).toBe('left>right');
+    expect(sides(nodes, 'c', 'd')).toBe('bottom>top');
+    expect(sides(nodes, 'c', 'u')).toBe('top>bottom');
+  });
+
+  it('横に重なる幅広ノードどうしは、中心の横ずれが大きくても上下でつなぐ', () => {
+    // 中心差は dx=150 > dy=100 だが、横方向は重なっているので左右の辺では回り込みになる。
+    expect(sides([at('a', 0, 0, 400, 40), at('b', 150, 100, 400, 40)], 'a', 'b')).toBe('bottom>top');
+  });
+
+  it('行き来する 2 本は重ならない（戻りは下を回る / 縦向きは右を回る）', () => {
+    const row = [at('a', 0, 0), at('b', 300, 0)];
+    const back = [{ id: 'fwd', source: 'a', target: 'b' }];
+    expect(sides(row, 'a', 'b', [{ id: 'x', source: 'b', target: 'a' }])).toBe('right>left');
+    expect(sides(row, 'b', 'a', back)).toBe('bottom>bottom');
+    const col = [at('a', 0, 0), at('b', 0, 300)];
+    expect(sides(col, 'b', 'a', back)).toBe('right>right');
+    // 斜めの位置でも、行きと同じ辺を逆走しない。
+    const diag = [at('a', 0, 0), at('b', 300, 200)];
+    expect(sides(diag, 'b', 'a', back)).not.toBe('left>right');
+  });
+
+  it('斜めの矢印は、途中の工程の裏を通らない辺を選ぶ', () => {
+    // a → c は、そのまま右から出すと b の裏を通って「b から出た矢印」に見える。
+    const nodes = [at('a', 0, 200), at('b', 200, 200), at('c', 400, 0)];
+    expect(sides(nodes, 'a', 'c')).toBe('top>left');
+    expect(sides(nodes, 'b', 'c')).toBe('right>left');
+    // 上にも工程があれば、右から出て下から入る経路へ。
+    const above = [at('a', 0, 200), at('u', 0, 0), at('c', 400, 0), at('m', 230, 100, 40, 40)];
+    expect(sides(above, 'a', 'c')).toBe('right>bottom');
+  });
+
+  it('間に別の工程があるときは、突き抜けずに回り込む', () => {
+    const nodes = [at('a', 0, 0), at('mid', 200, 0), at('b', 400, 0)];
+    expect(sides(nodes, 'a', 'b')).toBe('top>top');
+    expect(sides(nodes, 'b', 'a')).toBe('bottom>bottom');
+  });
+
+  it('端点の無い矢印は返さない', () => {
+    expect(resolveAutoHandles([at('a', 0, 0)], [{ id: 'e', source: 'a', target: 'ghost' }]).size).toBe(0);
+  });
+});
+
+// ===========================================
+// resolveNodePositions — 配置済み / 未配置が混ざるフローの表示位置
+// ===========================================
+describe('resolveNodePositions', () => {
+  const W = 156;
+  const H = 52;
+  const node = (id: string, roleId: string, position: { x: number; y: number } | null) => ({
+    id,
+    roleId,
+    width: W,
+    height: H,
+    position,
+  });
+  const resolve = (nodes: ReturnType<typeof node>[], edges: LayoutInputEdge[]) => {
+    const layout = computeFlowLayout(
+      nodes.map(({ position: _p, ...n }) => n),
+      edges,
+      roles,
+    );
+    return { layout, pos: resolveNodePositions(nodes, edges, roles, layout) };
+  };
+
+  it('全て未配置なら整形レイアウトをそのまま使う', () => {
+    const { layout, pos } = resolve(
+      [node('a', 'r-customer', null), node('b', 'r-approver', null)],
+      [{ id: 'e', source: 'a', target: 'b' }],
+    );
+    for (const n of layout.nodes) {
+      expect(pos.get(n.id)).toEqual({ x: n.x - n.width / 2, y: n.y - n.height / 2 });
     }
   });
 
-  it('端点欠落エッジは edges に含めない', () => {
-    const nodes: LayoutInputNode[] = [
-      { id: 'a', roleId: 'r-customer', order: 0 },
-      { id: 'b', roleId: 'r-customer', order: 0 },
+  it('配置済みのノードは決して動かさない', () => {
+    const { pos } = resolve([node('a', 'r-customer', { x: 900, y: 30 }), node('b', 'r-approver', null)], []);
+    expect(pos.get('a')).toEqual({ x: 900, y: 30 });
+  });
+
+  it('手で並べたフローに足した工程は、前工程の右・自分のレーン・重ならない場所に置く', () => {
+    const nodes = [
+      node('a', 'r-customer', { x: 1000, y: 200 }),
+      node('b', 'r-approver', { x: 1300, y: 600 }),
+      node('new', 'r-approver', null),
     ];
-    const edges: LayoutInputEdge[] = [
+    const edges = [
       { id: 'e1', source: 'a', target: 'b' },
-      { id: 'e2', source: 'a', target: 'ghost' }, // 欠落端点
+      { id: 'e2', source: 'b', target: 'new' },
     ];
-    const layout = computeFlowLayout(nodes, edges, roles, {
-      orientation: 'horizontal',
-    });
-    expect(layout.edges.map((e) => e.id)).toEqual(['e1']);
+    const { pos } = resolve(nodes, edges);
+    const p = pos.get('new')!;
+    expect(p.x).toBeGreaterThan(1300 + W);
+    const bands = computeLaneBands(
+      nodes.map((n) => {
+        const at = pos.get(n.id)!;
+        return { ...n, x: at.x + W / 2, y: at.y + H / 2 };
+      }),
+      roles,
+      'horizontal',
+    );
+    const lane = bands.lanes.find((l) => l.roleId === 'r-approver')!;
+    expect(p.y).toBeGreaterThanOrEqual(lane.top);
+    expect(p.y + H).toBeLessThanOrEqual(lane.top + lane.height);
+  });
+
+  it('続けて足した複数の工程どうしも重ならない', () => {
+    const { pos } = resolve(
+      [
+        node('a', 'r-customer', { x: 1000, y: 200 }),
+        node('n1', 'r-customer', null),
+        node('n2', 'r-customer', null),
+      ],
+      [
+        { id: 'e1', source: 'a', target: 'n1' },
+        { id: 'e2', source: 'a', target: 'n2' },
+      ],
+    );
+    const [p, q] = [pos.get('n1')!, pos.get('n2')!];
+    expect(Math.abs(p.x - q.x) >= W || Math.abs(p.y - q.y) >= H).toBe(true);
   });
 });
 
@@ -1284,5 +1402,69 @@ describe('computeLaneBands (負座標)', () => {
     expect(res.width).toBe(
       Math.max(100 + 78 + DEFAULT_LANE_BANDS_OPTIONS.contentMargin, DEFAULT_LANE_BANDS_OPTIONS.minLaneHeight * 3),
     );
+  });
+});
+
+describe('resolveNodePositions: 工程は必ず自分のロールの帯に出る', () => {
+  const role = (id: string) => ({ id, name: id, color: '#000' });
+  const node = (id: string, roleId: string, y: number, x = 100) => ({
+    id,
+    roleId,
+    width: 160,
+    height: 48,
+    position: { x, y },
+  });
+  const inOwnLane = (
+    nodes: ReturnType<typeof node>[],
+    roles: ReturnType<typeof role>[],
+    orientation: 'horizontal' | 'vertical' = 'horizontal',
+  ) => {
+    const layout = computeFlowLayout(
+      nodes.map((n, order) => ({ id: n.id, type: 'PROCESS' as const, roleId: n.roleId, order })),
+      [],
+      roles,
+      { orientation },
+    );
+    const pos = resolveNodePositions(nodes, [], roles, layout);
+    const { lanes } = computeLaneBands(
+      nodes.map((n) => ({ ...n, x: pos.get(n.id)!.x + 80, y: pos.get(n.id)!.y + 24 })),
+      roles,
+      orientation,
+    );
+    const inside = nodes.every((n) => {
+      const lane = lanes.find((l) => l.roleId === n.roleId)!;
+      const p = pos.get(n.id)!;
+      return orientation === 'horizontal'
+        ? p.y >= lane.top && p.y + 48 <= lane.top + lane.height
+        : p.x >= lane.left! && p.x + 160 <= lane.left! + lane.width!;
+    });
+    return { pos, inside };
+  };
+
+  it('間に使っていないロールが入っても、後ろのロールの工程が前の帯に残らない', () => {
+    const nodes = [node('a', '営業', 40), node('b', '購買', 180), node('c', 'システム', 320), node('d', 'システム', 330, 400)];
+    const roles = ['営業', '購買', '倉庫', 'システム'].map(role);
+    const { pos, inside } = inOwnLane(nodes, roles);
+    expect(inside).toBe(true);
+    // ずれていない工程は動かさず、ずれた工程どうしの位置関係は保つ
+    expect(pos.get('a')).toEqual({ x: 100, y: 40 });
+    expect(pos.get('b')).toEqual({ x: 100, y: 180 });
+    expect(pos.get('d')!.y - pos.get('c')!.y).toBe(10);
+  });
+
+  it('ロールの順番を入れ替えても、自分の帯に出る', () => {
+    const nodes = [node('a', '営業', 40), node('b', '購買', 180), node('c', 'システム', 320)];
+    expect(inOwnLane(nodes, ['システム', '購買', '営業'].map(role)).inside).toBe(true);
+  });
+
+  it('縦向きでも自分の列に出る', () => {
+    const nodes = [node('a', '営業', 40, 20), node('b', '購買', 140, 220)];
+    expect(inOwnLane(nodes, ['購買', '営業'].map(role), 'vertical').inside).toBe(true);
+  });
+
+  it('自分の帯にある工程は1pxも動かさない', () => {
+    const nodes = [node('a', '営業', 40), node('b', '購買', 180), node('c', 'システム', 700)];
+    const { pos } = inOwnLane(nodes, ['営業', '購買', 'システム'].map(role));
+    for (const n of nodes) expect(pos.get(n.id)).toEqual(n.position);
   });
 });

@@ -56,6 +56,7 @@ interface FolderTreeProps {
 function FolderTree({ folders, selected, onSelect, onDropItem, suffix }: FolderTreeProps) {
   const drop = (event: React.DragEvent, folderId: string) => {
     event.preventDefault()
+    event.stopPropagation() // 子フォルダへのドロップを、親フォルダにも入れない
     try {
       const item = JSON.parse(event.dataTransfer.getData('application/x-knowledge-item'))
       if (item.itemType && item.itemId) onDropItem(folderId, item)

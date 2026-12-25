@@ -19,6 +19,8 @@ import { useTableSort } from '@/lib/use-table-sort';
 import {
   ADOPTION_STAGES,
   adoptionApi,
+  adoptionKey,
+  indexAdoptions,
   adoptionStageMeta,
   normalizeAdoptionStage,
   normalizeSide,
@@ -38,11 +40,6 @@ import {
   type SystemMaster,
   type SubProjectMaster,
 } from '@/lib/masters';
-
-/** (stakeholderId, systemId) の検索キー。systemId null（全体）は ''。 */
-function adoptionKey(stakeholderId: string, systemId: string | null): string {
-  return `${stakeholderId}__${systemId ?? ''}`;
-}
 
 /** ISO 日時 → date input 用 'YYYY-MM-DD'（未設定は ''）。 */
 function toDateInput(iso: string | null | undefined): string {
@@ -117,12 +114,7 @@ export function AdoptionBoard({ projectId }: { projectId: string }) {
   const currentSystemId = systemId === '' ? null : systemId;
 
   // (stakeholderId, systemId) → AdoptionStatus
-  const adoptionByKey = useMemo(() => {
-    const map = new Map<string, AdoptionStatus>();
-    for (const a of adoptions)
-      map.set(adoptionKey(a.stakeholderId, a.systemId), a);
-    return map;
-  }, [adoptions]);
+  const adoptionByKey = useMemo(() => indexAdoptions(adoptions), [adoptions]);
 
   // 名前列に出す担当領域名（stakeholderId → 領域名リスト）
   const domainNamesByStakeholder = useMemo(() => {

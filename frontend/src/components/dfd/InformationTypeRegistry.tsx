@@ -66,8 +66,8 @@ export function InformationTypeRegistry({ projectId, onInformationTypesChange }:
 
   const notify = onInformationTypesChange;
 
+  // スピナーは初回だけ。更新のたびに一覧を消すと、ほかの行の編集中の内容が失われる
   const load = useCallback(async () => {
-    setLoading(true);
     setError(null);
     try {
       const list = await informationTypeApi.list(projectId);
@@ -193,6 +193,7 @@ function InformationTypeRow({
   const [attLoading, setAttLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [rowError, setRowError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const loadAttachments = useCallback(async () => {
@@ -218,18 +219,22 @@ function InformationTypeRow({
 
   const handleSave = useCallback(async () => {
     const v = name.trim();
-    setEditing(false);
     const nameChanged = v && v !== informationType.name;
     const categoryChanged = category !== informationType.category;
     if (!v || (!nameChanged && !categoryChanged)) {
       setName(informationType.name);
       setCategory(informationType.category);
+      setEditing(false);
       return;
     }
     setBusy(true);
+    setRowError(null);
     try {
       await informationTypeApi.update(informationType.id, { name: v, category });
+      setEditing(false);
       await onChanged();
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : '保存に失敗しました');
     } finally {
       setBusy(false);
     }
@@ -238,9 +243,12 @@ function InformationTypeRow({
   const handleDelete = useCallback(async () => {
     if (!confirm(`情報種別「${informationType.name}」を削除しますか？（具体帳票も削除されます）`)) return;
     setBusy(true);
+    setRowError(null);
     try {
       await informationTypeApi.delete(informationType.id);
       await onChanged();
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : '削除に失敗しました');
     } finally {
       setBusy(false);
     }
@@ -277,12 +285,16 @@ function InformationTypeRow({
   );
 
   const handleDeleteAttachment = useCallback(
-    async (attachmentId: string) => {
+    async (attachmentId: string, filename: string) => {
+      if (!confirm(`具体帳票「${filename}」を削除しますか？`)) return;
       setBusy(true);
+      setRowError(null);
       try {
         await informationTypeApi.deleteAttachment(attachmentId);
         await loadAttachments();
         await onChanged();
+      } catch (err) {
+        setRowError(err instanceof Error ? err.message : '削除に失敗しました');
       } finally {
         setBusy(false);
       }
@@ -374,6 +386,8 @@ function InformationTypeRow({
         )}
       </div>
 
+      {rowError && <p className="mt-1 ml-6 text-xs text-red-600">{rowError}</p>}
+
       {expanded && (
         <div className="mt-2 ml-6 space-y-2">
           {/* ドラッグ&ドロップ（クリックでファイル選択も可）。複数可・逐次アップロード */}
@@ -416,7 +430,7 @@ function InformationTypeRow({
                   </a>
                   <button
                     type="button"
-                    onClick={() => void handleDeleteAttachment(a.id)}
+                    onClick={() => void handleDeleteAttachment(a.id, a.filename)}
                     disabled={busy}
                     className="text-gray-400 hover:text-red-600 disabled:opacity-40"
                     title="この具体帳票を削除"

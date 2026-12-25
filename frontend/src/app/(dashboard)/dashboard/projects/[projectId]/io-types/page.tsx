@@ -38,6 +38,7 @@ import {
 import { IoAttachmentsPanel } from './_components/IoAttachmentsPanel';
 import { subProjectApi, type SubProjectMaster } from '@/lib/masters';
 import { SubProjectPicker } from '@/components/ui/sub-project-picker';
+import { useSyncedDraft } from '@/hooks/use-synced-draft';
 import { tablesApi, type Table } from '@/lib/api';
 
 /** 分類バッジ（情報/物体/帳票）。InformationTypeRegistry と同じ配色。 */
@@ -102,8 +103,8 @@ export default function IoTypesPage() {
     [knownFolders],
   );
 
+  // スピナーは初回だけ。保存のたびに一覧を消すと、編集中の行の入力が失われる
   const load = useCallback(async () => {
-    setLoading(true);
     setError(null);
     try {
       // 領域・カタログ表は補助情報なので失敗しても本体（INPUT/OUTPUT）は表示する
@@ -287,9 +288,10 @@ function IoTypeRow({
   folderCandidates: string[];
   onFoldersSeen: (folders: string[]) => void;
 }) {
-  const [name, setName] = useState(ioType.name);
+  // 親で再読込されると最新値に追従する（入力中の内容は残す）
+  const [name, setName] = useSyncedDraft(ioType.name);
   const [category, setCategory] = useState<InformationCategory>(ioType.category);
-  const [description, setDescription] = useState(ioType.description ?? '');
+  const [description, setDescription] = useSyncedDraft(ioType.description ?? '');
   const [subProjectId, setSubProjectId] = useState<string | null>(ioType.subProjectId);
   const [busy, setBusy] = useState(false);
   const [rowError, setRowError] = useState<string | null>(null);
@@ -299,11 +301,9 @@ function IoTypeRow({
 
   // 親から最新値が来たら表示を同期（再読込後など）
   useEffect(() => {
-    setName(ioType.name);
     setCategory(ioType.category);
-    setDescription(ioType.description ?? '');
     setSubProjectId(ioType.subProjectId);
-  }, [ioType.name, ioType.category, ioType.description, ioType.subProjectId]);
+  }, [ioType.category, ioType.subProjectId]);
 
   useEffect(() => {
     setAttachmentCount(ioType.attachmentCount);
@@ -319,11 +319,14 @@ function IoTypeRow({
         await onChanged();
       } catch (err) {
         setRowError(err instanceof Error ? err.message : 'Unknown error');
+        // select は保存できた値に戻す（名前・説明の入力は残す）
+        setCategory(ioType.category);
+        setSubProjectId(ioType.subProjectId);
       } finally {
         setBusy(false);
       }
     },
-    [ioType.id, onChanged],
+    [ioType.id, ioType.category, ioType.subProjectId, onChanged],
   );
 
   const handleNameBlur = useCallback(() => {
@@ -333,7 +336,7 @@ function IoTypeRow({
       return;
     }
     if (v !== ioType.name) void save({ name: v });
-  }, [name, ioType.name, save]);
+  }, [name, ioType.name, save, setName]);
 
   const handleDescriptionBlur = useCallback(() => {
     const v = description.trim();

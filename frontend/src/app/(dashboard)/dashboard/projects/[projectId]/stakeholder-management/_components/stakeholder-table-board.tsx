@@ -50,6 +50,7 @@ import {
   deleteStakeholder,
   listRoles,
   updateRole,
+  rebaseRoleDrafts,
   listMeetings,
   listAssignments,
   setDomainAssignments,
@@ -349,6 +350,9 @@ export function StakeholderTableBoard({ projectId }: { projectId: string }) {
       const saved = editId
         ? await updateStakeholder(editId, input)
         : await createStakeholder(projectId, input);
+      // 作成直後に編集モードへ切り替える。担当領域の保存に失敗して「保存」を
+      // 押し直しても、同じ人の更新になり二重に作られない。
+      setEditId(saved.id);
       // 担当領域（RACI）: 変更があるときだけ replace-all 保存
       if (
         assignmentsReady &&
@@ -1381,6 +1385,8 @@ function useStakeholderData(projectId: string) {
   const [risks, setRisks] = useState<Risk[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // 前回読み込んだ役割。「役割と責任」の未保存の入力を見分けるために持つ。
+  const loadedRoles = useRef<Role[]>([]);
 
   const reload = useCallback(async () => {
     setError(null);
@@ -1395,7 +1401,9 @@ function useStakeholderData(projectId: string) {
         listRisks(projectId).catch(() => [] as Risk[]),
       ]);
       setStakeholders(sh);
-      setRoles(rl);
+      const prevRoles = loadedRoles.current;
+      loadedRoles.current = rl;
+      setRoles((drafts) => rebaseRoleDrafts(drafts, prevRoles, rl));
       setMeetings(mt);
       setDomains(dm ?? []);
       setAssignments(asg ?? []);

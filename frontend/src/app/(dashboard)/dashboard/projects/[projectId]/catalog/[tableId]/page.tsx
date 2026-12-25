@@ -37,7 +37,10 @@ import {
   Loader2,
   GitBranch,
   User,
+  Pencil,
 } from 'lucide-react';
+import { useNotifyingRequest } from '@/hooks/use-notifying-request';
+import { ColumnEditDialog } from './_components/ColumnEditDialog';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
@@ -107,6 +110,10 @@ export default function ProjectTableDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [selectedColumn, setSelectedColumn] = useState<Column | null>(null);
   const [isAddMappingOpen, setIsAddMappingOpen] = useState(false);
+  const [editingColumn, setEditingColumn] = useState<Column | null>(null);
+  // 外部キーの参照先の候補（プロジェクト内のテーブルとカラム名）
+  const [fkTargets, setFkTargets] = useState<{ name: string; columns: string[] }[]>([]);
+  const request = useNotifyingRequest();
   const [newMapping, setNewMapping] = useState({
     operation: 'CREATE' as const,
     roleId: '',
@@ -124,9 +131,8 @@ export default function ProjectTableDetailPage() {
     return headers;
   }, []);
 
-  // テーブルデータ取得
+  // テーブルデータ取得（スピナーは初回だけ。編集後の再取得で画面を消さない）
   const fetchTableData = useCallback(async () => {
-    setLoading(true);
     setError(null);
     try {
       const headers = getHeaders();
@@ -181,6 +187,21 @@ export default function ProjectTableDetailPage() {
     fetchTableData();
   }, [fetchTableData]);
 
+  // カラム編集を開いたときに、外部キーの参照先の候補を取得する
+  const openColumnEdit = async (column: Column) => {
+    setEditingColumn(column);
+    try {
+      const res = await fetch(`${API_URL}/api/tables/project/${projectId}?include=columns`, {
+        headers: getHeaders(),
+      });
+      if (!res.ok) return;
+      const list: { name: string; columns?: { name: string }[] }[] = await res.json();
+      setFkTargets(list.map((t) => ({ name: t.name, columns: (t.columns ?? []).map((c) => c.name) })));
+    } catch (err) {
+      console.error('Failed to fetch foreign key targets:', err);
+    }
+  };
+
   // キーボードショートカット
   const openFirstColumnMapping = useCallback(() => {
     const first = tableData?.columns?.[0];
@@ -203,60 +224,47 @@ export default function ProjectTableDetailPage() {
   const handleAddMapping = async () => {
     if (!selectedColumn || !newMapping.roleId) return;
 
+    const res = await request('CRUD操作を追加できませんでした', 'tables/crud-mappings', 'POST', {
+      columnId: selectedColumn.id,
+      operation: newMapping.operation,
+      roleId: newMapping.roleId,
+      flowId: newMapping.flowId || null,
+      how: newMapping.how || null,
+      description: newMapping.description || null,
+    });
+    if (!res) return;
+    setIsAddMappingOpen(false);
+    setNewMapping({ operation: 'CREATE', roleId: '', flowId: '', how: '', description: '' });
+    // 再取得
     try {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/tables/crud-mappings`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          columnId: selectedColumn.id,
-          operation: newMapping.operation,
-          roleId: newMapping.roleId,
-          flowId: newMapping.flowId || null,
-          how: newMapping.how || null,
-          description: newMapping.description || null,
-        }),
-      });
-
-      if (res.ok) {
-        // 再取得
-        const mappingRes = await fetch(
-          `${API_URL}/api/tables/${tableId}/columns/${selectedColumn.id}/crud-mappings`,
-          { headers }
-        );
-        if (mappingRes.ok) {
-          const newMappings = await mappingRes.json();
-          setCrudMappings((prev) => ({
-            ...prev,
-            [selectedColumn.id]: newMappings,
-          }));
-        }
-        setIsAddMappingOpen(false);
-        setNewMapping({ operation: 'CREATE', roleId: '', flowId: '', how: '', description: '' });
+      const mappingRes = await fetch(
+        `${API_URL}/api/tables/${tableId}/columns/${selectedColumn.id}/crud-mappings`,
+        { headers: getHeaders() }
+      );
+      if (mappingRes.ok) {
+        const newMappings = await mappingRes.json();
+        setCrudMappings((prev) => ({
+          ...prev,
+          [selectedColumn.id]: newMappings,
+        }));
       }
     } catch (err) {
-      console.error('Failed to add mapping:', err);
+      console.error('Failed to refresh mappings:', err);
     }
   };
 
   // CRUDマッピング削除
   const handleDeleteMapping = async (mappingId: string, columnId: string) => {
-    try {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/tables/crud-mappings/${mappingId}`, {
-        method: 'DELETE',
-        headers,
-      });
-
-      if (res.ok) {
-        setCrudMappings((prev) => ({
-          ...prev,
-          [columnId]: prev[columnId].filter((m) => m.id !== mappingId),
-        }));
-      }
-    } catch (err) {
-      console.error('Failed to delete mapping:', err);
-    }
+    const res = await request(
+      'CRUD操作を削除できませんでした',
+      `tables/crud-mappings/${mappingId}`,
+      'DELETE',
+    );
+    if (!res) return;
+    setCrudMappings((prev) => ({
+      ...prev,
+      [columnId]: prev[columnId].filter((m) => m.id !== mappingId),
+    }));
   };
 
   const operationColors = {
@@ -315,6 +323,7 @@ export default function ProjectTableDetailPage() {
           <HowToPanel
             steps={[
               'このテーブルが持つカラム（項目）の一覧です。鍵アイコン＝主キー(PK)、リンクアイコン＝外部キー(FK)を表します。',
+              '「編集」で、カラムの表示名・説明・データ型・キー（主キー／外部キーの参照先）を変更できます。外部キーはER図の線になります。',
               'カラムごとに「CRUD追加」を押すと、そのカラムを「どのロールが・どの業務フローで・どう操作するか」を定義できます。',
               'CRUD操作タイプはC（作成）/R（参照）/U（更新）/D（削除）。ロールと業務フロー（任意）を紐付けると、CRUD表やER図に反映されます。',
               '不要なCRUD操作はゴミ箱アイコンで削除できます。',
@@ -380,8 +389,18 @@ export default function ProjectTableDetailPage() {
                         </div>
                         <code className="text-xs text-gray-500">{column.name}</code>
                         <span className="ml-2 text-xs text-gray-400">{column.dataType}</span>
+                        {column.foreignKeyTable && (
+                          <span className="ml-2 text-xs text-blue-600">
+                            → {column.foreignKeyTable}.{column.foreignKeyColumn}
+                          </span>
+                        )}
                       </div>
                     </div>
+                    <div className="flex items-center gap-2">
+                    <Button variant="outline" size="sm" onClick={() => void openColumnEdit(column)}>
+                      <Pencil className="w-4 h-4 mr-1" />
+                      編集
+                    </Button>
                     <Dialog
                       open={isAddMappingOpen && selectedColumn?.id === column.id}
                       onOpenChange={(open) => {
@@ -512,6 +531,7 @@ export default function ProjectTableDetailPage() {
                         </DialogFooter>
                       </DialogContent>
                     </Dialog>
+                    </div>
                   </div>
 
                   {column.description && (
@@ -590,6 +610,17 @@ export default function ProjectTableDetailPage() {
         </CardContent>
       </Card>
       </EditGate>
+
+      {editingColumn && (
+        <ColumnEditDialog
+          key={editingColumn.id}
+          tableId={tableId}
+          column={editingColumn}
+          tables={fkTargets}
+          onSaved={() => void fetchTableData()}
+          onClose={() => setEditingColumn(null)}
+        />
+      )}
     </div>
   );
 }

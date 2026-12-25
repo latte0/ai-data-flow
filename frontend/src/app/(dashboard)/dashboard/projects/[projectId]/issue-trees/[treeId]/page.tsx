@@ -30,9 +30,11 @@ import {
   SelectionMode,
   type Node,
   type Edge,
+  type NodeChange,
   type NodeProps,
   type EdgeProps,
 } from '@xyflow/react';
+import { computeTreeLayout } from '@/lib/issue-tree-layout';
 import '@xyflow/react/dist/style.css';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -79,7 +81,7 @@ import {
 } from 'lucide-react';
 import {
   parseIssueMarkdown,
-  flattenIssueTree,
+  toImportNodes,
   type Verification,
   type Recommendation,
 } from '@/lib/issue-markdown';
@@ -98,6 +100,7 @@ import {
 import { AiSuggestDialog } from '@/components/issue-trees/ai-suggest-dialog';
 import { useKeyboardShortcuts } from '@/hooks/use-keyboard-shortcuts';
 import { useReadOnly } from '@/components/read-only-context';
+import { createKeyedQueue } from '@/lib/keyed-queue';
 import { ExportImportButton } from '@/components/io/ExportImportButton';
 import { entityJsonIo, type EntityBundle } from '@/lib/io';
 import { IdeationAssistDialog } from '@/components/issue-trees/ideation-assist-dialog';
@@ -126,15 +129,12 @@ import {
   childKindForPattern,
   patternFromLegacyType,
   legacyTreeTypeForPattern,
-  emptyRollupCounts,
-  addVerificationToCounts,
-  rollupStatus,
+  computeRollups,
   computeDimmedNodeIds,
   type IssueNodeKind,
   type IssueTreePattern,
   type ChildAddButton,
-  type RollupStatus,
-  type RollupVerification,
+  type Rollup,
 } from '@/lib/issue-tree-patterns';
 
 type BackendNode = {
@@ -162,15 +162,6 @@ type IssueTree = {
   nodes: BackendNode[];
 };
 
-/** 配下 RESULT の集約判定（収束ロールアップ）。 */
-type Rollup = {
-  total: number;
-  confirmed: number;
-  rejected: number;
-  unknown: number;
-  /** 全体の状態: 'confirmed'(全○) / 'rejected'(×あり) / 'partial'(△等あり) / 'none'(集計対象なし) */
-  status: RollupStatus;
-};
 
 // React Flow ノードに載せるデータ
 type MindNodeData = {
@@ -274,103 +265,13 @@ const KIND_OPTIONS: IssueNodeKind[] = ISSUE_NODE_KINDS;
 // レイアウト計算（外部依存なし・決定的 左→右 ツリー）
 // ===========================================
 
-const NODE_W = 220;
-const NODE_H = 84;
-const X_GAP = 300; // depth ごとの水平間隔（広めにして子の差し込みでも重ならない）
-// 葉ノードの行送り。実際のマインドマップカードは複数行ラベル＋追加/他/AI候補/例/発想法/削除ボタンで
-// 概ね 140〜170px の高さになるため、旧 NODE_H(84)+Y_GAP(24)=108 では一括追加時に縦で重なる。
-// 葉は MIND_ROW_H ずつ送ることでカード実高に足りる縦間隔を確保する。
-const MIND_ROW_H = 170;
-
-// 「距離を空ける/狭める」の間隔係数の範囲。X_GAP / MIND_ROW_H に乗算する。
+// 「距離を空ける/狭める」の間隔係数の範囲（配置は lib/issue-tree-layout.ts）。
 const SPACING_MIN = 0.6;
 const SPACING_MAX = 1.8;
 const SPACING_STEP = 0.2;
 const SPACING_DEFAULT = 1.0;
 const clampSpacing = (s: number) =>
   Math.min(SPACING_MAX, Math.max(SPACING_MIN, Math.round(s * 100) / 100));
-
-/**
- * 親→子の隣接から再帰的に座標を求める。
- * x = depth * X_GAP、y は部分木の高さに応じて子を縦に広げ、親はその中央に置く。
- * spacing（間隔係数, 既定1.0）を X_GAP / MIND_ROW_H に乗算して全体の粗密を調整する。
- */
-function computeLayout(
-  rootId: string,
-  childrenMap: Map<string, string[]>,
-  spacing = 1,
-): Map<string, { x: number; y: number }> {
-  const pos = new Map<string, { x: number; y: number }>();
-  const xGap = X_GAP * spacing;
-  const rowH = MIND_ROW_H * spacing;
-  let cursorY = 0;
-
-  const place = (id: string, depth: number): number => {
-    const children = childrenMap.get(id) ?? [];
-    const x = depth * xGap;
-
-    if (children.length === 0) {
-      const y = cursorY;
-      cursorY += rowH;
-      pos.set(id, { x, y });
-      return y;
-    }
-
-    const childYs = children.map((cid) => place(cid, depth + 1));
-    const y = (childYs[0] + childYs[childYs.length - 1]) / 2;
-    pos.set(id, { x, y });
-    return y;
-  };
-
-  place(rootId, 0);
-  return pos;
-}
-
-// ===========================================
-// 発散→収束ロールアップ（spec C, イシューツリー）
-// ===========================================
-//
-// 配下の RESULT（検証結果ノード）の verification(○×△) を上位ノードへ集約して
-// バッジを作る。RESULT 自身の verification を「葉の判定」とし、子のロールアップを
-// 足し上げる（多重ネスト・論点の再帰に対応）。クライアント集計のみ・永続化しない。
-//   status: rejected(×あり) > partial(△/?あり) > confirmed(残り全て○・1件以上) > none(集計対象なし)
-
-function computeRollups(
-  backendNodes: BackendNode[],
-  childrenMap: Map<string, string[]>,
-  nodeById: Map<string, BackendNode>,
-): Map<string, Rollup> {
-  const memo = new Map<string, Rollup>();
-
-  const walk = (id: string): Rollup => {
-    if (memo.has(id)) return memo.get(id)!;
-    let acc = emptyRollupCounts();
-    const node = id === ROOT_ID ? null : nodeById.get(id);
-
-    // 自身が RESULT なら、自身の verification を 1 件としてカウント。
-    if (node && node.kind === 'RESULT') {
-      acc = addVerificationToCounts(acc, (node.verification ?? 'NA') as RollupVerification);
-    }
-
-    for (const childId of childrenMap.get(id) ?? []) {
-      const cr = walk(childId);
-      acc.total += cr.total;
-      acc.confirmed += cr.confirmed;
-      acc.rejected += cr.rejected;
-      acc.unknown += cr.unknown;
-    }
-
-    const result: Rollup = { ...acc, status: rollupStatus(acc) };
-    memo.set(id, result);
-    return result;
-  };
-
-  // 全ノードを確実に埋める。仮想ルートを使う場合のみ ROOT_ID も埋める
-  // （実ルート起点では childrenMap に ROOT_ID キーが無いので埋めなくてよい）。
-  if (childrenMap.has(ROOT_ID)) walk(ROOT_ID);
-  for (const n of backendNodes) walk(n.id);
-  return memo;
-}
 
 // ===========================================
 // カスタムノード
@@ -945,6 +846,12 @@ function IssueTreeMindMap() {
 
   // 選択中のエッジ（親→子リンク）。Delete でデタッチ、選択中は外すボタンを出す。
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  // ノードを選んだら矢印の選択は解除する（Delete は矢印の選択を優先するため、
+  // 残っていると、選んだノードではなく前に選んだ矢印の方が切り離されてしまう）
+  const selectNode = useCallback((id: string | null) => {
+    setSelectedId(id);
+    setSelectedEdgeId(null);
+  }, []);
   // 線の形（角ばり / 曲線）。ツリーごとに localStorage 永続化（flow の向き永続化と同様）。
   const [edgeShape, setEdgeShape] = useState<IssueEdgeShape>('smoothstep');
   useEffect(() => {
@@ -961,7 +868,9 @@ function IssueTreeMindMap() {
     },
     [treeId],
   );
-  // レイアウトの間隔係数（「広げる/狭める」）。X_GAP / MIND_ROW_H に乗算。既定1.0。
+  // 描画されたカードの実際の高さ。自動レイアウトで重ならないように使う。
+  const [cardHeights, setCardHeights] = useState<ReadonlyMap<string, number>>(new Map());
+  // レイアウトの間隔係数（「広げる/狭める」）。既定1.0。
   // 永続化フィールドが無いためセッション内のみ。変更すると computeLayout を再適用する。
   const [spacing, setSpacing] = useState<number>(SPACING_DEFAULT);
 
@@ -1413,17 +1322,22 @@ function IssueTreeMindMap() {
     [treeId, getHeaders],
   );
 
+  // 同じノードへの保存は、操作した順に1件ずつ送る
+  const [runInOrder] = useState(createKeyedQueue);
+
   const patchNode = useCallback(
     async (nodeId: string, body: Record<string, unknown>) => {
       if (!canEdit) return;
       setBusy(true);
       setActionError(null);
       try {
-        const res = await fetch(`${API_URL}/api/issue-trees/${treeId}/nodes/${nodeId}`, {
-          method: 'PUT',
-          headers: getHeaders(),
-          body: JSON.stringify(body),
-        });
+        const res = await runInOrder(nodeId, () =>
+          fetch(`${API_URL}/api/issue-trees/${treeId}/nodes/${nodeId}`, {
+            method: 'PUT',
+            headers: getHeaders(),
+            body: JSON.stringify(body),
+          }),
+        );
         if (!res.ok) throw new Error('ノードの更新に失敗しました');
         await fetchTree();
       } catch (err) {
@@ -1432,7 +1346,7 @@ function IssueTreeMindMap() {
         setBusy(false);
       }
     },
-    [treeId, getHeaders, fetchTree, canEdit],
+    [treeId, getHeaders, fetchTree, canEdit, runInOrder],
   );
 
   const setVerification = useCallback(
@@ -1441,13 +1355,12 @@ function IssueTreeMindMap() {
       setBusy(true);
       setActionError(null);
       try {
-        const res = await fetch(
-          `${API_URL}/api/issue-trees/${treeId}/nodes/${nodeId}/verification`,
-          {
+        const res = await runInOrder(nodeId, () =>
+          fetch(`${API_URL}/api/issue-trees/${treeId}/nodes/${nodeId}/verification`, {
             method: 'PUT',
             headers: getHeaders(),
             body: JSON.stringify({ verification }),
-          },
+          }),
         );
         if (!res.ok) throw new Error('検証状態の更新に失敗しました');
         await fetchTree();
@@ -1457,7 +1370,7 @@ function IssueTreeMindMap() {
         setBusy(false);
       }
     },
-    [treeId, getHeaders, fetchTree, canEdit],
+    [treeId, getHeaders, fetchTree, canEdit, runInOrder],
   );
 
   const deleteNode = useCallback(
@@ -1571,66 +1484,28 @@ function IssueTreeMindMap() {
   }, [tree, name, treeId, getHeaders, fetchTree, canEdit]);
 
   // ===========================================
-  // markdown 取り込み（作成時のみ・親→子順に POST）
+  // markdown 取り込み（全件まとめて保存。失敗したら1件も追加されない）
   // ===========================================
-
-  const verifyToKind = (v: Verification, r: Recommendation): IssueNodeKind => {
-    if (r !== 'NA') return 'COUNTERMEASURE';
-    return 'CAUSE';
-  };
 
   const handleImport = useCallback(async () => {
     if (!tree) return;
     setImporting(true);
     setImportError(null);
     try {
-      const headers = getHeaders();
       const parsed = parseIssueMarkdown(importText);
-      const flat = flattenIssueTree(parsed.nodes);
-      const createdIds: string[] = [];
-
-      for (let i = 0; i < flat.length; i++) {
-        const { node, order, parentIndex } = flat[i];
-        const parentId = parentIndex !== null ? createdIds[parentIndex] : null;
-        const legacyType = legacyTreeTypeForPattern(pattern);
-        const kind =
-          legacyType === 'SOLUTION'
-            ? verifyToKind(node.verification, node.recommendation)
-            : node.recommendation !== 'NA'
-              ? 'COUNTERMEASURE'
-              : parentId === null
-                ? 'ISSUE'
-                : 'CAUSE';
-
-        const body = {
-          label: node.label || '（無題）',
-          parentId,
-          order,
-          kind,
-          verification: node.verification,
-          recommendation: node.recommendation,
-          evidence: node.evidence ?? null,
-          metadata: { links: node.links },
-        };
-
-        const res = await fetch(`${API_URL}/api/issue-trees/${treeId}/nodes`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(body),
-        });
-        if (!res.ok) throw new Error('ノードの作成に失敗しました');
-        const created: BackendNode = await res.json();
-        createdIds[i] = created.id;
+      const nodes = toImportNodes(parsed.nodes);
+      if (nodes.length === 0) {
+        throw new Error('取り込める項目がありません。「- 」で始まる行を入力してください');
       }
-
-      // ルートの問いも反映（あれば）
-      if (parsed.title && parsed.title !== (tree.rootQuestion ?? '')) {
-        await fetch(`${API_URL}/api/issue-trees/${treeId}`, {
-          method: 'PUT',
-          headers,
-          body: JSON.stringify({ rootQuestion: parsed.title }),
-        });
-      }
+      // ルートの問いも同時に反映（あれば）
+      const rootQuestion =
+        parsed.title && parsed.title !== (tree.rootQuestion ?? '') ? parsed.title : undefined;
+      const res = await fetch(`${API_URL}/api/issue-trees/${treeId}/import`, {
+        method: 'POST',
+        headers: getHeaders(),
+        body: JSON.stringify({ nodes, rootQuestion }),
+      });
+      if (!res.ok) throw new Error('取り込みに失敗しました（項目は追加されていません）');
 
       setImportOpen(false);
       setImportText('');
@@ -1640,7 +1515,7 @@ function IssueTreeMindMap() {
     } finally {
       setImporting(false);
     }
-  }, [tree, treeId, importText, getHeaders, fetchTree, pattern]);
+  }, [tree, treeId, importText, getHeaders, fetchTree]);
 
   // ===========================================
   // React Flow ノード / エッジ生成
@@ -1675,12 +1550,11 @@ function IssueTreeMindMap() {
       if (!childrenMap.has(n.id)) childrenMap.set(n.id, []);
     }
 
-    const layout = computeLayout(layoutRootId, childrenMap, spacing);
+    const layout = computeTreeLayout(layoutRootId, childrenMap, cardHeights, spacing);
 
     // 発散→収束（spec C）: 配下の RESULT/検証結果(○×△) を各ノードへロールアップ集約。
     // RESULT ノード自身の verification を種に、子の集約を足し上げてバッジを作る。
-    const nodeById = new Map(backendNodes.map((n) => [n.id, n]));
-    const rollupByNode = computeRollups(backendNodes, childrenMap, nodeById);
+    const rollupByNode = computeRollups(backendNodes, childrenMap);
 
     // 打ち手の「採用」連動グレーアウト: 同じ親配下の打ち手系兄弟に ADOPT があれば、
     // ADOPT でない兄弟を淡色にする（淡色対象ノードID集合）。
@@ -1689,7 +1563,7 @@ function IssueTreeMindMap() {
     const baseData = {
       pattern,
       rootQuestion,
-      onSelect: setSelectedId,
+      onSelect: selectNode,
       onAddChild: addChild,
       onIdeate: openIdeate,
       onAiSuggest: openAiSuggest,
@@ -1719,9 +1593,9 @@ function IssueTreeMindMap() {
     }
 
     for (const n of backendNodes) {
-      // 位置 = 保存済み(metadata.x/y が数値)優先、無ければ computeLayout の座標。
+      // 位置 = 保存済み(metadata.x/y が数値)優先、無ければ自動レイアウトの座標。
       // ドラッグ確定で metadata.x/y を保存するので、再フェッチ後もここで一致し戻らない。
-      const computed = layout.get(n.id) ?? { x: n.depth * X_GAP * spacing, y: 0 };
+      const computed = layout.get(n.id) ?? { x: 0, y: 0 };
       const savedX = n.metadata?.x;
       const savedY = n.metadata?.y;
       const position =
@@ -1779,6 +1653,7 @@ function IssueTreeMindMap() {
     selectedEdgeId,
     edgeShape,
     spacing,
+    cardHeights,
     tasksByNode,
     addChild,
     openIdeate,
@@ -1791,10 +1666,35 @@ function IssueTreeMindMap() {
   // 自由配置: 制御モードの React Flow はドラッグで位置を動かすのに onNodesChange が要る。
   // 決定的レイアウト(rfNodes)を初期値にした内部 state を持ち、ドラッグ中の位置変更を反映する。
   // rfNodes が再計算されたら(再フェッチ・選択変更など)正規位置へ同期し直す。
-  const [dragNodes, setDragNodes, onNodesChange] = useNodesState(rfNodes);
+  const [dragNodes, setDragNodes, applyNodesChange] = useNodesState(rfNodes);
+  const onNodesChange = useCallback(
+    (changes: NodeChange[]) => {
+      applyNodesChange(changes);
+      setCardHeights((previous) => {
+        const next = new Map(previous);
+        for (const change of changes) {
+          if (change.type === 'dimensions' && change.dimensions) next.set(change.id, change.dimensions.height);
+        }
+        const same = next.size === previous.size && Array.from(next).every(([id, h]) => previous.get(id) === h);
+        return same ? previous : next;
+      });
+    },
+    [applyNodesChange],
+  );
   useEffect(() => {
     setDragNodes(rfNodes);
   }, [rfNodes, setDragNodes]);
+
+  // カードの高さが分かると配置が変わるので、開いた直後に一度だけ全体が入るように合わせ直す。
+  const fittedToCards = useRef(false);
+  useEffect(() => {
+    if (fittedToCards.current || rfNodes.length === 0 || cardHeights.size < rfNodes.length) return;
+    const timer = setTimeout(() => {
+      fittedToCards.current = true;
+      fitView({ padding: 0.1 });
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [cardHeights, rfNodes, fitView]);
 
   // ドラッグ確定で位置を保存。複数選択を一気に動かした場合は **動かした全ノード** を保存する
   // （単一ノードだけ保存されるバグ修正）。実ノードのみ metadata に { ...既存, x, y } を merge。
@@ -1868,7 +1768,7 @@ function IssueTreeMindMap() {
 
   // 「広げる / 狭める」: 間隔係数 spacing を増減し、手動配置を消して自動レイアウトを再適用。
   // spacing は SPACING_MIN〜SPACING_MAX にクランプ（重ならない範囲）。
-  // computeLayout(spacing) は rfNodes useMemo で再計算され、保存位置が無いノードに反映される。
+  // computeTreeLayout(spacing) は rfNodes useMemo で再計算され、保存位置が無いノードに反映される。
   const changeSpacing = useCallback(
     (delta: number) => {
       // 更新関数は純粋に保ち、副作用(保存位置クリア)は外で実行（StrictMode 二重起動対策）。
@@ -1991,7 +1891,8 @@ function IssueTreeMindMap() {
                 onChange={(e) => setName(e.target.value)}
                 onBlur={saveName}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') saveName();
+                  // 日本語入力の変換確定の Enter では保存しない
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) saveName();
                 }}
                 autoFocus
                 className="h-9 w-72 border-gray-300 bg-white text-lg font-bold"
@@ -2021,7 +1922,7 @@ function IssueTreeMindMap() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {busy && <Loader2 className="h-4 w-4 animate-spin text-gray-400" />}
           <div ref={howToRef}>
             <HowToPanel
@@ -2065,7 +1966,7 @@ function IssueTreeMindMap() {
             size="sm"
             canEdit={canEdit}
             withModeChoice={false}
-            importHint="選択した JSON でこのイシューツリーのノードを丸ごと置き換えます。既存ノードは全削除され、localId 参照で作り直されます（depth は親子関係から自動再計算）。注意: 他ツリーの確定ノードを指す根本原因リンク（rootCauseLocalId に他ツリーの DB id を入れたもの）は原値のまま保持されますが、このツリー内 localId は新しい id に振り直されます。get→PUT のラウンドトリップ以外でノードを差し替えると、このツリーを参照していた外部リンクが切れることがあります。"
+            importHint="選択した JSON の内容で、この課題ツリーのカードを置き換えます。このツリーから書き出した JSON なら、残っているカードは同じものとして更新され、タスクなどの紐づけは保たれます。JSON に無いカードは削除されます。"
             getExport={() => entityJsonIo.exportIssueTree(treeId)}
             onImport={(parsed) =>
               entityJsonIo.importIssueTree(treeId, parsed as EntityBundle)
@@ -2088,7 +1989,7 @@ function IssueTreeMindMap() {
             整形
           </Button>
           {/* 距離を空ける / 狭める: 間隔係数 spacing を増減して自動レイアウトを再適用 */}
-          <div className="flex items-center rounded-md border border-gray-200">
+          <div className="flex shrink-0 items-center whitespace-nowrap rounded-md border border-gray-200">
             <button
               type="button"
               onClick={narrowLayout}
@@ -2194,10 +2095,9 @@ function IssueTreeMindMap() {
               onSelectionDragStop={handleSelectionDragStop}
               nodeTypes={nodeTypes}
               edgeTypes={edgeTypes}
-              onPaneClick={() => {
-                setSelectedId(null);
-                setSelectedEdgeId(null);
-              }}
+              onPaneClick={() => selectNode(null)}
+              onNodeDragStart={() => setSelectedEdgeId(null)}
+              onSelectionStart={() => setSelectedEdgeId(null)}
               onEdgeClick={(_, edge) => setSelectedEdgeId(edge.id)}
               fitView
               fitViewOptions={{ padding: 0.2 }}
@@ -2268,6 +2168,7 @@ function IssueTreeMindMap() {
             onLoadTasks={refreshNodeTasks}
             onCreateTask={createTaskForNode}
             onClose={() => setSelectedId(null)}
+            projectId={projectId}
             onPatch={patchNode}
             onSetVerification={setVerification}
             onIdeate={openIdeate}
@@ -2379,6 +2280,7 @@ function NodeEditPanel({
   onLoadTasks,
   onCreateTask,
   onClose,
+  projectId,
   onPatch,
   onSetVerification,
   onIdeate,
@@ -2397,6 +2299,7 @@ function NodeEditPanel({
   onLoadTasks: (nodeId: string) => void;
   onCreateTask: (node: BackendNode) => void;
   onClose: () => void;
+  projectId: string;
   onPatch: (nodeId: string, body: Record<string, unknown>) => void;
   onSetVerification: (nodeId: string, verification: Verification) => void;
   onIdeate: (nodeId: string | null) => void;
@@ -2654,7 +2557,7 @@ function NodeEditPanel({
                   return (
                     <li key={t.id}>
                       <Link
-                        href={`../../tasks/${t.id}`}
+                        href={`/dashboard/projects/${projectId}/tasks/${t.id}`}
                         className="group flex items-center gap-1.5 rounded border border-gray-200 bg-white px-2 py-1.5 text-[11px] hover:border-blue-300 hover:bg-blue-50/40"
                       >
                         <span
@@ -2695,7 +2598,7 @@ function NodeEditPanel({
             </Button>
             {linkedTasks.length > 0 && (
               <Link
-                href={`../../tasks?issueNodeId=${node.id}`}
+                href={`/dashboard/projects/${projectId}/tasks?issueNodeId=${node.id}`}
                 className="mt-1.5 block text-center text-[11px] text-blue-600 hover:underline"
               >
                 タスク一覧で開く

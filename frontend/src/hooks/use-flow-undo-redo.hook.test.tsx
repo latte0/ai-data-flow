@@ -123,4 +123,25 @@ describe('useFlowUndoRedo（フック挙動）', () => {
     expect(node).toHaveProperty('width', null);
     expect(node).toHaveProperty('height', null);
   });
+
+  it('捕捉のあとに付けた添付も、そのノードの削除を取り消すと戻す', async () => {
+    const { hook } = await setup();
+    const refs = {
+      attachments: [{ attachmentId: 'a1', order: 0, caption: null }],
+      knowledgeNodeIds: [],
+      crudMappingIds: [],
+      inboundLinkIds: [],
+    };
+    const withAttachment = flowOf(['A', 'B']);
+    withAttachment.nodes[1] = { ...withAttachment.nodes[1], restoreRefs: refs };
+    hook.rerender({ flowData: withAttachment }); // 添付した（Undo の 1 手にはならない）
+    hook.rerender({ flowData: flowOf(['A']) }); // B を削除
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+      hook.result.current.undo();
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(restoreCalls()).toHaveLength(1);
+    expect(restoreCalls()[0].body.nodes[1]).toMatchObject({ label: 'B', restoreRefs: refs });
+  });
 });

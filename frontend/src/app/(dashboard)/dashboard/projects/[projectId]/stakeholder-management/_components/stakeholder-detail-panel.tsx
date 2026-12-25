@@ -40,6 +40,7 @@ import {
   scoreBandBadgeClasses,
   scoreBand,
   lifecycleMeta,
+  riskLifecycle,
   type Risk,
 } from '@/lib/risks';
 import { systemApi, type SubProjectMaster, type SystemMaster } from '@/lib/masters';
@@ -362,7 +363,7 @@ export function StakeholderDetailPanel({
               <ul className="space-y-1.5">
                 {ownedRisks.map((r) => {
                   const score = riskScore(r.probabilityScore, r.impactScore);
-                  const lc = lifecycleMeta(r.lifecycle);
+                  const lc = lifecycleMeta(riskLifecycle(r));
                   return (
                     <li key={r.id}>
                       <Link

@@ -104,16 +104,17 @@ import { uploadProjectFile } from '@/lib/upload';
 import { ImageElementNode } from '@/components/diagram/ImageElementNode';
 import { NodeInspectorPanel } from '@/components/diagram/NodeInspectorPanel';
 import { firstImageFile } from '@/components/diagram/diagram-drop';
+import { toast } from '@/components/ui/use-toast';
+import { NODE_H, NODE_W, edgeSides } from './dfd-edge-sides';
+
+/** 図を画面に収めるときの余白。上は操作ボタン、下は凡例に図が隠れない広さにする。 */
+const FIT_PADDING = { top: '80px', right: '24px', bottom: '40px', left: '24px' } as const;
 
 // 色（navy / blue / emerald / slate）
 const NAVY = '#050f3e';
 const BLUE = '#2563eb';
 const EMERALD = '#10b981';
 const SLATE = '#475569';
-
-// ノードの描画サイズ（自由配置のシード/保存と一致させる）
-const NODE_W = 168;
-const NODE_H = 76;
 
 export interface DfdCanvasProps {
   diagram: DfdDiagram;
@@ -840,6 +841,31 @@ function fmtDate(iso: string | null): string {
   return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
 }
 
+function reportFailure(err: unknown, title: string) {
+  toast({ variant: 'destructive', title, description: err instanceof Error ? err.message : undefined });
+}
+
+/** 保存コールバックが失敗したら、理由をトーストで知らせるようにする。 */
+function useReported<A extends unknown[]>(
+  save: ((...args: A) => void | Promise<void>) | undefined,
+): ((...args: A) => Promise<void>) | undefined {
+  return useMemo(
+    () =>
+      save &&
+      (async (...args: A) => {
+        try {
+          await save(...args);
+        } catch (err) {
+          reportFailure(err, 'DFDの変更を保存できませんでした');
+        }
+      }),
+    [save],
+  );
+}
+
+// 描画のたびに新しい配列を既定値にすると、ノードの再計算と再描画が止まらなくなる
+const NO_DATA_OBJECTS: DataObjectDto[] = [];
+
 function DfdCanvasInner(props: DfdCanvasProps) {
   const { diagram } = props;
   const { fitView, screenToFlowPosition, getNodes } = useReactFlow();
@@ -894,7 +920,7 @@ function DfdCanvasInner(props: DfdCanvasProps) {
 
   // 全画面切替の前後でビューを合わせ直す（拡大/縮小どちらでも fitView）。
   useEffect(() => {
-    const t = setTimeout(() => fitView({ padding: 0.25, duration: 300 }), 120);
+    const t = setTimeout(() => fitView({ padding: FIT_PADDING, duration: 300 }), 120);
     return () => clearTimeout(t);
   }, [isFullscreen, fitView]);
 
@@ -930,10 +956,24 @@ function DfdCanvasInner(props: DfdCanvasProps) {
     e.dataTransfer.dropEffect = 'copy';
   }, []);
 
+  // 画像要素の変更は親を通さず保存する。閲覧専用（保存コールバック無し）では変更させない。
+  const canEditImages = !!props.onSavePositions;
+  const updateImage = useCallback((id: string, patch: Partial<DiagramElementDto>) => {
+    setImageElements((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+    diagramElementApi.patch(id, patch).catch((err) => reportFailure(err, '画像の保存に失敗しました'));
+  }, []);
+  const deleteImage = useCallback((id: string) => {
+    if (!window.confirm('この画像を削除しますか？')) return;
+    diagramElementApi
+      .remove(id)
+      .then(() => setImageElements((prev) => prev.filter((x) => x.id !== id)))
+      .catch((err) => reportFailure(err, '画像の削除に失敗しました'));
+  }, []);
+
   const onDrop = useCallback(async (e: React.DragEvent) => {
     e.preventDefault();
     const file = firstImageFile(Array.from(e.dataTransfer.files));
-    if (!file) return;
+    if (!file || !canEditImages) return;
     const pos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
     try {
       const att = await uploadProjectFile(projectId, file);
@@ -948,10 +988,10 @@ function DfdCanvasInner(props: DfdCanvasProps) {
         height: 150,
       });
       setImageElements((prev) => [...prev, created]);
-    } catch {
-      /* 作成失敗は致命ではない */
+    } catch (err) {
+      reportFailure(err, '画像の追加に失敗しました');
     }
-  }, [projectId, diagramId, screenToFlowPosition]);
+  }, [projectId, diagramId, screenToFlowPosition, canEditImages]);
 
   // FUNCTION の採番を反映（既存 number は保持）
   const numberedNodes = useMemo(() => assignFunctionNumbers(diagram.nodes, 1), [diagram.nodes]);
@@ -962,7 +1002,7 @@ function DfdCanvasInner(props: DfdCanvasProps) {
   );
 
   // オブジェクト（共通マスタ）。DATA_STORE のバッジ表示・紐づけセレクタに使う。
-  const dataObjects = props.dataObjects ?? [];
+  const dataObjects = props.dataObjects ?? NO_DATA_OBJECTS;
   const dataObjectById = useMemo(
     () => new Map(dataObjects.map((o) => [o.id, o] as const)),
     [dataObjects],
@@ -1071,21 +1111,26 @@ function DfdCanvasInner(props: DfdCanvasProps) {
         width: e.width ?? 200,
         height: e.height ?? 150,
         style: { width: e.width ?? 200, height: e.height ?? 150 },
-        draggable: true,
+        draggable: canEditImages,
         selectable: true,
         connectable: false,
         zIndex: 4,
         data: {
           url: nodeAttachmentApi.fileUrl(e.attachmentId!),
-          onResizeEnd: (id: string, size: { width: number; height: number }) => {
-            void diagramElementApi.patch(id, { width: size.width, height: size.height });
-            setImageElements((prev) =>
-              prev.map((x) => (x.id === id ? { ...x, width: size.width, height: size.height } : x)),
-            );
-          },
+          onResizeEnd: canEditImages
+            ? (id: string, size: { width: number; height: number; x?: number; y?: number }) =>
+                updateImage(id, {
+                  width: size.width,
+                  height: size.height,
+                  // 上端/左端で広げたときは左上も動く
+                  positionX: size.x ?? e.positionX,
+                  positionY: size.y ?? e.positionY,
+                })
+            : undefined,
+          onDelete: canEditImages ? deleteImage : undefined,
         },
       } as Node)),
-    [imageElements],
+    [imageElements, canEditImages, updateImage, deleteImage],
   );
 
   const allRfNodes = useMemo(
@@ -1098,18 +1143,21 @@ function DfdCanvasInner(props: DfdCanvasProps) {
     setDragNodes(allRfNodes);
   }, [allRfNodes, setDragNodes]);
 
+  const nodeById = useMemo(() => new Map(diagram.nodes.map((n) => [n.id, n] as const)), [diagram.nodes]);
   const rfEdges: Edge[] = useMemo(
     () =>
       diagram.flows.map((f) => {
+        const from = nodeById.get(f.sourceNodeId);
+        const to = nodeById.get(f.targetNodeId);
+        const sides = from && to ? edgeSides(f, from, to) : null;
         const it = f.informationTypeId ? informationTypeById.get(f.informationTypeId) : undefined;
         return {
           id: f.id,
           source: f.sourceNodeId,
           target: f.targetNodeId,
-          // 保存された接続側（辺）を描画に反映する。未保存(null/undefined)なら
-          // React Flow が向き既定（Loose）でハンドルを自動選択する。
-          sourceHandle: f.sourceHandle ?? undefined,
-          targetHandle: f.targetHandle ?? undefined,
+          // 保存された接続側（辺）を描画に反映する。未保存ならノードの位置関係から選ぶ。
+          sourceHandle: sides?.source,
+          targetHandle: sides?.target,
           label: f.dataItem,
           type: 'dataflow',
           selected: f.id === selectedEdgeId,
@@ -1159,6 +1207,7 @@ function DfdCanvasInner(props: DfdCanvasProps) {
       }),
     [
       diagram.flows,
+      nodeById,
       selectedEdgeId,
       informationTypeById,
       // props 全体ではなく rfEdges が実際に読む特定コールバックのみに依存を絞る
@@ -1170,7 +1219,7 @@ function DfdCanvasInner(props: DfdCanvasProps) {
   );
 
   useEffect(() => {
-    const t = setTimeout(() => fitView({ padding: 0.25, duration: 300 }), 60);
+    const t = setTimeout(() => fitView({ padding: FIT_PADDING, duration: 300 }), 60);
     return () => clearTimeout(t);
   }, [fitView, diagram.id]);
 
@@ -1230,28 +1279,20 @@ function DfdCanvasInner(props: DfdCanvasProps) {
     [props],
   );
 
-  // ドラッグ停止 → 左上座標を保存
-  const handleNodeDragStop = useCallback(
-    (_evt: unknown, node: Node) => {
-      if (node.type === 'boundary') return;
-      // 画像要素ノードは DiagramElement API へ位置を保存する（DFD ノード系とは独立）。
-      if (node.type === 'imageElement') {
-        void diagramElementApi.patch(node.id, { positionX: node.position.x, positionY: node.position.y });
-        return;
+  // ドラッグ停止 → 一緒に動いたノードすべての左上座標を保存（複数選択のドラッグも含む）
+  const saveDragged = useCallback(
+    (moved: Node[]) => {
+      const positions: { id: string; positionX: number; positionY: number }[] = [];
+      for (const node of moved) {
+        const position = { positionX: node.position.x, positionY: node.position.y };
+        // 画像要素（DiagramElement）と注釈（DfdAnnotation）は、DFD ノードとは別の API に保存する。
+        if (node.type === 'imageElement') updateImage(node.id, position);
+        else if (node.type === 'annotation') void props.onUpdateAnnotation?.(node.id, position);
+        else if (node.type !== 'boundary') positions.push({ id: node.id, ...position });
       }
-      // 注釈ノード（付箋・メモ）は別系統。位置だけ DfdAnnotation API へ保存する。
-      if (node.type === 'annotation') {
-        void props.onUpdateAnnotation?.(node.id, {
-          positionX: node.position.x,
-          positionY: node.position.y,
-        });
-        return;
-      }
-      void props.onSavePositions?.([
-        { id: node.id, positionX: node.position.x, positionY: node.position.y },
-      ]);
+      if (positions.length > 0) void props.onSavePositions?.(positions);
     },
-    [props],
+    [props, updateImage],
   );
 
   // PNG 出力（図全体を高解像度で画像化）。
@@ -1442,7 +1483,7 @@ function DfdCanvasInner(props: DfdCanvasProps) {
           minZoom={0.2}
           maxZoom={2}
           fitView
-          fitViewOptions={{ padding: 0.25 }}
+          fitViewOptions={{ padding: FIT_PADDING }}
           // 2本指スクロール=パン（移動）。ズームはピンチ（zoomOnPinch 既定true）と +/- コントロールで。
           panOnScroll
           zoomOnScroll={false}
@@ -1455,14 +1496,15 @@ function DfdCanvasInner(props: DfdCanvasProps) {
           panActivationKeyCode={'Space'}
           selectionMode={SelectionMode.Partial}
           proOptions={{ hideAttribution: true }}
-          onNodeDragStop={handleNodeDragStop}
+          onNodeDragStop={(_, node, nodes) => saveDragged(nodes.length > 0 ? nodes : [node])}
+          onSelectionDragStop={(_, nodes) => saveDragged(nodes)}
           onPaneClick={() => { setSelectedEdgeId(null); setSelectedNodeId(null); setPanel(null); }}
           onEdgeClick={(_, edge) => { setSelectedEdgeId(edge.id); setSelectedNodeId(null); setPanel(null); }}
           onNodeClick={(_, node) => {
             if (node.type === 'boundary') return;
             // 注釈（付箋・メモ）は専用UI（インライン編集/✕/リサイズ）で完結。編集パネルは出さない。
             if (node.type === 'annotation') { setSelectedNodeId(null); setSelectedEdgeId(null); return; }
-            // 画像要素はドラッグ/リサイズのみ。インスペクタパネルは出さない。
+            // 画像要素はドラッグ/リサイズ/削除のみ。インスペクタパネルは出さない。
             if (node.type === 'imageElement') { setSelectedNodeId(null); setSelectedEdgeId(null); return; }
             // DFD ノード（function/external/datastore）はインスペクタパネルを開く。
             const label = (node.data as DfdNodeData)?.label ?? '';
@@ -1823,9 +1865,22 @@ function DfdCanvasInner(props: DfdCanvasProps) {
 }
 
 export function DfdCanvas(props: DfdCanvasProps) {
+  const callbacks = {
+    onUpdateNode: useReported(props.onUpdateNode),
+    onAddNode: useReported(props.onAddNode),
+    onDeleteNode: useReported(props.onDeleteNode),
+    onAddFlow: useReported(props.onAddFlow),
+    onUpdateFlow: useReported(props.onUpdateFlow),
+    onReconnectFlow: useReported(props.onReconnectFlow),
+    onDeleteFlow: useReported(props.onDeleteFlow),
+    onSavePositions: useReported(props.onSavePositions),
+    onAddAnnotation: useReported(props.onAddAnnotation),
+    onUpdateAnnotation: useReported(props.onUpdateAnnotation),
+    onDeleteAnnotation: useReported(props.onDeleteAnnotation),
+  };
   return (
     <ReactFlowProvider>
-      <DfdCanvasInner {...props} />
+      <DfdCanvasInner {...props} {...callbacks} />
     </ReactFlowProvider>
   );
 }

@@ -30,6 +30,7 @@ import { HelpTooltip } from '@/components/ui/help-tooltip';
 import { HowToPanel } from '@/components/ui/how-to-panel';
 import { useKeyboardShortcuts } from '@/hooks/use-keyboard-shortcuts';
 import { systemApi, type SystemMaster } from '@/lib/masters';
+import { useNotifyingRequest } from '@/hooks/use-notifying-request';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
@@ -60,6 +61,7 @@ export default function ProjectRolesPage() {
   const params = useParams();
   const projectId = params.projectId as string;
   const { canEdit } = useReadOnly();
+  const request = useNotifyingRequest();
 
   const [roles, setRoles] = useState<RoleData[]>([]);
   // 共通マスタのシステム一覧（type=SYSTEM のロールに紐付ける）。
@@ -124,29 +126,19 @@ export default function ProjectRolesPage() {
   const handleCreateRole = async () => {
     if (!newRole.name) return;
 
-    try {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/roles`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          projectId,
-          name: newRole.name,
-          type: newRole.type,
-          description: newRole.description || null,
-          color: newRole.color,
-          // システム種別のときだけ紐付けを送る（未選択は null）。
-          systemId: newRole.type === 'SYSTEM' ? newRole.systemId || null : null,
-        }),
-      });
-      if (res.ok) {
-        await fetchRoles();
-        setIsCreateDialogOpen(false);
-        setNewRole({ name: '', type: 'HUMAN', description: '', color: '#3B82F6', systemId: '' });
-      }
-    } catch (err) {
-      console.error('Failed to create role:', err);
-    }
+    const created = await request('ロールを追加できませんでした', 'roles', 'POST', {
+      projectId,
+      name: newRole.name,
+      type: newRole.type,
+      description: newRole.description || null,
+      color: newRole.color,
+      // システム種別のときだけ紐付けを送る（未選択は null）。
+      systemId: newRole.type === 'SYSTEM' ? newRole.systemId || null : null,
+    });
+    if (!created) return;
+    await fetchRoles();
+    setIsCreateDialogOpen(false);
+    setNewRole({ name: '', type: 'HUMAN', description: '', color: '#3B82F6', systemId: '' });
   };
 
   // 編集ダイアログを開き、対象ロールの値をフォームに展開する。
@@ -164,44 +156,22 @@ export default function ProjectRolesPage() {
   const handleUpdateRole = async () => {
     if (!editingRole || !editForm.name) return;
 
-    try {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/roles/${editingRole.id}`, {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({
-          name: editForm.name,
-          type: editForm.type,
-          description: editForm.description || null,
-          color: editForm.color,
-          // システム種別のときだけ紐付けを送る（未選択は null で解除）。
-          systemId: editForm.type === 'SYSTEM' ? editForm.systemId || null : null,
-        }),
-      });
-      if (res.ok) {
-        await fetchRoles();
-        setEditingRole(null);
-      }
-    } catch (err) {
-      console.error('Failed to update role:', err);
-    }
+    const updated = await request('ロールを保存できませんでした', `roles/${editingRole.id}`, 'PATCH', {
+      name: editForm.name,
+      type: editForm.type,
+      description: editForm.description || null,
+      color: editForm.color,
+      // システム種別のときだけ紐付けを送る（未選択は null で解除）。
+      systemId: editForm.type === 'SYSTEM' ? editForm.systemId || null : null,
+    });
+    if (!updated) return;
+    await fetchRoles();
+    setEditingRole(null);
   };
 
   const handleDeleteRole = async (id: string) => {
     if (!confirm('このロールを削除しますか？')) return;
-
-    try {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/roles/${id}`, {
-        method: 'DELETE',
-        headers,
-      });
-      if (res.ok) {
-        await fetchRoles();
-      }
-    } catch (err) {
-      console.error('Failed to delete role:', err);
-    }
+    if (await request('ロールを削除できませんでした', `roles/${id}`, 'DELETE')) await fetchRoles();
   };
 
   const colorOptions = [

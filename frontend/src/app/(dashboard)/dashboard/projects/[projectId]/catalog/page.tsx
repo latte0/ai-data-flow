@@ -34,6 +34,10 @@ import { InformationTypePicker } from '@/components/masters/InformationTypePicke
 import { dataObjectApi, type DataObjectDto } from '@/lib/data-objects';
 import { useReadOnly } from '@/components/read-only-context';
 import { EditGate } from '@/components/edit-gate';
+import { useToast } from '@/components/ui/use-toast';
+import { useNotifyingRequest } from '@/hooks/use-notifying-request';
+import { responseMessage } from '@/lib/response-message';
+import { readFileAsText } from '@/lib/text-encoding';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
@@ -71,6 +75,8 @@ export default function ProjectCatalogPage() {
   const params = useParams();
   const projectId = params.projectId as string;
   const { canEdit } = useReadOnly();
+  const { toast } = useToast();
+  const request = useNotifyingRequest();
 
   const [tables, setTables] = useState<TableData[]>([]);
   // INPUT/OUTPUT（情報種別）一覧。テーブルごとの紐付け select で使う。
@@ -127,21 +133,24 @@ export default function ProjectCatalogPage() {
     return headers;
   }, []);
 
+  // スピナーは初回だけ（取り込み後の再取得で、結果を表示中のダイアログごと消さない）
   const fetchTables = useCallback(async () => {
-    setLoading(true);
     try {
       const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/tables/project/${projectId}`, { headers });
-      if (res.ok) {
-        const data = await res.json();
-        setTables(data);
-      }
+      const res = await fetch(`${API_URL}/api/tables/project/${projectId}?include=columns`, { headers });
+      if (!res.ok) throw new Error(await responseMessage(res, 'もう一度お試しください。'));
+      const data: (TableData & { columns?: unknown[] })[] = await res.json();
+      setTables(data.map(({ columns, ...t }) => ({ ...t, columnsCount: columns?.length })));
     } catch (err) {
-      console.error('Failed to fetch tables:', err);
+      toast({
+        variant: 'destructive',
+        title: 'テーブル一覧を取得できませんでした',
+        description: err instanceof Error ? err.message : undefined,
+      });
     } finally {
       setLoading(false);
     }
-  }, [projectId, getHeaders]);
+  }, [projectId, getHeaders, toast]);
 
   const fetchDbConnections = useCallback(async () => {
     setDbLoading(true);
@@ -196,25 +205,17 @@ export default function ProjectCatalogPage() {
     async (tableId: string, value: string) => {
       const informationTypeId = value === '__none__' ? null : value;
       setSavingLinkId(tableId);
-      try {
-        const headers = getHeaders();
-        const res = await fetch(`${API_URL}/api/tables/${tableId}`, {
-          method: 'PUT',
-          headers,
-          body: JSON.stringify({ informationTypeId }),
-        });
-        if (res.ok) {
-          setTables((prev) =>
-            prev.map((t) => (t.id === tableId ? { ...t, informationTypeId } : t)),
-          );
-        }
-      } catch (err) {
-        console.error('Failed to update table information type:', err);
-      } finally {
-        setSavingLinkId(null);
+      const res = await request('INPUT/OUTPUT を紐づけられませんでした', `tables/${tableId}`, 'PUT', {
+        informationTypeId,
+      });
+      if (res) {
+        setTables((prev) =>
+          prev.map((t) => (t.id === tableId ? { ...t, informationTypeId } : t)),
+        );
       }
+      setSavingLinkId(null);
     },
-    [getHeaders],
+    [request],
   );
 
   // テーブルの「オブジェクト」紐付けを更新（PUT /tables/:tableId/data-object）。保存後にローカル state を更新。
@@ -231,12 +232,16 @@ export default function ProjectCatalogPage() {
           return next;
         });
       } catch (err) {
-        console.error('Failed to link table to data object:', err);
+        toast({
+          variant: 'destructive',
+          title: 'オブジェクトを紐づけられませんでした',
+          description: err instanceof Error ? err.message : undefined,
+        });
       } finally {
         setSavingObjectLinkId(null);
       }
     },
-    [],
+    [toast],
   );
 
   // キーボードショートカット
@@ -364,56 +369,37 @@ export default function ProjectCatalogPage() {
   // DB接続を削除
   const handleDeleteDbConnection = async (id: string) => {
     setDeletingDbId(id);
-    try {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/database-connections/${id}`, {
-        method: 'DELETE',
-        headers,
+    const res = await request('DB接続を削除できませんでした', `database-connections/${id}`, 'DELETE');
+    if (res) {
+      await fetchDbConnections();
+      setIntrospectResults((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
       });
-      if (res.ok) {
-        await fetchDbConnections();
-        setIntrospectResults((prev) => {
-          const next = { ...prev };
-          delete next[id];
-          return next;
-        });
-        setIntrospectErrors((prev) => {
-          const next = { ...prev };
-          delete next[id];
-          return next;
-        });
-      }
-    } catch (err) {
-      console.error('Failed to delete database connection:', err);
-    } finally {
-      setDeletingDbId(null);
+      setIntrospectErrors((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
     }
+    setDeletingDbId(null);
   };
 
   const handleCreateTable = async () => {
     if (!newTable.name) return;
 
-    try {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/tables`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          projectId,
-          name: newTable.name,
-          displayName: newTable.displayName || null,
-          description: newTable.description || null,
-          tags: [],
-        }),
-      });
-      if (res.ok) {
-        await fetchTables();
-        setIsCreateDialogOpen(false);
-        setNewTable({ name: '', displayName: '', description: '' });
-      }
-    } catch (err) {
-      console.error('Failed to create table:', err);
-    }
+    const res = await request('テーブルを作成できませんでした', 'tables', 'POST', {
+      projectId,
+      name: newTable.name,
+      displayName: newTable.displayName || null,
+      description: newTable.description || null,
+      tags: [],
+    });
+    if (!res) return;
+    setIsCreateDialogOpen(false);
+    setNewTable({ name: '', displayName: '', description: '' });
+    await fetchTables();
   };
 
   // CSVテンプレートをダウンロード
@@ -421,29 +407,29 @@ export default function ProjectCatalogPage() {
     try {
       const headers = getHeaders();
       const res = await fetch(`${API_URL}/api/tables/import/csv/template`, { headers });
-      if (res.ok) {
-        const data = await res.json();
-        const blob = new Blob([data.template], { type: 'text/csv;charset=utf-8;' });
-        const link = document.createElement('a');
-        link.href = URL.createObjectURL(blob);
-        link.download = 'data_catalog_template.csv';
-        link.click();
-      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      // BOM を付けないと Excel で日本語が文字化けする
+      const blob = new Blob(['\uFEFF' + data.template], { type: 'text/csv;charset=utf-8;' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = 'data_catalog_template.csv';
+      link.click();
     } catch (err) {
       console.error('Failed to download template:', err);
+      toast({ variant: 'destructive', title: 'テンプレートをダウンロードできませんでした' });
     }
   };
 
   // ファイル選択ハンドラー
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const content = event.target?.result as string;
-        setCsvContent(content);
-      };
-      reader.readAsText(file);
+    if (!file) return;
+    try {
+      // Excel が保存する Shift_JIS の CSV も読めるようにする
+      setCsvContent(await readFileAsText(file, 'auto'));
+    } catch {
+      toast({ variant: 'destructive', title: 'ファイルを読み込めませんでした' });
     }
   };
 
@@ -471,6 +457,13 @@ export default function ProjectCatalogPage() {
         if (result.success || result.tablesCreated > 0 || result.columnsCreated > 0) {
           await fetchTables();
         }
+      } else {
+        setImportResult({
+          success: false,
+          tablesCreated: 0,
+          columnsCreated: 0,
+          errors: [await responseMessage(res, 'インポートに失敗しました')],
+        });
       }
     } catch (err) {
       setImportResult({
@@ -682,7 +675,7 @@ export default function ProjectCatalogPage() {
                       ref={fileInputRef}
                       type="file"
                       accept=".csv"
-                      onChange={handleFileSelect}
+                      onChange={(e) => void handleFileSelect(e)}
                       className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
                     />
                   </div>
@@ -857,7 +850,7 @@ users,email,メールアドレス,STRING,メールアドレス,false,false,false
                   DB直結（複数）
                   <HelpTooltip text="既存DBに接続文字列で直接つなぎ、解析(introspect)で実テーブル定義をそのまま取り込む方法。実装済みのDBが正解なので最も正確ですが、稼働中DBへの接続情報が必要です。一方「スキーマから取り込み(AI)」はDDL/SQLテキストを貼るだけで、接続不要・設計段階でも使えます。" />
                 </CardTitle>
-                <p className="text-xs text-gray-500">接続文字列を登録し、解析(introspect)でスキーマを取り込みます（解析は現在 postgres に対応）</p>
+                <p className="text-xs text-gray-500">接続文字列を登録し、解析(introspect)でスキーマを取り込みます（解析は postgres / mysql に対応）</p>
               </div>
             </div>
             <Dialog open={isAddDbDialogOpen} onOpenChange={(open) => {

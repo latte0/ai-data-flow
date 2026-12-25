@@ -256,6 +256,26 @@ export function lifecycleMeta(raw: string | null | undefined): {
   };
 }
 
+/** 旧ステータス（STATUS_OPTIONS）→ ライフサイクル。 */
+const LIFECYCLE_BY_STATUS: Record<string, RiskLifecycle> = {
+  未対応: 'IDENTIFIED',
+  対応中: 'RESPONDING',
+  監視中: 'MONITORING',
+  解消: 'CLOSED',
+};
+
+/**
+ * リスクのライフサイクル。未設定の古いリスクは旧ステータスから読み替え、
+ * それも無ければ「特定」とみなす。純粋関数（テスト可能）。
+ */
+export function riskLifecycle(risk: Pick<Risk, 'lifecycle' | 'status'>): string {
+  return (
+    risk.lifecycle?.trim() ||
+    LIFECYCLE_BY_STATUS[(risk.status ?? '').trim()] ||
+    'IDENTIFIED'
+  );
+}
+
 /** 1-5 の整数スコアならその値、それ以外（未評価）は null。純粋関数。 */
 export function pickScore(raw: number | null | undefined): number | null {
   return raw != null && Number.isInteger(raw) && raw >= 1 && raw <= 5
@@ -363,11 +383,15 @@ export function classifyPriority(
   return 'other';
 }
 
-/** リスク一覧から優先度ごとの件数を集計する。純粋関数（テスト可能）。 */
+/**
+ * リスク一覧から優先度ごとの件数を集計する。純粋関数（テスト可能）。
+ * 確率×影響のスコアがあればその帯で、無ければ旧「優先度」（高・中・低）で数える。
+ */
 export function countByPriority(risks: Risk[]): PriorityCounts {
   const acc: PriorityCounts = { high: 0, mid: 0, low: 0, other: 0 };
   for (const r of risks) {
-    acc[classifyPriority(r.priority)] += 1;
+    const score = riskScore(r.probabilityScore, r.impactScore);
+    acc[score === null ? classifyPriority(r.priority) : scoreBand(score)] += 1;
   }
   return acc;
 }
@@ -388,6 +412,19 @@ export function suggestPriority(
   if (total >= 5) return '高';
   if (total >= 4) return '中';
   return '低';
+}
+
+/**
+ * 優先度の提案。画面で入力する確率×影響スコア（高=15+/中=5+/低）から導き、
+ * 未評価なら旧項目（高/中/低）を使う。純粋関数（テスト可能）。
+ */
+export function suggestRiskPriority(
+  risk: Pick<Risk, 'probabilityScore' | 'impactScore' | 'probability' | 'impact'>,
+): Level | '' {
+  const score = riskScore(risk.probabilityScore, risk.impactScore);
+  if (score == null) return suggestPriority(risk.probability, risk.impact);
+  const band = scoreBand(score);
+  return band === 'high' ? '高' : band === 'mid' ? '中' : '低';
 }
 
 /** 高/中/低 のいずれかに完全一致すればその値、それ以外は '' を返す。 */

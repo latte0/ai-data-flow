@@ -30,6 +30,8 @@ import {
   type SubProjectMaster,
 } from '@/lib/masters';
 import { SubProjectPicker } from '@/components/ui/sub-project-picker';
+import { useToast } from '@/components/ui/use-toast';
+import { useSyncedDraft } from '@/hooks/use-synced-draft';
 import {
   adoptionApi,
   listStakeholders,
@@ -85,8 +87,8 @@ export default function SystemsPage() {
   const [newKind, setNewKind] = useState<SystemKind>('TARGET');
   const [creating, setCreating] = useState(false);
 
+  // スピナーは初回だけ。保存のたびに一覧を消すと、編集中の行の入力が失われる
   const load = useCallback(async () => {
-    setLoading(true);
     setError(null);
     try {
       // 領域 select 用に領域一覧も同時取得（取得失敗してもシステム一覧は出す）
@@ -256,15 +258,21 @@ function SystemRow({
   adoption: AdoptionSummary | null;
   onChanged: () => Promise<void> | void;
 }) {
-  const [name, setName] = useState(system.name);
-  const [description, setDescription] = useState(system.description ?? '');
+  const { toast } = useToast();
+  // 親で再読込されると最新値に追従する（入力中の内容は残す）
+  const [name, setName] = useSyncedDraft(system.name);
+  const [description, setDescription] = useSyncedDraft(system.description ?? '');
   const [busy, setBusy] = useState(false);
 
-  // 親で再読込されると最新値に追従
-  useEffect(() => {
-    setName(system.name);
-    setDescription(system.description ?? '');
-  }, [system.name, system.description]);
+  const showError = useCallback(
+    (err: unknown, title: string) =>
+      toast({
+        variant: 'destructive',
+        title,
+        description: err instanceof Error ? err.message : undefined,
+      }),
+    [toast],
+  );
 
   const runUpdate = useCallback(
     async (patch: Parameters<typeof systemApi.update>[1]) => {
@@ -272,11 +280,13 @@ function SystemRow({
       try {
         await systemApi.update(system.id, patch);
         await onChanged();
+      } catch (err) {
+        showError(err, 'システムを保存できませんでした');
       } finally {
         setBusy(false);
       }
     },
-    [system.id, onChanged],
+    [system.id, onChanged, showError],
   );
 
   const handleSaveName = useCallback(async () => {
@@ -286,7 +296,7 @@ function SystemRow({
       return;
     }
     await runUpdate({ name: v });
-  }, [name, system.name, runUpdate]);
+  }, [name, system.name, runUpdate, setName]);
 
   const handleSaveDescription = useCallback(async () => {
     const v = description.trim();
@@ -301,10 +311,12 @@ function SystemRow({
     try {
       await systemApi.delete(system.id);
       await onChanged();
+    } catch (err) {
+      showError(err, 'システムを削除できませんでした');
     } finally {
       setBusy(false);
     }
-  }, [system.id, system.name, onChanged]);
+  }, [system.id, system.name, onChanged, showError]);
 
   return (
     <li className="px-3 py-2.5">
@@ -321,8 +333,7 @@ function SystemRow({
               (e.target as HTMLInputElement).blur();
             }
           }}
-          disabled={busy}
-          className="flex-1 rounded border border-transparent px-2 py-1 text-sm font-medium text-gray-800 hover:border-gray-200 focus:border-blue-400 focus:outline-none focus:ring-1 focus:ring-blue-400 disabled:opacity-50"
+          className="flex-1 rounded border border-transparent px-2 py-1 text-sm font-medium text-gray-800 hover:border-gray-200 focus:border-blue-400 focus:outline-none focus:ring-1 focus:ring-blue-400"
         />
 
         {/* 導入サマリ（TARGET のみ。定着+本稼働 n / 全 m 人） */}
@@ -398,9 +409,8 @@ function SystemRow({
               (e.target as HTMLInputElement).blur();
             }
           }}
-          disabled={busy}
           placeholder="説明（任意）"
-          className="w-full rounded border border-transparent px-2 py-1 text-xs text-gray-600 hover:border-gray-200 focus:border-blue-400 focus:outline-none focus:ring-1 focus:ring-blue-400 disabled:opacity-50"
+          className="w-full rounded border border-transparent px-2 py-1 text-xs text-gray-600 hover:border-gray-200 focus:border-blue-400 focus:outline-none focus:ring-1 focus:ring-blue-400"
         />
       </div>
     </li>

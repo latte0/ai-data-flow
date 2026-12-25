@@ -61,7 +61,7 @@ export interface Job {
   updatedAt: string;
   startedAt: string | null;
   finishedAt: string | null;
-  /** payload は一覧/取得で返るが本文では基本未使用。 */
+  /** ジョブの入力。管理者向けの batch-jobs だけが返す。 */
   payload?: Record<string, unknown> | null;
   /** 試行ごとの履歴（batch-jobs / getJob で同梱）。一覧 API では未同梱のことがある。 */
   attemptRecords?: JobAttempt[];
@@ -111,6 +111,19 @@ function headers(): Record<string, string> {
   return h;
 }
 
+/**
+ * API エラー。HTTP ステータスを保持し、403（管理者でない）等を呼び出し側で判別できる。
+ */
+export class JobApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+    this.name = 'JobApiError';
+  }
+}
+
 /** バックエンドの分かりやすいエラーメッセージを優先して投げる。 */
 async function throwApiError(res: Response, fallback: string): Promise<never> {
   let msg = fallback;
@@ -124,7 +137,7 @@ async function throwApiError(res: Response, fallback: string): Promise<never> {
   } catch {
     /* JSON でなければ既定メッセージ */
   }
-  throw new Error(msg);
+  throw new JobApiError(msg, res.status);
 }
 
 // ========== API ==========
@@ -159,19 +172,6 @@ export async function getJob(id: string): Promise<Job> {
     await throwApiError(res, 'ジョブの取得に失敗しました');
   }
   return res.json();
-}
-
-/**
- * API エラー。HTTP ステータスを保持し、403（管理者でない）等を呼び出し側で判別できる。
- */
-export class JobApiError extends Error {
-  constructor(
-    message: string,
-    public readonly status: number,
-  ) {
-    super(message);
-    this.name = 'JobApiError';
-  }
 }
 
 /**
@@ -265,6 +265,20 @@ export async function resumeJob(
   );
   if (!res.ok) await throwApiError(res, '親ジョブの再開に失敗しました');
   return res.json();
+}
+
+/**
+ * もう一度取得しても直らない失敗か（権限なし・存在しない・ログイン切れ等）。
+ * 408 / 429 とサーバー側の失敗・通信エラーは、待てば直り得る。
+ */
+export function isPermanentJobError(err: unknown): boolean {
+  return (
+    err instanceof JobApiError &&
+    err.status >= 400 &&
+    err.status < 500 &&
+    err.status !== 408 &&
+    err.status !== 429
+  );
 }
 
 /** 終端状態（これ以上ポーリング不要）か。 */

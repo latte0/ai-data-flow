@@ -20,6 +20,16 @@ import { useReadOnly } from '@/components/read-only-context';
 import { ManualButton } from '@/components/ui/manual-dialog';
 import { FeatureSectionIo } from '@/components/io/FeatureSectionIo';
 import { useKeyboardShortcuts } from '@/hooks/use-keyboard-shortcuts';
+import { useToast } from '@/components/ui/use-toast';
+import {
+  aggregateCrud,
+  planCellChange,
+  CRUD_OPS as OPS,
+  type CrudAgg as Agg,
+  type CrudOp as Op,
+  type CrudTable as Table,
+} from '@/lib/crud-matrix';
+import { responseMessage } from '@/lib/response-message';
 import {
   Dialog,
   DialogContent,
@@ -43,8 +53,6 @@ import {
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
-type Op = 'CREATE' | 'READ' | 'UPDATE' | 'DELETE';
-const OPS: Op[] = ['CREATE', 'READ', 'UPDATE', 'DELETE'];
 const OP_LETTER: Record<Op, string> = { CREATE: 'C', READ: 'R', UPDATE: 'U', DELETE: 'D' };
 const OP_LABEL: Record<Op, string> = { CREATE: '作成', READ: '参照', UPDATE: '更新', DELETE: '削除' };
 const OP_COLOR: Record<Op, string> = {
@@ -55,27 +63,7 @@ const OP_COLOR: Record<Op, string> = {
 };
 
 type Role = { id: string; name: string; type: string; color?: string; order: number };
-type Column = { id: string; name: string; crudMappings?: RawMapping[] };
-type Table = { id: string; name: string; displayName?: string; columns?: Column[] };
-type RawMapping = {
-  id: string;
-  operation: Op;
-  roleId: string;
-  flowId?: string | null;
-  flowNodeId?: string | null;
-  how?: string;
-};
 type Flow = { id: string; name: string; kind?: string };
-
-// 集計済みマッピング（テーブル粒度）
-type Agg = {
-  id: string;
-  tableId: string;
-  operation: Op;
-  roleId: string;
-  flowId: string | null;
-  how?: string;
-};
 
 type Mode = 'features' | 'permissions' | 'debug' | 'api-roles' | 'status-roles';
 
@@ -129,6 +117,14 @@ export default function CrudMatrixPage() {
   const params = useParams();
   const projectId = params.projectId as string;
   const { canEdit } = useReadOnly();
+  const { toast } = useToast();
+
+  // 失敗を画面に出す（握りつぶすと、保存できていないのに保存できたように見える）
+  const showError = useCallback(
+    (err: unknown, title: string) =>
+      toast({ title, description: err instanceof Error ? err.message : undefined, variant: 'destructive' }),
+    [toast],
+  );
 
   const [tables, setTables] = useState<Table[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
@@ -170,49 +166,30 @@ export default function CrudMatrixPage() {
   }, []);
 
   const fetchData = useCallback(async () => {
-    setLoading(true);
     try {
       const headers = getHeaders();
       const [tablesRes, rolesRes, flowsRes] = await Promise.all([
-        fetch(`${API_URL}/api/tables/project/${projectId}`, { headers }),
+        fetch(`${API_URL}/api/tables/project/${projectId}?include=columns`, { headers }),
         fetch(`${API_URL}/api/roles/project/${projectId}`, { headers }),
         fetch(`${API_URL}/api/business-flows/project/${projectId}/all`, { headers }),
       ]);
-      const tablesData: Table[] = tablesRes.ok ? await tablesRes.json() : [];
-      const rolesData: Role[] = rolesRes.ok ? await rolesRes.json() : [];
-      const flowsData: Flow[] = flowsRes.ok ? await flowsRes.json() : [];
-
-      // テーブル粒度に集計（同 table×op×role×flow をまとめる）
-      const map = new Map<string, Agg>();
-      for (const t of tablesData) {
-        for (const c of t.columns || []) {
-          for (const m of c.crudMappings || []) {
-            const flowId = m.flowId ?? null;
-            const key = `${t.id}:${m.operation}:${m.roleId}:${flowId ?? ''}`;
-            if (!map.has(key)) {
-              map.set(key, {
-                id: m.id,
-                tableId: t.id,
-                operation: m.operation,
-                roleId: m.roleId,
-                flowId,
-                how: m.how,
-              });
-            }
-          }
-        }
+      for (const res of [tablesRes, rolesRes, flowsRes]) {
+        if (!res.ok) throw new Error(await responseMessage(res, '時間をおいて、画面を開き直してください'));
       }
+      const tablesData: Table[] = await tablesRes.json();
+      const rolesData: Role[] = await rolesRes.json();
+      const flowsData: Flow[] = await flowsRes.json();
 
       setTables(tablesData);
       setRoles([...rolesData].sort((a, b) => a.order - b.order));
       setFlows(flowsData);
-      setAggs(Array.from(map.values()));
+      setAggs(aggregateCrud(tablesData));
     } catch (err) {
-      console.error('Failed to fetch CRUD data:', err);
+      showError(err, 'CRUD表を読み込めませんでした');
     } finally {
       setLoading(false);
     }
-  }, [projectId, getHeaders]);
+  }, [projectId, getHeaders, showError]);
 
   useEffect(() => {
     fetchData();
@@ -225,13 +202,14 @@ export default function CrudMatrixPage() {
       const res = await fetch(`${API_URL}/api/projects/${projectId}/api-endpoints`, {
         headers: getHeaders(),
       });
-      setApiEndpoints(res.ok ? await res.json() : []);
+      if (!res.ok) throw new Error(await responseMessage(res, '時間をおいて、もう一度お試しください'));
+      setApiEndpoints(await res.json());
     } catch (err) {
-      console.error('Failed to fetch API endpoints:', err);
+      showError(err, 'API の一覧を読み込めませんでした');
     } finally {
       setApiLoading(false);
     }
-  }, [projectId, getHeaders]);
+  }, [projectId, getHeaders, showError]);
 
   // ⑤ ステータス×ロール データ取得
   const fetchStatusTables = useCallback(async () => {
@@ -240,13 +218,24 @@ export default function CrudMatrixPage() {
       const res = await fetch(`${API_URL}/api/projects/${projectId}/table-statuses`, {
         headers: getHeaders(),
       });
-      setStatusTables(res.ok ? await res.json() : []);
+      if (!res.ok) throw new Error(await responseMessage(res, '時間をおいて、もう一度お試しください'));
+      setStatusTables(await res.json());
     } catch (err) {
-      console.error('Failed to fetch table statuses:', err);
+      showError(err, 'ステータスを読み込めませんでした');
     } finally {
       setStatusLoading(false);
     }
-  }, [projectId, getHeaders]);
+  }, [projectId, getHeaders, showError]);
+
+  // 書き込みの共通処理。サーバが断ったときは理由つきで失敗させる
+  const send = async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(`${API_URL}/api${path}`, {
+      method,
+      headers: getHeaders(),
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(await responseMessage(res, '時間をおいて、もう一度お試しください'));
+  };
 
   useEffect(() => {
     if (mode === 'api-roles') fetchApiEndpoints();
@@ -269,13 +258,9 @@ export default function CrudMatrixPage() {
       }),
     );
     try {
-      await fetch(`${API_URL}/api/api-endpoints/${endpoint.id}/roles/${roleId}`, {
-        method: 'PUT',
-        headers: getHeaders(),
-        body: JSON.stringify({ allowed: !current }),
-      });
+      await send('PUT', `/api-endpoints/${endpoint.id}/roles/${roleId}`, { allowed: !current });
     } catch (err) {
-      console.error('Failed to toggle API role permission:', err);
+      showError(err, '保存できませんでした');
       fetchApiEndpoints();
     }
   };
@@ -298,13 +283,9 @@ export default function CrudMatrixPage() {
       })),
     );
     try {
-      await fetch(`${API_URL}/api/statuses/${statusId}/roles/${roleId}`, {
-        method: 'PUT',
-        headers: getHeaders(),
-        body: JSON.stringify({ operations }),
-      });
+      await send('PUT', `/statuses/${statusId}/roles/${roleId}`, { operations });
     } catch (err) {
-      console.error('Failed to save status role permission:', err);
+      showError(err, '保存できませんでした');
       fetchStatusTables();
     }
   };
@@ -315,15 +296,11 @@ export default function CrudMatrixPage() {
     const value = (newStatus[tableId] || '').trim();
     if (!value) return;
     try {
-      await fetch(`${API_URL}/api/tables/${tableId}/statuses`, {
-        method: 'POST',
-        headers: getHeaders(),
-        body: JSON.stringify({ value }),
-      });
+      await send('POST', `/tables/${tableId}/statuses`, { value });
       setNewStatus((prev) => ({ ...prev, [tableId]: '' }));
       await fetchStatusTables();
     } catch (err) {
-      console.error('Failed to add status:', err);
+      showError(err, 'ステータスを追加できませんでした');
     }
   };
 
@@ -410,37 +387,26 @@ export default function CrudMatrixPage() {
     const table = tables.find((t) => t.id === edit.tableId);
     const firstColumn = table?.columns?.[0];
     if (!firstColumn) {
-      alert('このテーブルにはカラムがありません。先にデータカタログでカラムを追加してください。');
+      toast({
+        title: 'このテーブルにはカラムがありません',
+        description: '先にデータカタログでカラムを追加してください。',
+        variant: 'destructive',
+      });
       return;
     }
     setSaving(true);
     try {
-      const headers = getHeaders();
-      const current = opsByTableRole.get(`${edit.tableId}:${edit.roleId}`) ?? new Set<Op>();
-      for (const op of OPS) {
-        const want = edit.ops[op];
-        const have = current.has(op);
-        if (want && !have) {
-          await fetch(`${API_URL}/api/tables/crud-mappings`, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({ columnId: firstColumn.id, operation: op, roleId: edit.roleId }),
-          });
-        } else if (!want && have) {
-          // 該当 (table,op,role) のマッピングを全削除
-          const ids = aggs
-            .filter((a) => a.tableId === edit.tableId && a.roleId === edit.roleId && a.operation === op)
-            .map((a) => a.id);
-          for (const id of ids) {
-            await fetch(`${API_URL}/api/tables/crud-mappings/${id}`, { method: 'DELETE', headers });
-          }
-        }
+      const plan = planCellChange(aggs, edit.tableId, edit.roleId, edit.ops);
+      for (const operation of plan.create) {
+        await send('POST', '/tables/crud-mappings', { columnId: firstColumn.id, operation, roleId: edit.roleId });
       }
-      await fetchData();
+      for (const id of plan.remove) await send('DELETE', `/tables/crud-mappings/${id}`);
       setEdit(null);
     } catch (err) {
-      console.error('Failed to save CRUD cell:', err);
+      showError(err, '保存できませんでした');
     } finally {
+      // 途中で失敗したときも、保存できたところまでを表に反映する
+      await fetchData();
       setSaving(false);
     }
   };

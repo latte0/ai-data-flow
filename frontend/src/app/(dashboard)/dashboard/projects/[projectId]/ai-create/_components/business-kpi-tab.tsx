@@ -11,6 +11,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GitBranch, Loader2, Sparkles, CheckCircle2 } from 'lucide-react';
+import { AiModelSelect } from '@/components/prompts/ai-model-select';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { kpiApi, type IoSummaryItemDto, type KpiDto } from '@/lib/kpis';
@@ -184,6 +185,7 @@ export function BusinessKpiTab({
               rows={2}
               className="bg-white text-sm"
             />
+            <AiModelSelect promptKey="kpi-generate" />
             <div className="flex flex-wrap items-center gap-3">
               <label className="flex items-center gap-1.5 text-xs text-gray-600">
                 生成件数

@@ -298,7 +298,7 @@ export function computeGanttLayout(
       return {
         taskId: task.id,
         isParent,
-        milestone: task.milestone,
+        milestone: !!task.milestone,
         hasBar: false,
         x: null,
         width: null,
@@ -316,7 +316,7 @@ export function computeGanttLayout(
     return {
       taskId: task.id,
       isParent,
-      milestone: task.milestone,
+      milestone: !!task.milestone,
       hasBar: true,
       x,
       width,

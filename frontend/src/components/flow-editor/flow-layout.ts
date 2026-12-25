@@ -159,22 +159,9 @@ export interface Lane {
 /** ノードの 4 辺いずれかを指す接続ハンドル側。 */
 export type HandleSide = 'top' | 'right' | 'bottom' | 'left';
 
-/**
- * 整形後のノード幾何から導いた「各エッジの最近接サイド接続」。
- * 2 ノードの中心ベクトルから source/target のハンドル辺を一意に決める
- * （向きに依存しない: 実ジオメトリで縦横どちらでも正しい）。
- */
-export interface PositionedEdge {
-  id: string;
-  sourceHandle: HandleSide;
-  targetHandle: HandleSide;
-}
-
 export interface FlowLayout {
   nodes: PositionedNode[];
   lanes: Lane[];
-  /** 整形後の各エッジの最近接サイド接続ハンドル（source/target の辺）。 */
-  edges: PositionedEdge[];
   width: number;
   height: number;
   orientation: FlowOrientation;
@@ -294,7 +281,11 @@ function normalizeType(t?: string): LayoutNodeType {
  * 自己ループのみ）は layer 0（先頭列）に置かれ、同列のものはクロス軸に積み上がる
  * （従来どおりの「同 order 非連結ノードは同列で積む」挙動）。
  *
- * 決定性: DFS の根/探索順は (order, inputIndex) 昇順で安定化する。order が無い
+ * 起点: 循環があると「どこから辿り始めたか」で戻り矢印と前向き矢印が入れ替わる。
+ * そのため START → 入ってくる矢印の無いノード → それ以外 の順に辿り始める。
+ * （order が全て 0 の取り込み / MCP 製フローで、途中の工程が起点になり図が逆流するのを防ぐ）
+ *
+ * 決定性: 同じ優先度の中では (order, inputIndex) 昇順で安定化する。order が無い
  * ノードは 0 として扱う。循環があっても例外を投げない。
  */
 function buildTimelineIndex(
@@ -340,8 +331,15 @@ function buildTimelineIndex(
   const state = new Map<string, 0 | 1 | 2>(); // 0=未訪問 1=スタック上 2=完了
   for (const id of order) state.set(id, 0);
 
+  // 起点の優先順（START → 入辺なし → その他）。Array#sort は安定なので同順位は order のまま。
+  const hasIncoming = new Set(Array.from(adjacency.values()).flat());
+  const typeById = new Map(inputNodes.map((n) => [n.id, n.type] as const));
+  const rootRank = (id: string) =>
+    typeById.get(id) === 'START' ? 0 : hasIncoming.has(id) ? 2 : 1;
+  const roots = [...order].sort((a, b) => rootRank(a) - rootRank(b));
+
   // 再帰だと深いグラフでスタック溢れし得るため明示スタックの反復 DFS。
-  for (const root of order) {
+  for (const root of roots) {
     if (state.get(root) !== 0) continue;
     const stack: Array<{ id: string; childIdx: number }> = [
       { id: root, childIdx: 0 },
@@ -414,8 +412,7 @@ function buildTimelineIndex(
  *   並べ、必要に応じてそのレーンの厚みを自動拡張する。
  * - lanes / nodes / width / height は全て同一の laneOffsets から導出され、
  *   描画側（背景・ヘッダー・ノード）が常に一致する。
- * - edges = 整形後のノード幾何から導いた各エッジの「最近接サイド接続」。
- *   2 ノード中心ベクトルの主軸（|dx|>=|dy| なら水平）で source/target の辺を決める。
+ * - 矢印がどの辺から出入りするかはここでは決めない（resolveAutoHandles が表示位置から求める）。
  *
  * horizontal: 時間=x（左→右）, レーン=横帯（上→下に積層, centerY）。
  * vertical:   時間=y（上→下）, レーン=縦列（左→右に並置, centerX）。
@@ -652,41 +649,6 @@ export function computeFlowLayout(
   const orderIndex = new Map(inputNodes.map((n, i) => [n.id, i] as const));
   positioned.sort((a, b) => orderIndex.get(a.id)! - orderIndex.get(b.id)!);
 
-  // --- 各エッジの最近接サイド接続ハンドルを、確定したノード中心から導く ---
-  // 主軸 = |dx| >= |dy| なら水平。水平なら source = dx>0 ? 'right' : 'left'、
-  // target はその反対側。垂直なら source = dy>0 ? 'bottom' : 'top'、target は反対側。
-  // ジオメトリ実値から決めるので向き（縦横）に依らず正しい。
-  const centerById = new Map<string, { x: number; y: number }>();
-  for (const p of positioned) centerById.set(p.id, { x: p.x, y: p.y });
-  const opposite: Record<HandleSide, HandleSide> = {
-    top: 'bottom',
-    bottom: 'top',
-    left: 'right',
-    right: 'left',
-  };
-  const seenEdgeOut = new Set<string>();
-  const edges: PositionedEdge[] = [];
-  for (const e of inputEdges) {
-    if (seenEdgeOut.has(e.id)) continue;
-    const s = centerById.get(e.source);
-    const t = centerById.get(e.target);
-    if (!s || !t) continue; // 端点欠落エッジはスキップ
-    seenEdgeOut.add(e.id);
-    const dx = t.x - s.x;
-    const dy = t.y - s.y;
-    let sourceHandle: HandleSide;
-    if (Math.abs(dx) >= Math.abs(dy)) {
-      sourceHandle = dx > 0 ? 'right' : 'left';
-    } else {
-      sourceHandle = dy > 0 ? 'bottom' : 'top';
-    }
-    edges.push({
-      id: e.id,
-      sourceHandle,
-      targetHandle: opposite[sourceHandle],
-    });
-  }
-
   // 時間軸方向の全長: 最終列中心 + その列の主軸半分 + 末尾マージン。
   // （個別サイズ・チップ余白で広がった可変ピッチを正しく反映する）
   const lastCenter = columnCenter[maxTimeline] ?? opt.marginX;
@@ -696,7 +658,6 @@ export function computeFlowLayout(
   return {
     nodes: positioned,
     lanes,
-    edges,
     width: isHorizontal ? timeExtent : crossTotal,
     height: isHorizontal ? crossTotal : timeExtent,
     orientation,
@@ -939,4 +900,358 @@ export function computeLaneBands(
     orientation,
     mainStart,
   };
+}
+
+// ===========================================
+// 矢印の接続辺（自動）
+// ===========================================
+
+/** 左上座標とサイズで表したノードの矩形。 */
+export interface NodeRect {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface EdgeHandles {
+  sourceHandle: HandleSide;
+  targetHandle: HandleSide;
+}
+
+const HANDLE_SIDE_VALUES: readonly string[] = ['top', 'right', 'bottom', 'left'];
+
+/** 保存値が有効な辺ならその値、未指定・不正な値なら null（= 自動）。 */
+export function asHandleSide(value: string | null | undefined): HandleSide | null {
+  return value && HANDLE_SIDE_VALUES.includes(value) ? (value as HandleSide) : null;
+}
+
+/**
+ * 接続辺が未指定（自動）の矢印について、出る辺・入る辺を現在の位置関係から求める。
+ *
+ * 辺を保存せず毎回求めるので、MCP や取り込みで作った矢印も、ノードを動かした後の矢印も、
+ * 常に相手のいる側から出て向かい合う辺へ入る。
+ *
+ * - 横（縦）にだけ離れていれば左右（上下）の辺。両方に離れていれば差の大きい軸。
+ * - 斜めの矢印は、途中の工程の裏を通らない辺の組み合わせを選ぶ。
+ * - まっすぐ結ぶと別の工程を突き抜ける、または行き来する 2 本が重なるときは回り込ませる
+ *   （横並び: 進む矢印は上・戻る矢印は下 / 縦並び: 進む矢印は左・戻る矢印は右）。
+ */
+export function resolveAutoHandles(
+  nodes: NodeRect[],
+  edges: LayoutInputEdge[],
+): Map<string, EdgeHandles> {
+  const rectById = new Map(nodes.map((n) => [n.id, n] as const));
+  const pairs = new Set(edges.map((e) => `${e.source}>${e.target}`));
+  const out = new Map<string, EdgeHandles>();
+
+  for (const e of edges) {
+    const a = rectById.get(e.source);
+    const b = rectById.get(e.target);
+    if (!a || !b || a === b) continue;
+    const dx = b.x + b.width / 2 - (a.x + a.width / 2);
+    const dy = b.y + b.height / 2 - (a.y + a.height / 2);
+    const apartX = Math.abs(dx) >= (a.width + b.width) / 2;
+    const apartY = Math.abs(dy) >= (a.height + b.height) / 2;
+    const horizontal = apartX === apartY ? Math.abs(dx) >= Math.abs(dy) : apartX;
+    const forward = horizontal ? dx > 0 : dy > 0;
+    const hasReturn = pairs.has(`${e.target}>${e.source}`);
+
+    if (apartX && apartY) {
+      // 斜め: 戻りの矢印は軸を替えて、行きの矢印と同じ経路をなぞらないようにする。
+      const useHorizontal = hasReturn && !forward ? !horizontal : horizontal;
+      const byX = facingSides(true, dx > 0);
+      const byY = facingSides(false, dy > 0);
+      const [first, last] = useHorizontal ? [byX, byY] : [byY, byX];
+      // 途中の工程の裏を通ると、その工程から出た矢印に見えてしまう。通らない経路を順に探す。
+      const candidates: EdgeHandles[] = [
+        first,
+        { sourceHandle: last.sourceHandle, targetHandle: first.targetHandle },
+        { sourceHandle: first.sourceHandle, targetHandle: last.targetHandle },
+        last,
+      ];
+      const clear = candidates.find((c) => {
+        const path = elbowPath(a, b, c);
+        return !nodes.some((n) => n !== a && n !== b && pathCrosses(path, n));
+      });
+      out.set(e.id, clear ?? first);
+      continue;
+    }
+
+    const crossesNode = nodes.some(
+      (n) => n !== a && n !== b && isBetween(n, a, b, horizontal),
+    );
+    if (crossesNode || (hasReturn && !forward)) {
+      const side: HandleSide = horizontal
+        ? forward
+          ? 'top'
+          : 'bottom'
+        : forward
+          ? 'left'
+          : 'right';
+      out.set(e.id, { sourceHandle: side, targetHandle: side });
+      continue;
+    }
+    out.set(e.id, facingSides(horizontal, forward));
+  }
+  return out;
+}
+
+function facingSides(horizontal: boolean, forward: boolean): EdgeHandles {
+  if (horizontal) {
+    return forward
+      ? { sourceHandle: 'right', targetHandle: 'left' }
+      : { sourceHandle: 'left', targetHandle: 'right' };
+  }
+  return forward
+    ? { sourceHandle: 'bottom', targetHandle: 'top' }
+    : { sourceHandle: 'top', targetHandle: 'bottom' };
+}
+
+type Point = { x: number; y: number };
+
+/** 斜めに離れた 2 ノードを結ぶ折れ線（xyflow の直角の矢印と同じ曲がり方）。 */
+function elbowPath(a: NodeRect, b: NodeRect, sides: EdgeHandles): Point[] {
+  const anchor = (r: NodeRect, side: HandleSide): Point => ({
+    x: side === 'left' ? r.x : side === 'right' ? r.x + r.width : r.x + r.width / 2,
+    y: side === 'top' ? r.y : side === 'bottom' ? r.y + r.height : r.y + r.height / 2,
+  });
+  const from = anchor(a, sides.sourceHandle);
+  const to = anchor(b, sides.targetHandle);
+  const isX = (side: HandleSide) => side === 'left' || side === 'right';
+  const [outX, inX] = [isX(sides.sourceHandle), isX(sides.targetHandle)];
+  if (outX !== inX) return [from, outX ? { x: to.x, y: from.y } : { x: from.x, y: to.y }, to];
+  const mid = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+  return outX
+    ? [from, { x: mid.x, y: from.y }, { x: mid.x, y: to.y }, to]
+    : [from, { x: from.x, y: mid.y }, { x: to.x, y: mid.y }, to];
+}
+
+/** 縦横の線だけでできた折れ線が、矩形の内側を通るか。 */
+function pathCrosses(path: Point[], r: NodeRect): boolean {
+  return path.slice(1).some((p, i) => {
+    const q = path[i];
+    return (
+      Math.max(p.x, q.x) > r.x &&
+      Math.min(p.x, q.x) < r.x + r.width &&
+      Math.max(p.y, q.y) > r.y &&
+      Math.min(p.y, q.y) < r.y + r.height
+    );
+  });
+}
+
+/** a と b の中心を結ぶ線（ほぼ軸に平行）が n の矩形を横切るか。 */
+function isBetween(n: NodeRect, a: NodeRect, b: NodeRect, horizontal: boolean): boolean {
+  const main = (r: NodeRect) => (horizontal ? r.x + r.width / 2 : r.y + r.height / 2);
+  const cross = (r: NodeRect) => (horizontal ? r.y + r.height / 2 : r.x + r.width / 2);
+  const t = (main(n) - main(a)) / (main(b) - main(a));
+  if (!(t > 0 && t < 1)) return false;
+  const lineCross = cross(a) + (cross(b) - cross(a)) * t;
+  return Math.abs(cross(n) - lineCross) < (horizontal ? n.height : n.width) / 2;
+}
+
+// ===========================================
+// 表示位置（配置済み + 未配置）
+// ===========================================
+
+export interface PlacementNode {
+  id: string;
+  roleId?: string | null;
+  width: number;
+  height: number;
+  /** 保存済みの左上座標。未配置なら null。 */
+  position: { x: number; y: number } | null;
+}
+
+/**
+ * 各ノードの表示位置（左上座標）を決める。自分のロールの帯にある配置済みノードは動かさない。
+ * 案件にロールが増えた・順番が変わったなどで帯だけが動き、別のロールの帯に入って見える
+ * ノードは、担当を読み違えないよう自分の帯まで動かす（保存値は変えない）。
+ *
+ * 未配置のノードは整形レイアウト上の位置に置く。ただし、手で並べ替えたフローに後から
+ * 工程が足された場合、整形レイアウトの位置は実際の並びと合わず、別レーンや他の工程の上に
+ * 乗ってしまう。そのときは前後の工程の隣・自分のレーン・空いている場所に置く。
+ */
+export function resolveNodePositions(
+  nodes: PlacementNode[],
+  edges: LayoutInputEdge[],
+  roles: LayoutRole[],
+  layout: FlowLayout,
+  bandOptions: Partial<LaneBandsOptions> = {},
+): Map<string, { x: number; y: number }> {
+  return keepNodesInOwnLane(
+    nodes,
+    placeNodes(nodes, edges, roles, layout, bandOptions),
+    roles,
+    layout.orientation,
+    bandOptions,
+  );
+}
+
+/** 中心が自分の帯より手前にあるノードを、位置関係を保ったまま自分の帯の中へ移す。 */
+function keepNodesInOwnLane(
+  nodes: PlacementNode[],
+  positions: Map<string, { x: number; y: number }>,
+  roles: LayoutRole[],
+  orientation: FlowOrientation,
+  bandOptions: Partial<LaneBandsOptions>,
+): Map<string, { x: number; y: number }> {
+  const isHorizontal = orientation === 'horizontal';
+  const result = new Map(positions);
+  const knownRoles = new Set(roles.map((r) => r.id));
+  const crossStart = (n: PlacementNode) => {
+    const p = result.get(n.id)!;
+    return isHorizontal ? p.y : p.x;
+  };
+  const crossSize = (n: PlacementNode) => (isHorizontal ? n.height : n.width);
+  // 前の帯を広げると後ろの帯も動くため、手前の帯から順に確定させる
+  for (let index = 0; index <= roles.length; index += 1) {
+    const { lanes } = computeLaneBands(
+      nodes.map((n) => {
+        const p = result.get(n.id)!;
+        return { ...n, x: p.x + n.width / 2, y: p.y + n.height / 2 };
+      }),
+      roles,
+      orientation,
+      bandOptions,
+    );
+    const lane = lanes[index];
+    if (!lane) break;
+    const start = isHorizontal ? lane.top : lane.left;
+    const strays = nodes.filter(
+      (n) =>
+        (n.roleId && knownRoles.has(n.roleId)
+          ? n.roleId === lane.roleId
+          : !knownRoles.has(lane.roleId)) && crossStart(n) + crossSize(n) / 2 < start,
+    );
+    if (strays.length === 0) continue;
+    const shift =
+      start + DEFAULT_LANE_BANDS_OPTIONS.lanePadding - Math.min(...strays.map(crossStart));
+    for (const n of strays) {
+      const p = result.get(n.id)!;
+      result.set(n.id, isHorizontal ? { x: p.x, y: p.y + shift } : { x: p.x + shift, y: p.y });
+    }
+  }
+  return result;
+}
+
+function placeNodes(
+  nodes: PlacementNode[],
+  edges: LayoutInputEdge[],
+  roles: LayoutRole[],
+  layout: FlowLayout,
+  bandOptions: Partial<LaneBandsOptions>,
+): Map<string, { x: number; y: number }> {
+  const isHorizontal = layout.orientation === 'horizontal';
+  const seedById = new Map(
+    layout.nodes.map((n) => [n.id, { x: n.x - n.width / 2, y: n.y - n.height / 2 }] as const),
+  );
+  const seeded = new Map(
+    nodes.map((n) => [n.id, n.position ?? seedById.get(n.id) ?? { x: 0, y: 0 }] as const),
+  );
+  const pending = nodes.filter((n) => !n.position);
+  const placed = nodes.filter((n) => n.position);
+  if (pending.length === 0 || placed.length === 0) return seeded;
+
+  const rectOf = (n: PlacementNode, p: { x: number; y: number }): NodeRect => ({
+    id: n.id,
+    x: p.x,
+    y: p.y,
+    width: n.width,
+    height: n.height,
+  });
+  const bandsOf = (list: PlacementNode[], positions: Map<string, { x: number; y: number }>) =>
+    computeLaneBands(
+      list.map((n) => {
+        const p = positions.get(n.id)!;
+        return { ...n, x: p.x + n.width / 2, y: p.y + n.height / 2 };
+      }),
+      roles,
+      layout.orientation,
+      bandOptions,
+    );
+  const mainStart = (r: NodeRect) => (isHorizontal ? r.x : r.y);
+  const mainSize = (r: { width: number; height: number }) => (isHorizontal ? r.width : r.height);
+  const crossCenter = (r: NodeRect) => (isHorizontal ? r.y + r.height / 2 : r.x + r.width / 2);
+  const overlaps = (a: NodeRect, b: NodeRect) =>
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+  // --- 整形レイアウトの位置のままで破綻しないなら、それを使う ---
+  const seedMain = (id: string) => {
+    const p = seedById.get(id);
+    return p ? (isHorizontal ? p.x : p.y) : 0;
+  };
+  const bands = bandsOf(nodes, seeded);
+  const knownRoles = new Set(roles.map((r) => r.id));
+  const laneIdOf = (n: PlacementNode) =>
+    n.roleId && knownRoles.has(n.roleId) ? n.roleId : null;
+  const seedsFit =
+    nodes.every((n) => {
+      const lane = bands.lanes.find((l) =>
+        laneIdOf(n) ? l.roleId === n.roleId : !knownRoles.has(l.roleId),
+      );
+      if (!lane) return false;
+      const c = crossCenter(rectOf(n, seeded.get(n.id)!));
+      const start = isHorizontal ? lane.top : lane.left;
+      return c >= start && c <= start + (isHorizontal ? lane.height : lane.width);
+    }) &&
+    pending.every((n) => {
+      const r = rectOf(n, seeded.get(n.id)!);
+      return placed.every((m) => !overlaps(r, rectOf(m, m.position!)));
+    }) &&
+    edges.every((e) => {
+      const s = seeded.get(e.source);
+      const t = seeded.get(e.target);
+      if (!s || !t || seedMain(e.source) >= seedMain(e.target)) return true;
+      return isHorizontal ? s.x < t.x : s.y < t.y;
+    });
+  if (seedsFit) return seeded;
+
+  // --- 前後の工程を手がかりに置き直す（前工程が先に置かれるよう時間順に処理） ---
+  const result = new Map(placed.map((n) => [n.id, n.position!] as const));
+  const nodeById = new Map(nodes.map((n) => [n.id, n] as const));
+  const baseBands = bandsOf(placed, result);
+  const GAP = DEFAULT_LAYOUT_OPTIONS.edgeLabelGap;
+  const order = [...pending].sort((a, b) => seedMain(a.id) - seedMain(b.id));
+
+  for (const n of order) {
+    const rects = Array.from(result, ([id, p]) => rectOf(nodeById.get(id)!, p));
+    const placedRects = (ids: string[]) => rects.filter((r) => ids.includes(r.id));
+    const before = placedRects(edges.filter((e) => e.target === n.id).map((e) => e.source));
+    const after = placedRects(edges.filter((e) => e.source === n.id).map((e) => e.target));
+
+    let main = seedMain(n.id);
+    if (before.length > 0) {
+      main = Math.max(...before.map((r) => mainStart(r) + mainSize(r))) + GAP;
+    } else if (after.length > 0) {
+      main = Math.min(...after.map(mainStart)) - GAP - mainSize(n);
+    }
+
+    // 同じレーンの工程のうち一番近いものと高さをそろえる。居なければレーンの中央。
+    const laneMates = rects.filter((r) => laneIdOf(nodeById.get(r.id)!) === laneIdOf(n));
+    const nearest = laneMates.sort(
+      (a, b) => Math.abs(mainStart(a) - main) - Math.abs(mainStart(b) - main),
+    )[0];
+    const lane = baseBands.lanes.find((l) => l.roleId === laneIdOf(n));
+    const last = baseBands.lanes[baseBands.lanes.length - 1];
+    const cross = nearest
+      ? crossCenter(nearest)
+      : lane
+        ? isHorizontal
+          ? lane.centerY
+          : lane.centerX
+        : (last ? (isHorizontal ? last.top + last.height : last.left + last.width) : 0) +
+          DEFAULT_LANE_BANDS_OPTIONS.minLaneHeight / 2;
+
+    const at = (m: number) =>
+      isHorizontal ? { x: m, y: cross - n.height / 2 } : { x: cross - n.width / 2, y: m };
+    for (;;) {
+      const hit = rects.find((r) => overlaps(rectOf(n, at(main)), r));
+      if (!hit) break;
+      main = mainStart(hit) + mainSize(hit) + GAP / 2;
+    }
+    result.set(n.id, at(main));
+  }
+  return result;
 }

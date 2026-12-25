@@ -58,6 +58,13 @@ import {
   buildMatrixLayout,
   type HeaderCell,
 } from '@/lib/overview-matrix-layout';
+import {
+  cellKey,
+  foldLayers,
+  moveCellsToLayer,
+  type CellKey,
+  type CellMap,
+} from '@/lib/overview-matrix-cells';
 
 // ---------------------------------------------------------------------------
 // 内部の編集用型
@@ -77,16 +84,6 @@ type EditAxis = {
   side: AxisSide;
   items: EditAxisItem[];
 };
-
-// セルは (rowItemId|colItemId|layerItemId??'') をキーにした Record で保持する。
-type CellKey = string;
-type CellMap = Record<CellKey, OverviewMatrixCell>;
-
-const cellKey = (
-  rowItemId: string,
-  colItemId: string,
-  layerItemId: string | null | undefined,
-): CellKey => `${rowItemId}|${colItemId}|${layerItemId ?? ''}`;
 
 const CELL_MODES: { mode: CellMode; label: string }[] = [
   { mode: 'TEXT', label: '自由記述' },
@@ -245,6 +242,7 @@ export function OverviewMatrixEditor({
   };
 
   const addItem = (axisIndex: number) => {
+    const id = crypto.randomUUID();
     setAxes((prev) =>
       prev.map((a) =>
         a.axisIndex === axisIndex
@@ -253,7 +251,7 @@ export function OverviewMatrixEditor({
               items: [
                 ...a.items,
                 {
-                  id: crypto.randomUUID(),
+                  id,
                   label: '',
                   order: a.items.length,
                   sourceType: 'FREE',
@@ -264,6 +262,10 @@ export function OverviewMatrixEditor({
           : a,
       ),
     );
+    // 第3軸の最初の項目には、いま表に出ている2軸のセルを引き継ぐ
+    if (axisIndex === 2 && layerAxis?.items.length === 0) {
+      setCells((prev) => moveCellsToLayer(prev, id));
+    }
     markDirty();
   };
 
@@ -284,6 +286,8 @@ export function OverviewMatrixEditor({
   };
 
   const deleteItem = (axisIndex: number, itemId: string) => {
+    // 第3軸の最後の1項目を消すと2軸の表に戻るので、セルの内容は残す
+    const lastLayer = axisIndex === 2 && layerAxis?.items.length === 1;
     setAxes((prev) =>
       prev.map((a) =>
         a.axisIndex === axisIndex
@@ -298,6 +302,7 @@ export function OverviewMatrixEditor({
     );
     // この項目を参照するセルを掃除。
     setCells((prev) => {
+      if (lastLayer) return foldLayers(prev, [itemId]).cells;
       const next: CellMap = {};
       for (const [k, c] of Object.entries(prev)) {
         if (
@@ -341,17 +346,21 @@ export function OverviewMatrixEditor({
 
   const removeThirdAxis = () => {
     if (!layerAxis) return;
-    const layerItemIds = new Set(layerAxis.items.map((it) => it.id));
+    // 行×列ごとに、内容のある最初の層のセルを2軸の表へ引き継ぐ。
+    const folded = foldLayers(
+      cells,
+      layerAxis.items.map((it) => it.id),
+    );
+    if (
+      folded.dropped > 0 &&
+      !confirm(
+        `第3軸を外すと、同じ行×列に重なる ${folded.dropped} 件のセルの内容が消えます。よろしいですか？`,
+      )
+    ) {
+      return;
+    }
     setAxes((prev) => prev.filter((a) => a.axisIndex !== 2));
-    // 第3軸項目を参照するセルを掃除（layerItemId 付きセル）。
-    setCells((prev) => {
-      const next: CellMap = {};
-      for (const [k, c] of Object.entries(prev)) {
-        if (c.layerItemId && layerItemIds.has(c.layerItemId)) continue;
-        next[k] = c;
-      }
-      return next;
-    });
+    setCells(folded.cells);
     markDirty();
   };
 

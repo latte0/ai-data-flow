@@ -556,6 +556,8 @@ export default function TobeManagementPage() {
               projectId={projectId}
               api={tobeVisionApi}
               entityLabel="あるべき姿"
+              // 下の「段階設計」で選べる打ち手を、この表の追加・編集・削除に追従させる。
+              onRowsChange={setTobeVisions}
               columns={[
                 // 領域は ASIS と共通の SubProject マスタから選択（データ連携の主役）。
                 {
@@ -641,7 +643,7 @@ export default function TobeManagementPage() {
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="例: 仕入先発注（あるべき姿）"
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleCreate();
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleCreate();
                 }}
                 autoFocus
               />

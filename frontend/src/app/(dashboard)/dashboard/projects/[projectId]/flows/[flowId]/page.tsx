@@ -7,6 +7,7 @@ import Link from 'next/link';
 import { useTabParam } from '@/hooks/use-tab-param';
 import { FlowAttachmentsGallery } from '@/components/diagram/FlowAttachmentsGallery';
 import { ShareLinkDialog } from '@/components/share/ShareLinkDialog';
+import { AiModelSelect } from '@/components/prompts/ai-model-select';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
@@ -36,22 +37,15 @@ import {
   ArrowDown,
   Save,
   Check,
-  Share2,
-  Table2,
-  Network,
-  ChevronRight,
-  ArrowDownUp,
   Search,
   X,
-  Copy,
 } from 'lucide-react';
-import { SwimlaneCanvas, type NodeLinksResult, type NodeImageRef } from '@/components/flow-editor/SwimlaneCanvas';
+import { SwimlaneCanvas, type LanePositionFor, type NodeLinksResult, type NodeImageRef } from '@/components/flow-editor/SwimlaneCanvas';
 import { RoleOrderDialog } from '@/components/flow-editor/RoleOrderDialog';
 import { nodeAttachmentApi } from '@/lib/node-attachments';
 import { CruoaMatrix } from '@/components/flow-editor/CruoaMatrix';
 import { DfdCanvas } from '@/components/dfd/DfdCanvas';
-import { DataFlowTable } from '@/components/dfd/DataFlowTable';
-import { dfdApi, informationTypeApi, type DfdDiagram, type DfdNode as DfdNodeModel, type DfdFlow as DfdFlowModel, type DfdNodeKind, type InformationType, type InformationCategory } from '@/lib/dfd';
+import { informationTypeApi, type InformationType, type InformationCategory } from '@/lib/dfd';
 import { systemApi, type SystemMaster } from '@/lib/masters';
 import {
   type RoleType,
@@ -71,6 +65,12 @@ import type {
 import { applyEdgePatch } from '@/components/flow-editor/flow-types';
 import { computeFlowLayout } from '@/components/flow-editor/flow-layout';
 import {
+  loadHiddenRoleIds,
+  saveHiddenRoleIds,
+  visibleRolesOf,
+} from '@/components/flow-editor/hidden-roles';
+import {
+  edgesToAutoHandles,
   layoutToPositionPatches,
   planInsertOrder,
 } from '@/components/flow-editor/flow-edit-helpers';
@@ -93,20 +93,26 @@ import {
 import { InformationTypePicker } from '@/components/masters/InformationTypePicker';
 import { useKeyboardShortcuts } from '@/hooks/use-keyboard-shortcuts';
 import { useFlowUndoRedo } from '@/hooks/use-flow-undo-redo';
+import { useNotifyingRequest } from '@/hooks/use-notifying-request';
 import { type ImageUndoApi } from '@/hooks/use-image-op-log';
 import {
-  flowDefinitionApi,
   EMPTY_DEFINITION,
   type FlowDefinition,
 } from '@/lib/flow-definition';
+import { responseMessage } from '@/lib/response-message';
+import { useFlowDefinitionDraft } from './_lib/use-flow-definition-draft';
 import mermaid from 'mermaid';
 import { useReadOnly } from '@/components/read-only-context';
+import { EditGate } from '@/components/edit-gate';
 import { ExportImportButton } from '@/components/io/ExportImportButton';
 import { entityJsonIo, type EntityBundle } from '@/lib/io';
 import { setFlowStakeholders } from '@/lib/business-list';
 import { listStakeholders, type Stakeholder } from '@/lib/stakeholders';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
+
+// 画面を巻き戻していない失敗（作成など）の説明文。
+const RETRY = 'もう一度お試しください。';
 
 // Mermaid初期化
 if (typeof window !== 'undefined') {
@@ -145,280 +151,6 @@ const MERMAID_SEQUENCE_SAMPLE = `sequenceDiagram
   営業->>物流: 出荷を依頼
   物流->>物流: 配送手配
   物流-->>顧客: 配送完了を通知`;
-
-// ===========================================
-// DFDタブ：このフローのデータフロー図（get-or-generate）＋ 図 / 一覧表 サブ切替
-// ===========================================
-
-function DfdPanel({
-  flowId,
-  projectId,
-  flowName,
-  canEdit = true,
-}: {
-  flowId: string;
-  projectId: string;
-  flowName: string;
-  canEdit?: boolean;
-}) {
-  // 閲覧専用時に編集系コールバックを無効化（DfdCanvas は全て ?. 呼び）。
-  const ro = <T,>(fn: T): T | undefined => (canEdit ? fn : undefined);
-  const [diagram, setDiagram] = useState<DfdDiagram | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [view, setView] = useState<'diagram' | 'table'>('diagram');
-  const [informationTypes, setInformationTypes] = useState<InformationType[]>([]);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const d = await dfdApi.getByFlow(flowId);
-      setDiagram(d);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unknown error');
-    } finally {
-      setLoading(false);
-    }
-  }, [flowId]);
-
-  const loadInformationTypes = useCallback(async () => {
-    try {
-      setInformationTypes(await informationTypeApi.list(projectId));
-    } catch {
-      /* 情報種別の取得失敗は致命ではない */
-    }
-  }, [projectId]);
-
-  useEffect(() => {
-    void load();
-    void loadInformationTypes();
-  }, [load, loadInformationTypes]);
-
-  const handleRegenerate = useCallback(async () => {
-    setBusy(true);
-    try {
-      const d = await dfdApi.generateByFlow(flowId);
-      setDiagram(d);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unknown error');
-    } finally {
-      setBusy(false);
-    }
-  }, [flowId]);
-
-  const handleAddNode = useCallback(
-    async (body: Partial<DfdNodeModel> & { kind: DfdNodeKind; label: string }) => {
-      if (!diagram) return;
-      await dfdApi.addNode(diagram.id, body);
-      await load();
-    },
-    [diagram, load],
-  );
-
-  const handleUpdateNode = useCallback(
-    async (id: string, patch: Partial<DfdNodeModel>) => {
-      await dfdApi.updateNode(id, patch);
-      await load();
-    },
-    [load],
-  );
-
-  const handleDeleteNode = useCallback(
-    async (id: string) => {
-      await dfdApi.deleteNode(id);
-      await load();
-    },
-    [load],
-  );
-
-  const handleAddFlow = useCallback(
-    async (body: {
-      sourceNodeId: string;
-      targetNodeId: string;
-      dataItem: string;
-      sourceHandle?: string | null;
-      targetHandle?: string | null;
-    }) => {
-      if (!diagram) return;
-      await dfdApi.addFlow(diagram.id, body);
-      await load();
-    },
-    [diagram, load],
-  );
-
-  const handleUpdateFlow = useCallback(
-    async (id: string, patch: Partial<DfdFlowModel>) => {
-      await dfdApi.updateFlow(id, patch);
-      await load();
-    },
-    [load],
-  );
-
-  // データフロー再ルーティング（端点ドラッグで source/target ノード・接続側を付け替え）
-  // PATCH /api/dfd-flows/:id で sourceNodeId/targetNodeId/sourceHandle/targetHandle を更新 → 再取得。
-  const handleReconnectFlow = useCallback(
-    async (
-      dfdFlowId: string,
-      next: {
-        sourceNodeId: string;
-        targetNodeId: string;
-        sourceHandle?: string | null;
-        targetHandle?: string | null;
-      },
-    ) => {
-      await dfdApi.updateFlow(dfdFlowId, {
-        sourceNodeId: next.sourceNodeId,
-        targetNodeId: next.targetNodeId,
-        sourceHandle: next.sourceHandle ?? null,
-        targetHandle: next.targetHandle ?? null,
-      });
-      await load();
-    },
-    [load],
-  );
-
-  const handleDeleteFlow = useCallback(
-    async (id: string) => {
-      await dfdApi.deleteFlow(id);
-      await load();
-    },
-    [load],
-  );
-
-  const handleSavePositions = useCallback(
-    async (positions: { id: string; positionX: number; positionY: number }[]) => {
-      if (!diagram) return;
-      // 楽観更新（再取得で fitView がリセットされ位置が飛ぶのを防ぐ）
-      setDiagram((prev) =>
-        prev
-          ? {
-              ...prev,
-              nodes: prev.nodes.map((n) => {
-                const p = positions.find((q) => q.id === n.id);
-                return p ? { ...n, positionX: p.positionX, positionY: p.positionY } : n;
-              }),
-            }
-          : prev,
-      );
-      await dfdApi.savePositions(diagram.id, positions);
-    },
-    [diagram],
-  );
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-16">
-        <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <Card className="bg-white border-red-200">
-        <CardContent className="py-8 text-center space-y-3">
-          <p className="text-red-600">{error}</p>
-          <Button variant="outline" onClick={() => void load()}>再読み込み</Button>
-        </CardContent>
-      </Card>
-    );
-  }
-
-  if (!diagram) return null;
-
-  const isEmpty = diagram.nodes.length === 0;
-
-  return (
-    <div className="space-y-3">
-      {/* プロジェクトDFD ＞ フロー名 のパンくず（第1レベルへ戻る） */}
-      <nav className="flex items-center gap-1.5 text-sm text-gray-500">
-        <Link
-          href={`/dashboard/projects/${projectId}/dfd`}
-          className="inline-flex items-center gap-1 text-blue-600 hover:underline"
-        >
-          <Share2 className="h-4 w-4" />
-          プロジェクトDFD
-        </Link>
-        <ChevronRight className="h-4 w-4 text-gray-400" />
-        <span className="font-medium text-gray-700">{flowName}</span>
-      </nav>
-
-      <div className="flex items-start gap-2 rounded-lg border border-indigo-200 bg-indigo-50 p-3">
-        <Share2 className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600" />
-        <p className="text-sm text-indigo-800">
-          このフローのノードを「処理（プロセス）」として、データの流れ（源泉/吸収＝外部実体、データストア）を
-          DFD（データフロー図）で可視化します。SEC帳票風に描画し、PNG出力・データフロー一覧表に切り替えられます。
-        </p>
-      </div>
-
-      {isEmpty ? (
-        <Card className="bg-white border-gray-200">
-          <CardContent className="py-12 text-center space-y-3">
-            <p className="text-gray-500">
-              このフローのDFDはまだ生成されていません。{canEdit ? '「DFDを生成」で業務フローのノードから自動生成します。' : '編集権限がないため生成できません。'}
-            </p>
-            {canEdit && (
-              <Button onClick={handleRegenerate} disabled={busy}>
-                {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Network className="mr-2 h-4 w-4" />}
-                DFDを生成
-              </Button>
-            )}
-          </CardContent>
-        </Card>
-      ) : (
-        <>
-          {/* 図 / 一覧表 サブ切替 */}
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setView('diagram')}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm font-medium transition-colors ${
-                view === 'diagram'
-                  ? 'border-blue-600 bg-blue-50 text-blue-700'
-                  : 'border-gray-200 text-gray-500 hover:bg-gray-50'
-              }`}
-            >
-              <Network className="h-4 w-4" />図
-            </button>
-            <button
-              type="button"
-              onClick={() => setView('table')}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm font-medium transition-colors ${
-                view === 'table'
-                  ? 'border-blue-600 bg-blue-50 text-blue-700'
-                  : 'border-gray-200 text-gray-500 hover:bg-gray-50'
-              }`}
-            >
-              <Table2 className="h-4 w-4" />一覧表
-            </button>
-          </div>
-
-          {view === 'diagram' ? (
-            <div className="h-[calc(100vh-320px)] overflow-hidden rounded-lg border border-gray-200">
-              <DfdCanvas
-                diagram={diagram}
-                informationTypes={informationTypes}
-                onAddNode={ro(handleAddNode)}
-                onUpdateNode={ro(handleUpdateNode)}
-                onDeleteNode={ro(handleDeleteNode)}
-                onAddFlow={ro(handleAddFlow)}
-                onUpdateFlow={ro(handleUpdateFlow)}
-                onReconnectFlow={ro(handleReconnectFlow)}
-                onDeleteFlow={ro(handleDeleteFlow)}
-                onSavePositions={ro(handleSavePositions)}
-                onRegenerate={ro(handleRegenerate)}
-              />
-            </div>
-          ) : (
-            <DataFlowTable diagram={diagram} informationTypes={informationTypes} />
-          )}
-        </>
-      )}
-    </div>
-  );
-}
 
 // ===========================================
 // 個別定義タブ：このフロー1本分の業務定義を編集する
@@ -469,6 +201,7 @@ function FlowDefinitionPanel({
   informationTypes,
   onCreatedInformationType,
   onCreateRole,
+  canEdit,
 }: {
   flowId: string;
   projectId: string;
@@ -484,121 +217,50 @@ function FlowDefinitionPanel({
   onCreatedInformationType: (created: InformationType) => void;
   /** 次工程ロールを新規作成する（POST /api/roles）。作成したロール名を返す。 */
   onCreateRole: (name: string) => Promise<string | null>;
+  canEdit: boolean;
 }) {
-  const [def, setDef] = useState<FlowDefinition | null>(null);
-  const [steps, setSteps] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [savedAt, setSavedAt] = useState<number | null>(null);
-  // 自動保存用: 編集があったか（初期ロードと区別）＋最新 handleSave 参照（stale closure 回避）。
-  const dirtyRef = useRef(false);
-  const handleSaveRef = useRef<() => void | Promise<void>>(() => {});
+  const { toast } = useToast();
 
-  // 次工程（渡し先ロール）の新規追加フォーム
-  const [addingRole, setAddingRole] = useState(false);
-  const [newRoleName, setNewRoleName] = useState('');
-  const [creatingRole, setCreatingRole] = useState(false);
-  const [roleError, setRoleError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setLoadError(null);
-    flowDefinitionApi
-      .get(flowId)
-      .then((d) => {
-        if (cancelled) return;
-        setDef(d);
-        setSteps(Array.isArray(d.doSteps) ? d.doSteps : []);
-      })
-      .catch((err) => {
-        if (!cancelled) setLoadError(err instanceof Error ? err.message : 'Unknown error');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [flowId]);
-
-  const setField = useCallback(
-    (key: keyof FlowDefinition, value: string | null) => {
-      setDef((prev) => (prev ? { ...prev, [key]: value } : prev));
-      dirtyRef.current = true;
-      setSavedAt(null);
-    },
-    [],
-  );
-
-  const moveStep = useCallback((i: number, d: -1 | 1) => {
-    setSteps((s) => {
-      const j = i + d;
-      if (j < 0 || j >= s.length) return s;
-      const next = [...s];
-      [next[i], next[j]] = [next[j], next[i]];
-      return next;
-    });
-    dirtyRef.current = true;
-    setSavedAt(null);
-  }, []);
-
-  const updateStep = useCallback((i: number, value: string) => {
-    setSteps((s) => s.map((step, k) => (k === i ? value : step)));
-    dirtyRef.current = true;
-    setSavedAt(null);
-  }, []);
-
-  const removeStep = useCallback((i: number) => {
-    setSteps((s) => s.filter((_, k) => k !== i));
-    dirtyRef.current = true;
-    setSavedAt(null);
-  }, []);
-
-  const addStep = useCallback(() => {
-    setSteps((s) => [...s, '']);
-    dirtyRef.current = true;
-    setSavedAt(null);
-  }, []);
-
-  // フロー図（フローズ）から導出した業務記述書フィールド。
+  // フロー図から導出した業務記述書フィールド。
   // ノード/ロール/情報リンクが変わるたび再計算され、「取り込む」で業務定義へ反映できる。
   const derived = useMemo(
     () => deriveDefinitionFromFlow(nodes, edges, roles),
     [nodes, edges, roles],
   );
 
-  // flowId ごとに「空欄のみ自動補完」を一度だけ行うためのガード。
-  const autoFilledForFlow = useRef<string | null>(null);
+  const {
+    def,
+    steps,
+    loading,
+    loadError,
+    saving,
+    saveError,
+    savedAt,
+    proposed,
+    setField,
+    addStep,
+    updateStep,
+    removeStep,
+    moveStep,
+    applyDerived,
+    save,
+  } = useFlowDefinitionDraft({
+    flowId,
+    canEdit,
+    derived: nodes.length > 0 ? derived : null,
+    onLeaveError: () =>
+      toast({
+        variant: 'destructive',
+        title: '個別定義の最後の編集を保存できませんでした',
+        description: '個別定義タブを開き直して内容を確認してください。',
+      }),
+  });
 
-  // 初回ロード時、フロー図に手順ノードがあれば空欄を自動補完する（手順は自動生成される）。
-  // 既に値がある項目は壊さない（非破壊）。フロー未ロード時は判定を保留する。
-  useEffect(() => {
-    if (loading || !def) return;
-    if (nodes.length === 0) return;
-    if (autoFilledForFlow.current === flowId) return;
-    autoFilledForFlow.current = flowId;
-
-    let changed = false;
-    if (steps.length === 0 && derived.doSteps.length > 0) {
-      setSteps(derived.doSteps);
-      changed = true;
-    }
-    const fills: Partial<FlowDefinition> = {};
-    if (!(def.trigger ?? '').trim() && derived.trigger) fills.trigger = derived.trigger;
-    if (!(def.owner ?? '').trim() && derived.owner) fills.owner = derived.owner;
-    if (!(def.system ?? '').trim() && derived.system) fills.system = derived.system;
-    if (Object.keys(fills).length > 0) {
-      setDef((prev) => (prev ? { ...prev, ...fills } : prev));
-      changed = true;
-    }
-    if (changed) {
-      dirtyRef.current = true;
-      setSavedAt(null);
-    }
-  }, [loading, def, nodes.length, steps, derived, flowId]);
+  // 次工程（渡し先ロール）の新規追加フォーム
+  const [addingRole, setAddingRole] = useState(false);
+  const [newRoleName, setNewRoleName] = useState('');
+  const [creatingRole, setCreatingRole] = useState(false);
+  const [roleError, setRoleError] = useState<string | null>(null);
 
   // 「フロー図から取り込む」: 手順・トリガー・担当・使用システム・INPUT/OUTPUT をフロー図で上書き。
   const handleImportFromFlow = useCallback(() => {
@@ -615,22 +277,8 @@ function FlowDefinitionPanel({
     ) {
       return;
     }
-    setSteps(derived.doSteps);
-    setDef((prev) =>
-      prev
-        ? {
-            ...prev,
-            trigger: derived.trigger ?? prev.trigger,
-            owner: derived.owner ?? prev.owner,
-            system: derived.system ?? prev.system,
-            input: derived.input ?? prev.input,
-            output: derived.output ?? prev.output,
-          }
-        : prev,
-    );
-    dirtyRef.current = true;
-    setSavedAt(null);
-  }, [derived, steps.length, def]);
+    applyDerived(derived);
+  }, [derived, steps.length, def, applyDerived]);
 
   // 次工程ロールをその場で新規作成 → 作成したロール名を nextProcess に即セット。
   const handleCreateRole = useCallback(async () => {
@@ -652,52 +300,6 @@ function FlowDefinitionPanel({
       setCreatingRole(false);
     }
   }, [newRoleName, onCreateRole, setField]);
-
-  const handleSave = useCallback(async () => {
-    if (!def) return;
-    setSaving(true);
-    setSaveError(null);
-    try {
-      const patch: Partial<FlowDefinition> = {
-        purpose: def.purpose,
-        owner: def.owner,
-        stakeholders: def.stakeholders,
-        input: def.input,
-        inputDetail: def.inputDetail,
-        trigger: def.trigger,
-        doSteps: steps.map((s) => s.trim()).filter((s) => s.length > 0),
-        output: def.output,
-        nextProcess: def.nextProcess,
-        exceptionHandling: def.exceptionHandling,
-        frequency: def.frequency,
-        system: def.system,
-        tacitNotes: def.tacitNotes,
-      };
-      const updated = await flowDefinitionApi.upsert(flowId, patch);
-      setDef(updated);
-      setSteps(Array.isArray(updated.doSteps) ? updated.doSteps : []);
-      dirtyRef.current = false;
-      setSavedAt(Date.now());
-    } catch (err) {
-      setSaveError(err instanceof Error ? err.message : '保存に失敗しました');
-    } finally {
-      setSaving(false);
-    }
-  }, [def, steps, flowId]);
-
-  // 最新の handleSave を ref に保持（自動保存 effect が stale な値を保存しないように）。
-  handleSaveRef.current = handleSave;
-
-  // 自動保存: 編集後 800ms 入力が止まったら保存する（手動「保存」ボタン不要）。
-  // savedAt!==null（保存済み）や未編集（初期ロード）では発火しない。失敗時は手動ボタンで再保存可。
-  useEffect(() => {
-    if (!def || saving) return;
-    if (!dirtyRef.current || savedAt !== null) return;
-    const t = setTimeout(() => {
-      void handleSaveRef.current();
-    }, 800);
-    return () => clearTimeout(t);
-  }, [def, steps, savedAt, saving]);
 
   if (loading) {
     return (
@@ -751,6 +353,26 @@ function FlowDefinitionPanel({
             </Button>
           </CardContent>
         </Card>
+      )}
+
+      {/* 提案は保存されていない。編集するか保存を押したときに、ほかの項目と一緒に保存される */}
+      {proposed.length > 0 && (
+        <div className="flex flex-col gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 sm:flex-row sm:items-center sm:justify-between">
+          <span>
+            空欄の「{proposed.join('」「')}」に、フロー図からの提案を表示しています（まだ保存されていません）。
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void save()}
+            disabled={saving}
+            className="shrink-0 bg-white"
+          >
+            <Save className="mr-1.5 h-4 w-4" />
+            この内容で保存
+          </Button>
+        </div>
       )}
 
       {/* 単一行テキスト項目（2カラム） */}
@@ -858,7 +480,7 @@ function FlowDefinitionPanel({
                   className="h-9 text-gray-900"
                   autoFocus
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                       e.preventDefault();
                       void handleCreateRole();
                     }
@@ -988,7 +610,7 @@ function FlowDefinitionPanel({
               <AlertCircle className="h-4 w-4" />
               {saveError}
             </span>
-            <Button size="sm" variant="outline" onClick={handleSave}>
+            <Button size="sm" variant="outline" onClick={() => void save()}>
               再保存
             </Button>
           </>
@@ -1090,12 +712,11 @@ export default function ProjectFlowDetailPage() {
   const [assigneeError, setAssigneeError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [flowHistory, setFlowHistory] = useState<string[]>([]);
   const [mermaidCode, setMermaidCode] = useState<string | null>(null);
   const [showMermaid, setShowMermaid] = useState(false);
 
   // 表示ロール選択（フローごとに localStorage 永続化）
-  const [selectedRoleIds, setSelectedRoleIds] = useState<string[] | null>(null);
+  const [hiddenRoleIds, setHiddenRoleIds] = useState<string[]>([]);
   const [showRolePanel, setShowRolePanel] = useState(false);
   // ロール選択モーダルの検索クエリ。
   const [roleQuery, setRoleQuery] = useState('');
@@ -1107,6 +728,8 @@ export default function ProjectFlowDetailPage() {
     nodes: { id: string; label: string; targetRoleId: string }[];
   } | null>(null);
   const [reassignBusy, setReassignBusy] = useState(false);
+  // 「このノードをこのロールのレーンへ移すならどこか」をキャンバスに尋ねる（レーンの帯はキャンバスが持つ）。
+  const lanePositionRef = useRef<LanePositionFor | null>(null);
 
   // Mermaid から生成ダイアログ
   const [showMermaidImport, setShowMermaidImport] = useState(false);
@@ -1129,12 +752,8 @@ export default function ProjectFlowDetailPage() {
   // 元に戻る/戻らないままだった）。ページ全体の error（エディタごと差し替え）には触れない。
   const { toast } = useToast();
   const notifySaveError = useCallback(
-    (title: string) => {
-      toast({
-        variant: 'destructive',
-        title,
-        description: 'サーバーの状態に戻しました。もう一度お試しください。',
-      });
+    (title: string, description = 'サーバーの状態に戻しました。もう一度お試しください。') => {
+      toast({ variant: 'destructive', title, description });
     },
     [toast],
   );
@@ -1157,6 +776,15 @@ export default function ProjectFlowDetailPage() {
 
   // 注釈（付箋・コメント）一覧を取得（GET /business-flows/:flowId/annotations）。
   // flowData.nodes/edges とは別系統。フローデータ取得・フロー切替時に併せて読む。
+  // 失敗を知らせてから投げ直す（キャンバス側の入力欄を閉じずに残してもらうため）。
+  const request = useNotifyingRequest();
+  const requestOrNotify = useCallback(
+    async (...args: Parameters<typeof request>): Promise<void> => {
+      if (!(await request(...args))) throw new Error(args[0]);
+    },
+    [request]
+  );
+
   const fetchAnnotations = useCallback(async (id: string, isCurrent?: () => boolean) => {
     try {
       const headers = getHeaders();
@@ -1267,15 +895,15 @@ export default function ProjectFlowDetailPage() {
     try {
       const headers = getHeaders();
       const res = await fetch(`${API_URL}/api/business-flows/${flowData.id}/mermaid`, { headers });
-      if (res.ok) {
-        const data = await res.json();
-        setMermaidCode(data.mermaid);
-        setShowMermaid(true);
-      }
+      if (!res.ok) throw new Error('Failed to fetch mermaid');
+      const data = await res.json();
+      setMermaidCode(data.mermaid);
+      setShowMermaid(true);
     } catch (err) {
       console.error('Failed to fetch mermaid:', err);
+      notifySaveError('Mermaid を出力できませんでした', RETRY);
     }
-  }, [flowData, getHeaders]);
+  }, [flowData, getHeaders, notifySaveError]);
 
   // プロジェクトの他フロー一覧（連携先フローピッカー用）
   const fetchOtherFlows = useCallback(async () => {
@@ -1321,7 +949,6 @@ export default function ProjectFlowDetailPage() {
   useEffect(() => {
     if (flowId) {
       fetchFlowData(flowId);
-      setFlowHistory([flowId]);
     }
   }, [flowId, fetchFlowData]);
 
@@ -1363,28 +990,6 @@ export default function ProjectFlowDetailPage() {
     };
   }, [assigneePickerOpen]);
 
-  // 子フローへナビゲート
-  const handleNodeDoubleClick = useCallback(
-    (nodeId: string, childFlowId?: string) => {
-      if (childFlowId) {
-        setFlowHistory((prev) => [...prev, childFlowId]);
-        fetchFlowData(childFlowId);
-      }
-    },
-    [fetchFlowData]
-  );
-
-  // 親フローへ戻る
-  const handleBack = useCallback(() => {
-    if (flowHistory.length > 1) {
-      const newHistory = [...flowHistory];
-      newHistory.pop();
-      const parentId = newHistory[newHistory.length - 1];
-      setFlowHistory(newHistory);
-      fetchFlowData(parentId);
-    }
-  }, [flowHistory, fetchFlowData]);
-
   // フロー情報の更新
   const handleFlowUpdate = useCallback(
     async (id: string, name: string, description?: string) => {
@@ -1400,10 +1005,11 @@ export default function ProjectFlowDetailPage() {
         fetchFlowData(id);
       } catch (err) {
         console.error('Failed to update flow:', err);
-        setError(err instanceof Error ? err.message : 'Unknown error');
+        notifySaveError('フロー名・説明の保存に失敗しました');
+        await fetchFlowData(id, true);
       }
     },
-    [fetchFlowData, getHeaders]
+    [fetchFlowData, getHeaders, notifySaveError]
   );
 
   // エッジラベル更新
@@ -1432,10 +1038,11 @@ export default function ProjectFlowDetailPage() {
         );
       } catch (err) {
         console.error('Failed to update edge label:', err);
+        notifySaveError('矢印のラベルの保存に失敗しました');
         if (flowData) fetchFlowData(flowData.id, true);
       }
     },
-    [flowData, fetchFlowData, getHeaders]
+    [flowData, fetchFlowData, getHeaders, notifySaveError]
   );
 
   // エッジ更新（運ぶ情報種別 informationTypeId / ラベル）
@@ -1556,10 +1163,11 @@ export default function ProjectFlowDetailPage() {
         );
       } catch (err) {
         console.error('Failed to update edge api links:', err);
+        notifySaveError('矢印と API の紐づけの保存に失敗しました');
         if (flowData) fetchFlowData(flowData.id, true);
       }
     },
-    [flowData, fetchFlowData]
+    [flowData, fetchFlowData, notifySaveError]
   );
 
   // ノードロール更新
@@ -1578,9 +1186,10 @@ export default function ProjectFlowDetailPage() {
         fetchFlowData(flowData.id);
       } catch (err) {
         console.error('Failed to update node role:', err);
+        notifySaveError('ロールの変更に失敗しました', RETRY);
       }
     },
-    [flowData, fetchFlowData, getHeaders]
+    [flowData, fetchFlowData, getHeaders, notifySaveError]
   );
 
   // ノード更新（ラベル/種別/ロール/自由配置位置/並び順/メタデータ）
@@ -1591,7 +1200,8 @@ export default function ProjectFlowDetailPage() {
       patch: {
         label?: string;
         type?: string;
-        roleId?: string;
+        /** null は割当を外す。 */
+        roleId?: string | null;
         order?: number;
         positionX?: number;
         positionY?: number;
@@ -1626,7 +1236,8 @@ export default function ProjectFlowDetailPage() {
                           ...(patch.positionY !== undefined ? { positionY: patch.positionY } : {}),
                           ...(patch.width !== undefined ? { width: patch.width } : {}),
                           ...(patch.height !== undefined ? { height: patch.height } : {}),
-                          ...(patch.roleId !== undefined
+                          ...(patch.roleId === null ? { roleId: undefined, role: undefined } : {}),
+                          ...(patch.roleId
                             ? {
                                 roleId: patch.roleId,
                                 role: roles.find((r) => r.id === patch.roleId) ?? n.role,
@@ -1675,7 +1286,7 @@ export default function ProjectFlowDetailPage() {
         roleId?: string | null;
         order?: number;
       }>,
-      // 整形が算出した最近接サイド接続ハンドル（任意）。位置保存と同一リクエストで送る。
+      // 接続辺を「自動」へ戻す矢印（任意）。位置保存と同一リクエストで送る。
       edges?: Array<{
         id: string;
         sourceHandle?: string | null;
@@ -1775,9 +1386,10 @@ export default function ProjectFlowDetailPage() {
         fetchFlowData(flowData.id);
       } catch (err) {
         console.error('Failed to create node:', err);
+        notifySaveError('ノードを追加できませんでした', RETRY);
       }
     },
-    [flowData, fetchFlowData, getHeaders]
+    [flowData, fetchFlowData, getHeaders, notifySaveError]
   );
 
   // ノード削除
@@ -1871,10 +1483,11 @@ export default function ProjectFlowDetailPage() {
         }
       } catch (err) {
         console.error('Failed to create edge:', err);
+        notifySaveError('矢印を追加できませんでした', RETRY);
         if (flowData) fetchFlowData(flowData.id, true);
       }
     },
-    [flowData, fetchFlowData, getHeaders]
+    [flowData, fetchFlowData, getHeaders, notifySaveError]
   );
 
   // ハンドルから空き場所にドロップ → ノード自動生成＋接続（Whimsical風） ②
@@ -1925,9 +1538,12 @@ export default function ProjectFlowDetailPage() {
         fetchFlowData(flowData.id);
       } catch (err) {
         console.error('Failed to create connected node:', err);
+        notifySaveError('ノードを追加してつなぐ操作に失敗しました', RETRY);
+        // ノードだけ作られて矢印で失敗した場合も、いまの状態を見せる。
+        await fetchFlowData(flowData.id, true);
       }
     },
-    [flowData, fetchFlowData, getHeaders]
+    [flowData, fetchFlowData, getHeaders, notifySaveError]
   );
 
   // エッジ再ルーティング（端点ドラッグで source/target ノード・接続側を付け替え）
@@ -2058,32 +1674,6 @@ export default function ProjectFlowDetailPage() {
       const midX = nCenter.x - NODE_W / 2;
       const midY = nCenter.y - NODE_H / 2;
 
-      // 2 ノード中心から最近接サイドのハンドルを決める（computeFlowLayout と同等）。
-      const opposite: Record<string, string> = {
-        top: 'bottom',
-        bottom: 'top',
-        left: 'right',
-        right: 'left',
-      };
-      const nearestHandles = (
-        a: { x: number; y: number },
-        b: { x: number; y: number },
-      ): { sourceHandle: string; targetHandle: string } => {
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const sourceHandle =
-          Math.abs(dx) >= Math.abs(dy)
-            ? dx > 0
-              ? 'right'
-              : 'left'
-            : dy > 0
-            ? 'bottom'
-            : 'top';
-        return { sourceHandle, targetHandle: opposite[sourceHandle] };
-      };
-      const h1 = nearestHandles(sCenter, nCenter); // A → N
-      const h2 = nearestHandles(nCenter, tCenter); // N → B
-
       // order は Int。以前は (source+target)/2 を送っており、隣接 order（0 と 1。Mermaid/AI
       // 取り込みのフローは連番）で 0.5 になって保存が 500 → 新ノードだけ残る孤立状態になった。
       // 整数の新 order と、空きを作るための後続ノードの振り直しを求める。
@@ -2120,22 +1710,21 @@ export default function ProjectFlowDetailPage() {
           body: JSON.stringify({
             sourceNodeId: source.id,
             targetNodeId: newNodeId,
-            sourceHandle: h1.sourceHandle,
-            targetHandle: h1.targetHandle,
+            // 相手が変わるので接続辺は自動に戻す。
+            sourceHandle: null,
+            targetHandle: null,
           }),
         });
         if (!patchRes.ok) throw new Error('Failed to retarget original edge');
         retargeted = true;
 
-        // 3) 新ノード → target を接続（最近接サイドのハンドル付き）
+        // 3) 新ノード → target を接続（接続辺は自動）
         const e2 = await fetch(`${API_URL}/api/business-flows/${flowId}/edges`, {
           method: 'POST',
           headers,
           body: JSON.stringify({
             sourceNodeId: newNodeId,
             targetNodeId: target.id,
-            sourceHandle: h2.sourceHandle,
-            targetHandle: h2.targetHandle,
           }),
         });
         if (!e2.ok) throw new Error('Failed to connect new node to target');
@@ -2224,35 +1813,9 @@ export default function ProjectFlowDetailPage() {
     [flowData, getHeaders, fetchFlowData, notifySaveError],
   );
 
-  // 子フロー作成
-  const handleChildFlowCreate = useCallback(
-    async (nodeId: string, name?: string) => {
-      if (!flowData) return;
-      try {
-        const headers = getHeaders();
-        const res = await fetch(`${API_URL}/api/business-flows/${flowData.id}/nodes/${nodeId}/child-flow`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ name: name || '詳細フロー' }),
-        });
-
-        if (!res.ok) throw new Error('Failed to create child flow');
-        const data = await res.json();
-        
-        // 子フローに移動
-        if (data.childFlow?.id) {
-          setFlowHistory((prev) => [...prev, data.childFlow.id]);
-          fetchFlowData(data.childFlow.id);
-        }
-      } catch (err) {
-        console.error('Failed to create child flow:', err);
-      }
-    },
-    [flowData, fetchFlowData, getHeaders]
-  );
-
-  // ノードのダブルクリック → 詳細（子）フローへドリルダウン
-  // childFlowId があればそのまま、無ければ child-flow を作成してから router.push で遷移
+  // 詳細（子）フローを開く / 作成する（右クリックメニュー）。
+  // childFlowId があればそのまま、無ければ child-flow を作成してから router.push で遷移する。
+  // 必ず URL ごと移る: 画面の中だけ差し替えると、個別定義・CRUOA タブが親フローを編集してしまう。
   const handleNodeDrillDown = useCallback(
     async (nodeId: string) => {
       const node = flowData?.nodes.find((n) => n.id === nodeId);
@@ -2270,14 +1833,14 @@ export default function ProjectFlowDetailPage() {
         if (!res.ok) throw new Error('Failed to create child flow');
         const data = await res.json();
         const childId = data?.childFlow?.id;
-        if (childId) {
-          router.push(`/dashboard/projects/${projectId}/flows/${childId}`);
-        }
+        if (!childId) throw new Error('Created child flow has no id');
+        router.push(`/dashboard/projects/${projectId}/flows/${childId}`);
       } catch (err) {
         console.error('Failed to open child flow:', err);
+        notifySaveError('詳細フローを作成できませんでした', RETRY);
       }
     },
-    [flowData, projectId, router, getHeaders]
+    [flowData, projectId, router, getHeaders, notifySaveError]
   );
 
   // ===========================================
@@ -2303,30 +1866,28 @@ export default function ProjectFlowDetailPage() {
       nodeId: string,
       input: { direction: FlowLinkDirection; targetFlowId: string; targetNodeId?: string; label?: string }
     ) => {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/business-flows/nodes/${nodeId}/links`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(input),
-      });
-      if (!res.ok) throw new Error('Failed to create node link');
+      await requestOrNotify(
+        '他の業務フローとの連携を追加できませんでした',
+        `business-flows/nodes/${nodeId}/links`,
+        'POST',
+        input,
+      );
       // ノードの links 表示（連携バッジ）を反映するため再取得
       if (flowData) fetchFlowData(flowData.id);
     },
-    [flowData, fetchFlowData, getHeaders]
+    [flowData, fetchFlowData, requestOrNotify]
   );
 
   const handleDeleteNodeLink = useCallback(
     async (linkId: string) => {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/business-flows/node-links/${linkId}`, {
-        method: 'DELETE',
-        headers,
-      });
-      if (!res.ok) throw new Error('Failed to delete node link');
+      await requestOrNotify(
+        '他の業務フローとの連携を削除できませんでした',
+        `business-flows/node-links/${linkId}`,
+        'DELETE',
+      );
       if (flowData) fetchFlowData(flowData.id);
     },
-    [flowData, fetchFlowData, getHeaders]
+    [flowData, fetchFlowData, requestOrNotify]
   );
 
   // 連携先フローのノード一覧（連携先ノード選択用）
@@ -2367,9 +1928,35 @@ export default function ProjectFlowDetailPage() {
         fetchFlowData(flowData.id);
       } catch (err) {
         console.error('Failed to save node information links:', err);
+        notifySaveError('INPUT / OUTPUT の保存に失敗しました', RETRY);
       }
     },
-    [flowData, fetchFlowData, getHeaders]
+    [flowData, fetchFlowData, getHeaders, notifySaveError]
+  );
+
+  // ノードで使う画面の紐づけを保存。レスポンスで該当ノードだけ差し替える（全体の再取得はしない）。
+  const handleSaveNodeScreens = useCallback(
+    async (nodeId: string, screens: Array<{ slug: string; label?: string | null }>) => {
+      if (!flowData) return;
+      try {
+        const res = await fetch(
+          `${API_URL}/api/business-flows/${flowData.id}/nodes/${nodeId}/screens`,
+          { method: 'PUT', headers: getHeaders(), body: JSON.stringify({ screens }) },
+        );
+        if (!res.ok) throw new Error('Failed to save node screens');
+        const saved = await res.json();
+        setFlowData((prev) =>
+          prev && {
+            ...prev,
+            nodes: prev.nodes.map((n) => (n.id === nodeId ? { ...n, screens: saved } : n)),
+          },
+        );
+      } catch (err) {
+        console.error('Failed to save node screens:', err);
+        notifySaveError('画面の紐づけを保存できませんでした');
+      }
+    },
+    [flowData, getHeaders, notifySaveError]
   );
 
   // 情報種別マスタにその場で新規追加（ノード/矢印パネルから）。作成後に一覧を再取得して各セレクトへ反映。
@@ -2381,10 +1968,11 @@ export default function ProjectFlowDetailPage() {
         return created;
       } catch (err) {
         console.error('Failed to create information type:', err);
+        notifySaveError('情報種別を追加できませんでした', RETRY);
         return null;
       }
     },
-    [projectId]
+    [projectId, notifySaveError]
   );
 
   // ===========================================
@@ -2417,9 +2005,10 @@ export default function ProjectFlowDetailPage() {
         setAnnotations((prev) => [...prev, created]);
       } catch (err) {
         console.error('Failed to create annotation:', err);
+        notifySaveError('注釈を追加できませんでした', RETRY);
       }
     },
-    [flowData, getHeaders]
+    [flowData, getHeaders, notifySaveError]
   );
 
   const handleUpdateAnnotation = useCallback(
@@ -2458,11 +2047,12 @@ export default function ProjectFlowDetailPage() {
         if (!res.ok) throw new Error('Failed to update annotation');
       } catch (err) {
         console.error('Failed to update annotation:', err);
+        notifySaveError('注釈の保存に失敗しました');
         // 失敗時はサーバ状態へ戻す
         fetchAnnotations(flowData.id);
       }
     },
-    [flowData, getHeaders, fetchAnnotations]
+    [flowData, getHeaders, fetchAnnotations, notifySaveError]
   );
 
   const handleDeleteAnnotation = useCallback(
@@ -2482,59 +2072,33 @@ export default function ProjectFlowDetailPage() {
         if (!res.ok) throw new Error('Failed to delete annotation');
       } catch (err) {
         console.error('Failed to delete annotation:', err);
+        notifySaveError('注釈の削除に失敗しました');
         fetchAnnotations(flowData.id);
       }
     },
-    [flowData, getHeaders, fetchAnnotations]
+    [flowData, getHeaders, fetchAnnotations, notifySaveError]
   );
 
   // ===========================================
   // 表示ロール選択（フローごと localStorage 永続化）
   // ===========================================
-  const rolesStorageKey = useMemo(() => `flow-roles-${flowId}`, [flowId]);
-
-  // roles 取得・flow 切替時に選択状態を初期化（保存値があれば復元、無ければ全選択）
   useEffect(() => {
-    if (roles.length === 0) {
-      setSelectedRoleIds(null);
-      return;
-    }
-    const allIds = roles.map((r) => r.id);
-    let next = allIds;
-    try {
-      const raw = localStorage.getItem(rolesStorageKey);
-      if (raw) {
-        const saved = JSON.parse(raw) as string[];
-        if (Array.isArray(saved)) {
-          // 既に存在するロールのみに絞り込む
-          const filtered = saved.filter((id) => allIds.includes(id));
-          next = filtered.length > 0 ? filtered : allIds;
-        }
-      }
-    } catch {
-      next = allIds;
-    }
-    setSelectedRoleIds(next);
-  }, [roles, rolesStorageKey]);
+    setHiddenRoleIds(loadHiddenRoleIds(flowId));
+  }, [flowId]);
 
-  // 表示対象のロール（選択中のみ）
-  const visibleRoles = useMemo(() => {
-    if (selectedRoleIds === null) return roles;
-    const set = new Set(selectedRoleIds);
-    return roles.filter((r) => set.has(r.id));
-  }, [roles, selectedRoleIds]);
+  // 表示対象のロール
+  const visibleRoles = useMemo(
+    () => visibleRolesOf(roles, hiddenRoleIds),
+    [roles, hiddenRoleIds],
+  );
 
-  // 選択状態を保存しつつ更新
-  const persistSelectedRoles = useCallback(
+  // 非表示のロールを保存しつつ更新
+  const updateHiddenRoles = useCallback(
     (ids: string[]) => {
-      setSelectedRoleIds(ids);
-      try {
-        localStorage.setItem(rolesStorageKey, JSON.stringify(ids));
-      } catch {
-        /* noop */
-      }
+      setHiddenRoleIds(ids);
+      saveHiddenRoleIds(flowId, ids);
     },
-    [rolesStorageKey]
+    [flowId],
   );
 
   // フロー途中でロールを追加（名前 + 人/システム区分）
@@ -2542,24 +2106,13 @@ export default function ProjectFlowDetailPage() {
   // - projectId はクエリではなく body に入れる（バックエンド CreateRoleRequestDto.projectId は必須）。
   // - rolesApi.create（@/lib/api）は projectId をクエリに付けるだけで body に載せず、かつ
   //   トークンを 'token' キーで読む（本アプリは 'accessToken'）ため 401/400 になる。使わない。
-  // 作成後はロール一覧を再取得し、追加したロールは表示選択にも含める。
+  // 作成後はロール一覧を再取得する（隠したロール以外は表示されるので、追加したロールもすぐ出る）。
   const handleAddRole = useCallback(
     async (name: string, type: RoleType) => {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/roles`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ projectId, name, type }),
-      });
-      if (!res.ok) throw new Error('Failed to create role');
-      const created = (await res.json()) as Role;
-      // 追加直後から図に出るよう、現在の選択（無指定=全選択）に新ロールを足して永続化。
-      // この永続値を roles 再取得後の選択初期化 useEffect が拾い、新ロールも表示される。
-      const current = selectedRoleIds ?? roles.map((r) => r.id);
-      persistSelectedRoles(Array.from(new Set([...current, created.id])));
+      await requestOrNotify('ロールを追加できませんでした', 'roles', 'POST', { projectId, name, type });
       await fetchRoles();
     },
-    [projectId, selectedRoleIds, roles, persistSelectedRoles, fetchRoles, getHeaders]
+    [projectId, fetchRoles, requestOrNotify]
   );
 
   // 個別業務定義の「次工程（渡し先ロール）」用にロールをその場で新規作成する。
@@ -2572,7 +2125,7 @@ export default function ProjectFlowDetailPage() {
         headers,
         body: JSON.stringify({ projectId, name, type: 'HUMAN' }),
       });
-      if (!res.ok) throw new Error('Failed to create role');
+      if (!res.ok) throw new Error(await responseMessage(res, 'ロールの作成に失敗しました'));
       const created = (await res.json()) as Role;
       await fetchRoles();
       return created.name;
@@ -2587,16 +2140,10 @@ export default function ProjectFlowDetailPage() {
       roleId: string,
       patch: { name?: string; type?: RoleType; systemId?: string | null; color?: string }
     ) => {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/roles/${roleId}`, {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify(patch),
-      });
-      if (!res.ok) throw new Error('Failed to update role');
+      await requestOrNotify('ロールを保存できませんでした', `roles/${roleId}`, 'PATCH', patch);
       await fetchRoles();
     },
-    [fetchRoles, getHeaders]
+    [fetchRoles, requestOrNotify]
   );
 
   // ロール削除。DELETE /api/roles/:id → 成功後 fetchRoles で一覧更新。
@@ -2611,12 +2158,7 @@ export default function ProjectFlowDetailPage() {
         ? `ロール「${role?.name ?? ''}」を削除しますか？\nこのレーンの ${assigned} 件のノードは「未割当」に戻ります（ノード自体は消えません）。`
         : `ロール「${role?.name ?? ''}」を削除しますか？`;
       if (typeof window !== 'undefined' && !window.confirm(msg)) return;
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/roles/${roleId}`, {
-        method: 'DELETE',
-        headers,
-      });
-      if (!res.ok) throw new Error('Failed to delete role');
+      await requestOrNotify('ロールを削除できませんでした', `roles/${roleId}`, 'DELETE');
       await fetchRoles();
       // サーバ側は FlowNode.role を SetNull する。ローカルの flowData も読み直して、
       // ノードが削除済み roleId を持ち続けないようにする（以後の Undo スナップショットに
@@ -2629,17 +2171,15 @@ export default function ProjectFlowDetailPage() {
   // ロールのチェック切替
   const toggleRole = useCallback(
     (roleId: string, checked: boolean) => {
-      const current = selectedRoleIds ?? roles.map((r) => r.id);
-
       if (checked) {
-        persistSelectedRoles(Array.from(new Set([...current, roleId])));
+        updateHiddenRoles(hiddenRoleIds.filter((id) => id !== roleId));
         return;
       }
 
       // 外す場合：このフロー内で当該ロールに割り当てられたノードがあるか確認
       const affected = (flowData?.nodes ?? []).filter((n) => n.roleId === roleId);
       if (affected.length === 0) {
-        persistSelectedRoles(current.filter((id) => id !== roleId));
+        updateHiddenRoles([...hiddenRoleIds, roleId]);
         return;
       }
 
@@ -2655,7 +2195,7 @@ export default function ProjectFlowDetailPage() {
         })),
       });
     },
-    [selectedRoleIds, roles, flowData, persistSelectedRoles]
+    [hiddenRoleIds, roles, flowData, updateHiddenRoles]
   );
 
   // 再割当ダイアログの確定：各ノードの roleId を更新 → 再取得 → チェックを外す
@@ -2669,7 +2209,11 @@ export default function ProjectFlowDetailPage() {
         const res = await fetch(`${API_URL}/api/business-flows/${flowData.id}/nodes/${node.id}`, {
           method: 'PUT',
           headers,
-          body: JSON.stringify({ roleId: node.targetRoleId }),
+          // ロールだけ変えるとノードは元のレーンの場所に残るため、新しいレーンの中の座標も送る。
+          body: JSON.stringify({
+            roleId: node.targetRoleId,
+            ...(lanePositionRef.current?.(node.id, node.targetRoleId) ?? {}),
+          }),
         });
         if (!res.ok) throw new Error('Failed to reassign node role');
       }
@@ -2677,16 +2221,18 @@ export default function ProjectFlowDetailPage() {
       const removedRoleId = reassign.roleId;
       setReassign(null);
       // 当該ロールのチェックを外す
-      const current = selectedRoleIds ?? roles.map((r) => r.id);
-      persistSelectedRoles(current.filter((id) => id !== removedRoleId));
+      updateHiddenRoles([...hiddenRoleIds, removedRoleId]);
       // 再取得（再割当の反映）
       fetchFlowData(flowData.id);
     } catch (err) {
       console.error('Failed to reassign nodes:', err);
+      setReassign(null);
+      notifySaveError('ノードの再割当に失敗しました', '途中まで変更された可能性があります。図を確認してください。');
+      await fetchFlowData(flowData.id, true);
     } finally {
       setReassignBusy(false);
     }
-  }, [reassign, flowData, getHeaders, selectedRoleIds, roles, persistSelectedRoles, fetchFlowData]);
+  }, [reassign, flowData, getHeaders, hiddenRoleIds, updateHiddenRoles, fetchFlowData, notifySaveError]);
 
   // ===========================================
   // Mermaid から生成（import）
@@ -2942,8 +2488,8 @@ export default function ProjectFlowDetailPage() {
   return (
     <div className="space-y-4 h-full">
       {/* ヘッダー */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="flex shrink-0 items-center gap-2">
           <Link href={`/dashboard/projects/${projectId}/flows`}>
             <Button variant="ghost" className="text-gray-600">
               <ArrowLeft className="w-4 h-4 mr-2" />
@@ -2959,7 +2505,7 @@ export default function ProjectFlowDetailPage() {
               </Button>
             </Link>
           )}
-          <span className="hidden items-center gap-1.5 text-sm font-medium text-gray-700 sm:inline-flex">
+          <span className="hidden items-center gap-1.5 whitespace-nowrap text-sm font-medium text-gray-700 sm:inline-flex">
             {flowData.parentId ? '詳細フロー編集' : '業務フロー編集'}
             <HelpTooltip text="役割（ロール）ごとのスイムレーン上で処理を並べ、矢印でつなぐ図です。ノードのドラッグでロール移動・並び替えができ、ダブルクリックで子フロー（詳細フロー）に潜れます。" />
           </span>
@@ -3093,7 +2639,7 @@ export default function ProjectFlowDetailPage() {
             size="sm"
             canEdit={canEdit}
             withModeChoice={false}
-            importHint="選択した JSON でこの業務フローの中身（ノード・矢印・業務定義・注釈・情報リンク）を丸ごと置き換えます。注意: このバンドルに含まれない、矢印やノードに紐づくデータは巻き添えで消えます — 具体的にはインターフェース定義（IF定義）とその列、矢印⇔API連携リンク、クロスフロー入出力リンク（FlowNodeLink）。また CRUD マッピング・GAP の asis/tobe ノード参照・第2レベルDFDの FUNCTION ノード参照は NULL 化されます。childFlowId（業務ブロックの子フローへのリンク）は保持されますが、その子フローが別フローのノードに既に紐づいている場合はリンクを外して取り込みます。小さな編集のつもりで、これらの紐づけがあるフローへの get→PUT は避け、ノード/矢印単位のツールを使ってください。"
+            importHint="選択した JSON の内容で、この業務フローの工程・矢印・業務定義・注釈・情報リンクを置き換えます。このフローから書き出した JSON なら、残っている工程と矢印は同じものとして更新されるため、GAP・CRUD・インターフェース定義などの紐づけは保たれます。JSON に無い工程と矢印は、紐づけごと削除されます。"
             getExport={() => entityJsonIo.exportFlow(flowData.id)}
             onImport={(parsed) =>
               entityJsonIo.importFlow(flowData.id, parsed as EntityBundle)
@@ -3120,9 +2666,9 @@ export default function ProjectFlowDetailPage() {
             >
               <Users className="w-4 h-4 mr-2" />
               ロール
-              {selectedRoleIds && roles.length > 0 && (
+              {roles.length > 0 && (
                 <span className="ml-2 text-xs text-gray-500">
-                  {selectedRoleIds.length}/{roles.length}
+                  {visibleRoles.length}/{roles.length}
                 </span>
               )}
             </Button>
@@ -3195,9 +2741,7 @@ export default function ProjectFlowDetailPage() {
                           );
                         }
                         return list.map((r) => {
-                          const checked = selectedRoleIds
-                            ? selectedRoleIds.includes(r.id)
-                            : true;
+                          const checked = !hiddenRoleIds.includes(r.id);
                           const typeLabel =
                             r.type === 'SYSTEM'
                               ? 'システム'
@@ -3251,7 +2795,7 @@ export default function ProjectFlowDetailPage() {
                         type="button"
                         className="text-xs text-blue-600 hover:underline"
                         onClick={() =>
-                          persistSelectedRoles(roles.map((rr) => rr.id))
+                          updateHiddenRoles([])
                         }
                       >
                         すべて表示
@@ -3344,20 +2888,6 @@ export default function ProjectFlowDetailPage() {
           activeTab === 'flow' ? '' : 'hidden'
         }`}
       >
-        {activeTab === 'flow' && canEdit && (
-          <div className="absolute top-2 right-2 z-20">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setRoleOrderOpen(true)}
-              className="h-8 bg-white/95 backdrop-blur border-gray-300 text-gray-700 shadow-sm hover:bg-white"
-              title="レーン（ロール）の並び順を変更"
-            >
-              <ArrowDownUp className="h-4 w-4 mr-1.5" />
-              レーンの順番
-            </Button>
-          </div>
-        )}
         <RoleOrderDialog
           projectId={projectId}
           roles={roles}
@@ -3399,12 +2929,7 @@ export default function ProjectFlowDetailPage() {
             });
             // roleId は送らない（並び替えはノードのロールを変えない。整形と同じ規約）。
             const positions = layoutToPositionPatches(layout.nodes, flowData.nodes);
-            const edges = layout.edges.map((e) => ({
-              id: e.id,
-              sourceHandle: e.sourceHandle,
-              targetHandle: e.targetHandle,
-            }));
-            await handleTidyNodes(positions, edges);
+            await handleTidyNodes(positions, edgesToAutoHandles(flowData.edges));
           }}
         />
         <SwimlaneCanvas
@@ -3414,11 +2939,18 @@ export default function ProjectFlowDetailPage() {
           nodeImages={nodeImages}
           onImageUndoStateChange={handleImageUndoState}
           imageUndoApiRef={imageUndoApiRef}
+          lanePositionRef={lanePositionRef}
+          onInspectorClose={ro(() => void fetchFlowData(flowData.id, true))}
           otherFlows={otherFlows}
           informationTypes={informationTypes}
           onSaveNodeInformationLinks={ro(handleSaveNodeInformationLinks)}
+          onSaveNodeScreens={ro(handleSaveNodeScreens)}
           onCreateInformationType={ro(handleCreateInformationType)}
-          onBack={flowHistory.length > 1 ? handleBack : undefined}
+          onBack={
+            flowData.parentId
+              ? () => router.push(`/dashboard/projects/${projectId}/flows/${flowData.parentId}`)
+              : undefined
+          }
           onUpdateFlow={ro(handleFlowUpdate)}
           onCreateNode={ro(handleNodeCreate)}
           onConnectNodes={ro(handleEdgeCreate)}
@@ -3437,8 +2969,7 @@ export default function ProjectFlowDetailPage() {
           onRedo={ro(redo)}
           canUndo={canEdit && canUndo}
           canRedo={canEdit && canRedo}
-          onCreateChildFlow={ro(handleChildFlowCreate)}
-          onOpenChildFlow={handleNodeDoubleClick}
+          onCreateChildFlow={ro(handleNodeDrillDown)}
           onNodeDoubleClick={handleNodeDrillDown}
           onFetchNodeLinks={handleFetchNodeLinks}
           onCreateNodeLink={ro(handleCreateNodeLink)}
@@ -3468,8 +2999,11 @@ export default function ProjectFlowDetailPage() {
               ここで保存した内容は「業務定義シート（全フロー一覧）」にも反映されます。
             </p>
           </div>
+          <EditGate dim={false}>
           <FlowDefinitionPanel
-            flowId={flowId}
+            key={flowData.id}
+            flowId={flowData.id}
+            canEdit={canEdit}
             projectId={projectId}
             roles={roles}
             nodes={flowData?.nodes ?? []}
@@ -3482,6 +3016,7 @@ export default function ProjectFlowDetailPage() {
             }
             onCreateRole={handleCreateDefinitionRole}
           />
+          </EditGate>
         </div>
       )}
 
@@ -3495,7 +3030,7 @@ export default function ProjectFlowDetailPage() {
               C=作成 / R=参照 / U=更新 / O=出力 / A=承認 を付与し、二重管理（複数ロールが C/U）・属人化（作成者1名）を発見します。
             </p>
           </div>
-          <CruoaMatrix flowId={flowId} roles={roles} />
+          <CruoaMatrix key={flowData.id} flowId={flowData.id} roles={roles} />
         </div>
       )}
 
@@ -3677,6 +3212,10 @@ export default function ProjectFlowDetailPage() {
             }
             rows={12}
             className={`text-gray-800 min-h-[240px] ${mermaidImportMode === 'mermaid' ? 'font-mono text-xs' : 'text-sm'}`}
+            disabled={mermaidImporting}
+          />
+          <AiModelSelect
+            promptKey={mermaidImportMode === 'mermaid' ? 'mermaid-to-flow' : 'flow-from-text'}
             disabled={mermaidImporting}
           />
           {mermaidImportError && (

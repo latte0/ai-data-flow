@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { Role } from './flow-types';
 import { cruoaApi } from '@/lib/cruoa';
+import { useReadOnly } from '@/components/read-only-context';
 
 /**
  * 情報の地図（CRUOA マトリクス）エディタ。
@@ -82,24 +83,34 @@ export function CruoaMatrix({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedAt, setSavedAt] = useState<number | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const { canEdit } = useReadOnly();
+  // 列がまだ保存されておらず、手も加えていない（＝既定の列を出しているだけ）
+  const untouchedDefaults = useRef(false);
 
-  // 既定列（プロジェクトのロール、無ければ汎用列）
+  // 既定列（プロジェクトのロール、無ければ汎用列）。
+  // 列の id は全フロー共通の主キーなので毎回新しく採番する（ロール id や連番から作ると、
+  // 2 つ目のフローの保存が一意制約で失敗する）。
   const defaultCols = useCallback((): MatrixCol[] => {
     if (roles.length > 0) {
-      return roles.map((r) => ({ id: `role:${r.id}`, label: r.name, roleId: r.id }));
+      return roles.map((r) => ({ id: crypto.randomUUID(), label: r.name, roleId: r.id }));
     }
-    return [
-      { id: 'c1', label: '担当者' },
-      { id: 'c2', label: '部長' },
-      { id: 'c3', label: 'ERP' },
-      { id: 'c4', label: 'Excel' },
-      { id: 'c5', label: 'メール' },
-      { id: 'c6', label: '仕入先' },
-    ];
+    return ['担当者', '部長', 'ERP', 'Excel', 'メール', '仕入先'].map((label) => ({
+      id: crypto.randomUUID(),
+      label,
+    }));
   }, [roles]);
+
+  // ロールの一覧は画面の都合で読み直される。そのたびに表を読み直すと、入力中の内容が消える
+  const defaultColsRef = useRef(defaultCols);
+  useEffect(() => {
+    defaultColsRef.current = defaultCols;
+    if (untouchedDefaults.current) setCols(defaultCols());
+  }, [defaultCols]);
 
   const fetchSheet = useCallback(async () => {
     setLoading(true);
+    setLoadFailed(false);
     setError(null);
     try {
       const data = await cruoaApi.get(flowId);
@@ -116,7 +127,8 @@ export function CruoaMatrix({
                 label: c.label ?? '',
                 ...(c.roleId ? { roleId: c.roleId } : {}),
               }))
-          : defaultCols();
+          : defaultColsRef.current();
+      untouchedDefaults.current = fetchedCols.length === 0;
       setCols(effectiveCols);
 
       const restoredRows: MatrixRow[] = [...fetchedRows]
@@ -133,18 +145,21 @@ export function CruoaMatrix({
       setRows(restoredRows);
     } catch (err) {
       console.error('Failed to fetch CRUOA matrix:', err);
-      setError('情報の地図の読み込み中にエラーが発生しました');
-      setCols(defaultCols());
+      // 空の表を出すと、保存したときに登録済みの内容を上書きしてしまう
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
-  }, [flowId, defaultCols]);
+  }, [flowId]);
 
   useEffect(() => {
     fetchSheet();
   }, [fetchSheet]);
 
-  const dirty = () => setSavedAt(null);
+  const dirty = () => {
+    untouchedDefaults.current = false;
+    setSavedAt(null);
+  };
 
   const addRow = () => {
     setRows((prev) => [
@@ -181,7 +196,7 @@ export function CruoaMatrix({
   const addCol = () => {
     setCols((prev) => [
       ...prev,
-      { id: `c${Date.now().toString(36)}`, label: '新しい列' },
+      { id: crypto.randomUUID(), label: '新しい列' },
     ]);
     dirty();
   };
@@ -232,6 +247,7 @@ export function CruoaMatrix({
         rows: payloadRows,
         cells: payloadCells,
       });
+      untouchedDefaults.current = false;
       setSavedAt(Date.now());
     } catch (err) {
       console.error('Failed to save CRUOA matrix:', err);
@@ -279,8 +295,19 @@ export function CruoaMatrix({
     return set;
   }, [rows, cols]);
 
+  if (loadFailed) {
+    return (
+      <div className="flex flex-col items-center gap-3 rounded-lg border border-red-200 bg-red-50 py-10 text-sm text-red-700">
+        情報の地図を読み込めませんでした。
+        <Button variant="outline" size="sm" onClick={() => void fetchSheet()}>
+          もう一度読み込む
+        </Button>
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-3">
+    <fieldset disabled={!canEdit} className="min-w-0 space-y-3">
       {/* 凡例 + ツールバー */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-gray-600">
@@ -295,7 +322,7 @@ export function CruoaMatrix({
             </span>
           ))}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        {canEdit && <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={addCol} className="gap-1.5">
             <Plus className="h-4 w-4" />
             列（ロール）を追加
@@ -319,7 +346,7 @@ export function CruoaMatrix({
             )}
             {saving ? '保存中...' : savedAt ? '保存しました' : '保存'}
           </Button>
-        </div>
+        </div>}
       </div>
 
       {error && (
@@ -481,6 +508,6 @@ export function CruoaMatrix({
           </CardContent>
         </Card>
       )}
-    </div>
+    </fieldset>
   );
 }

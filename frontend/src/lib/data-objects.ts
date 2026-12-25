@@ -1,3 +1,5 @@
+import { responseMessage } from '@/lib/response-message';
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
 // ========== 型 ==========
@@ -165,6 +167,12 @@ function headers(): Record<string, string> {
   return h;
 }
 
+/** オブジェクトは名前で共有するマスタなので、同名は登録できない（409） */
+async function objectSaveError(res: Response, fallback: string): Promise<string> {
+  if (res.status === 409) return '同じ名前のオブジェクトが既にあります。別の名前を付けてください';
+  return responseMessage(res, fallback);
+}
+
 export const dataObjectApi = {
   /** オブジェクト関係性マップ取得（objects＋relations）。GET /api/projects/:projectId/data-objects */
   async getGraph(projectId: string): Promise<ObjectGraphDto> {
@@ -190,7 +198,7 @@ export const dataObjectApi = {
     const res = await fetch(`${API_URL}/api/projects/${projectId}/data-objects`, {
       method: 'POST', headers: headers(), body: JSON.stringify(body),
     });
-    if (!res.ok) throw new Error('オブジェクトの作成に失敗しました');
+    if (!res.ok) throw new Error(await objectSaveError(res, 'オブジェクトの作成に失敗しました'));
     return res.json();
   },
 
@@ -208,7 +216,7 @@ export const dataObjectApi = {
     const res = await fetch(`${API_URL}/api/data-objects/${id}`, {
       method: 'PATCH', headers: headers(), body: JSON.stringify(patch),
     });
-    if (!res.ok) throw new Error('オブジェクトの更新に失敗しました');
+    if (!res.ok) throw new Error(await objectSaveError(res, 'オブジェクトの更新に失敗しました'));
     return res.json();
   },
 

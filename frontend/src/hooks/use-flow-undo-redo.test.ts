@@ -38,6 +38,17 @@ describe('serializeSnapshot', () => {
               order: 0,
             },
           ],
+          screens: [
+            {
+              id: 's1',
+              slug: '/orders/new',
+              label: '受注登録',
+              order: 0,
+              imageUrl: 'https://example.com/a.png',
+              figmaUrl: null,
+              hasScreenshot: true,
+            },
+          ],
         },
       ],
     };
@@ -62,6 +73,7 @@ describe('serializeSnapshot', () => {
       informationLinks: [
         { informationTypeId: 'it1', direction: 'OUTPUT', order: 0 },
       ],
+      screens: [{ slug: '/orders/new', label: '受注登録' }],
     });
   });
 
@@ -226,5 +238,82 @@ describe('findSnapshotIndex（読み直した履歴の中の現在位置を探�
   it('見つからなければ -1', () => {
     expect(findSnapshotIndex(stack, snapOf('Z'))).toBe(-1);
     expect(findSnapshotIndex([], snapOf('A'))).toBe(-1);
+  });
+});
+
+describe('screens を持たない旧スナップショットとの比較', () => {
+  const node = { id: 'n1', label: 'A' };
+  it('紐づけが 0 件なら同じ状態とみなす（読み込み直後に余計な履歴を積まない）', () => {
+    expect(
+      snapshotsEqual({ nodes: [node], edges: [] }, { nodes: [{ ...node, screens: [] }], edges: [] }),
+    ).toBe(true);
+  });
+  it('紐づけの追加は変化として検出する', () => {
+    expect(
+      snapshotsEqual(
+        { nodes: [node], edges: [] },
+        { nodes: [{ ...node, screens: [{ slug: '/a' }] }], edges: [] },
+      ),
+    ).toBe(false);
+  });
+});
+
+describe('削除の Undo で戻す紐づけ', () => {
+  const flowWith = (extra: object, edgeExtra: object = {}): FlowData => ({
+    ...baseFlow,
+    nodes: [{ id: 'n1', type: 'PROCESS', label: '受注', positionX: 1, positionY: 1, ...extra }],
+    edges: [{ id: 'e1', sourceNodeId: 'n1', targetNodeId: 'n1', ...edgeExtra }],
+  });
+  const refs = {
+    attachments: [{ attachmentId: 'a1', order: 0, caption: null }],
+    knowledgeNodeIds: ['k1'],
+    crudMappingIds: ['c1'],
+    inboundLinkIds: [],
+  };
+
+  it('説明・フロー間の連携・矢印の API・外れる紐づけを含める', () => {
+    const snap = serializeSnapshot(
+      flowWith(
+        {
+          description: '電話で受ける',
+          links: [
+            {
+              id: 'l1',
+              nodeId: 'n1',
+              direction: 'OUTPUT',
+              targetFlowId: 'f2',
+              targetFlowName: '出荷',
+              targetNodeId: 't1',
+              targetNodeLabel: '梱包',
+              label: '受注票',
+              order: 0,
+            },
+          ],
+          restoreRefs: refs,
+        },
+        { apiLinks: [{ id: 'x', apiEndpointId: 'api1', method: 'GET', path: '/orders' }] },
+      ),
+    );
+    expect(snap.nodes[0]).toMatchObject({
+      description: '電話で受ける',
+      links: [
+        { direction: 'OUTPUT', targetFlowId: 'f2', targetNodeId: 't1', label: '受注票', order: 0 },
+      ],
+      restoreRefs: refs,
+    });
+    // 表示用の名前は restore の入力に無い項目なので含めない
+    expect(snap.nodes[0].links?.[0]).not.toHaveProperty('targetFlowName');
+    expect(snap.edges[0].apiLinks).toEqual([{ apiEndpointId: 'api1' }]);
+  });
+
+  it('連携や矢印の API が変わったら別の状態とみなす', () => {
+    const link = { id: 'l1', nodeId: 'n1', direction: 'OUTPUT', targetFlowId: 'f2' };
+    expect(snapshotsEqual(serializeSnapshot(flowWith({ links: [] })), serializeSnapshot(flowWith({ links: [link] })))).toBe(false);
+  });
+
+  it('添付などの紐づけだけの違いは同じ状態とみなす（添付を Undo の 1 手に数えない）', () => {
+    expect(
+      snapshotsEqual(serializeSnapshot(flowWith({})), serializeSnapshot(flowWith({ restoreRefs: refs }))),
+    ).toBe(true);
   });
 });

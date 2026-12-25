@@ -10,6 +10,7 @@ import {
   DialogTitle,
   DialogDescription,
 } from '@/components/ui/dialog';
+import { AiModelSelect } from '@/components/prompts/ai-model-select';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { HelpTooltip } from '@/components/ui/help-tooltip';
@@ -176,6 +177,8 @@ export function AiSuggestDialog({
             チェックした候補を子ノードとして追加します。
           </DialogDescription>
         </DialogHeader>
+
+        <AiModelSelect promptKey="issue-node-suggest" disabled={busy} />
 
         {/* 補足コンテキスト + 再生成 */}
         <div className="space-y-1.5">

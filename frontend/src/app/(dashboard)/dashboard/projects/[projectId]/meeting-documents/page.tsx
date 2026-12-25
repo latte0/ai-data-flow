@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
 import { useReadOnly } from '@/components/read-only-context';
+import { useToast } from '@/components/ui/use-toast';
 import { cn } from '@/lib/utils';
 import {
   Loader2,
@@ -29,6 +30,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { GoogleShareGuide } from '@/components/google/GoogleShareGuide';
 import {
   meetingDocumentApi,
   type MeetingDocument,
@@ -257,6 +259,11 @@ export default function MeetingDocumentsPage() {
   const params = useParams();
   const projectId = params.projectId as string;
   const { canEdit } = useReadOnly();
+  const { toast } = useToast();
+  const showError = useCallback(
+    (title: string) => toast({ variant: 'destructive', title }),
+    [toast],
+  );
 
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [documents, setDocuments] = useState<MeetingDocument[]>([]);
@@ -421,11 +428,12 @@ export default function MeetingDocumentsPage() {
       await loadList(created.id);
       broadcastDocsChanged();
     } catch {
-      /* noop（一覧エラーは loadList が拾う） */
+      // 一覧の読み込みエラーは loadList が表示する。入力欄は開いたままなので、押し直せる。
+      showError('ドキュメントを作成できませんでした');
     } finally {
       setCreating(false);
     }
-  }, [creatingIn, projectId, createKind, createTitle, createUrl, loadList, broadcastDocsChanged]);
+  }, [creatingIn, projectId, createKind, createTitle, createUrl, loadList, broadcastDocsChanged, showError]);
 
   const handleDelete = useCallback(
     async (id: string) => {
@@ -436,10 +444,10 @@ export default function MeetingDocumentsPage() {
         await loadList();
         broadcastDocsChanged();
       } catch {
-        /* noop */
+        showError('ドキュメントを削除できませんでした');
       }
     },
-    [selectedId, loadList, broadcastDocsChanged],
+    [selectedId, loadList, broadcastDocsChanged, showError],
   );
 
   const toggleFolder = useCallback((key: string) => {
@@ -458,28 +466,27 @@ export default function MeetingDocumentsPage() {
       );
       broadcastDocsChanged();
     } catch {
-      /* noop */
+      // 保存できていない名前を、保存済みのように見せない
+      setTitleDraft((draft) => (draft.trim() === next ? selectedDoc.title : draft));
+      showError('ドキュメント名を保存できませんでした');
     }
-  }, [selectedDoc, titleDraft, broadcastDocsChanged]);
+  }, [selectedDoc, titleDraft, broadcastDocsChanged, showError]);
 
   // GOOGLE_DOC の URL 保存（自動保存）。ローカル一覧を即時更新（全件再取得しないので
   // 入力中に iframe が再読込されてチラつくのを防ぐ）。
+  // URL を変えると取り込み済みの本文・タブ構成はサーバー側で消えるため、応答をそのまま反映する。
+  const selectedDocId = selectedDoc?.id;
   const handleSaveGoogleUrl = useCallback(
-    (url: string) => {
-      if (!selectedDoc) return;
-      const next = url.trim() === '' ? null : url.trim();
-      meetingDocumentApi
-        .update(selectedDoc.id, { googleDocUrl: next })
-        .then((updated) => {
-          setDocuments((list) =>
-            list.map((d) => (d.id === selectedDoc.id ? { ...d, googleDocUrl: updated.googleDocUrl } : d)),
-          );
-        })
-        .catch(() => {
-          /* noop */
-        });
+    async (url: string) => {
+      if (!selectedDocId) return;
+      const updated = await meetingDocumentApi.update(selectedDocId, {
+        googleDocUrl: url || null,
+      });
+      setDocuments((list) =>
+        list.map((d) => (d.id === selectedDocId ? { ...d, ...updated } : d)),
+      );
     },
-    [selectedDoc],
+    [selectedDocId],
   );
 
   const hasMeetings = sortedMeetings.length > 0;
@@ -497,6 +504,8 @@ export default function MeetingDocumentsPage() {
         backHref={`/dashboard/projects/${projectId}`}
         backLabel="プロジェクトへ戻る"
       />
+
+      <GoogleShareGuide projectId={projectId} />
 
       <div className="flex h-[calc(100vh-200px)] min-h-[520px] gap-3">
         {/* 左: 会議フォルダ＋ドキュメント一覧 */}

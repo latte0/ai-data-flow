@@ -109,8 +109,8 @@ export default function RegisterPage() {
               name="password"
               type="password"
               required
-              minLength={6}
-              placeholder="6文字以上"
+              minLength={8}
+              placeholder="8文字以上"
               className="bg-white border-gray-300 text-gray-900"
             />
           </div>

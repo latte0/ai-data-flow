@@ -35,6 +35,18 @@ export type NodeInformationLink = {
   } | null;
 };
 
+/** ノードで使う画面。slug はページ別スクリーンショットの slug と対応する。 */
+export type NodeScreen = {
+  id: string;
+  slug: string;
+  label: string | null;
+  order: number;
+  /** 代表スクリーンショット（画像として表示できるもの。無ければ null）。 */
+  imageUrl: string | null;
+  figmaUrl: string | null;
+  hasScreenshot: boolean;
+};
+
 /** ノードに紐づくクロスフロー入出力リンク。 */
 export type FlowNodeLink = {
   id: string;
@@ -46,6 +58,17 @@ export type FlowNodeLink = {
   targetNodeLabel?: string | null;
   label?: string | null;
   order?: number;
+};
+
+/**
+ * ノードを削除すると一緒に消える／外れる紐づけ（GET フロー詳細に含まれる。何も無ければ省略）。
+ * 画面には出さず、削除の Undo で PUT /restore にそのまま送り返す。
+ */
+export type NodeRestoreRefs = {
+  attachments?: Array<{ attachmentId: string; order?: number; caption?: string | null }>;
+  knowledgeNodeIds?: string[];
+  crudMappingIds?: string[];
+  inboundLinkIds?: string[];
 };
 
 export type FlowDataNode = {
@@ -69,6 +92,8 @@ export type FlowDataNode = {
   links?: FlowNodeLink[];
   /** このノードの INPUT/OUTPUT を情報種別マスタから選んだリンク（GET フロー詳細に含まれる）。 */
   informationLinks?: NodeInformationLink[];
+  /** このノードで使う画面（GET フロー詳細に含まれる）。 */
+  screens?: NodeScreen[];
   /** 処理時間（実カラム。旧 metadata.duration）。 */
   processingTime?: string | null;
   /** 今回の対応数（実カラム。旧 metadata.handledCount）。 */
@@ -77,6 +102,7 @@ export type FlowDataNode = {
   supplement?: string | null;
   /** ノードに紐づく補足情報（旧データの後方互換用）。 */
   metadata?: Record<string, unknown>;
+  restoreRefs?: NodeRestoreRefs;
 };
 
 /** 連携先フロー選択用の軽量フロー情報（project/:id/all のレスポンス）。 */

@@ -77,21 +77,18 @@ export default function ProjectDetailPage() {
       const headers = getHeaders();
 
       // 各データを並列で取得
-      const [tablesRes, flowsRes, rolesRes] = await Promise.all([
+      const [projectRes, tablesRes, flowsRes, rolesRes] = await Promise.all([
+        fetch(`${API_URL}/api/projects/${projectId}`, { headers }),
         fetch(`${API_URL}/api/tables/project/${projectId}`, { headers }),
         fetch(`${API_URL}/api/business-flows/project/${projectId}`, { headers }),
         fetch(`${API_URL}/api/roles/project/${projectId}`, { headers }),
       ]);
 
+      // 取得できないとき（本文なしの 200 を含む）は見出しを「プロジェクト」のままにする
+      setProject(projectRes.ok ? await projectRes.json().catch(() => null) : null);
       if (tablesRes.ok) setTables(await tablesRes.json());
       if (flowsRes.ok) setFlows(await flowsRes.json());
       if (rolesRes.ok) setRoles(await rolesRes.json());
-
-      // プロジェクト名をローカルストレージから取得
-      const projectName = localStorage.getItem('selectedProjectName');
-      if (projectName) {
-        setProject({ id: projectId, name: projectName, slug: '', description: '' });
-      }
     } catch (err) {
       console.error('Failed to fetch project data:', err);
     } finally {

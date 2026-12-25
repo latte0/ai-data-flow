@@ -138,6 +138,7 @@ export function SmartChips({ kpi }: { kpi: KpiDto }) {
 /**
  * 達成率（%）。baseline→target の間で current がどこまで進んだか。
  * baseline が無い場合は 目標に対する現在値の比率で代替（減らす指標は 目標/現在）。
+ * 維持する指標は、目標から上下どちらに外れても、外れた割合だけ下げる。
  * 計算できなければ null。
  */
 export function achievementRate(kpi: KpiDto): number | null {
@@ -146,7 +147,11 @@ export function achievementRate(kpi: KpiDto): number | null {
   const c = kpi.currentValue;
   if (t == null || c == null) return null;
   let rate: number;
-  if (b != null && t !== b) {
+  if (kpi.direction === 'MAINTAIN') {
+    if (c === t) return 100;
+    if (t === 0) return null;
+    rate = (1 - Math.abs(c - t) / Math.abs(t)) * 100;
+  } else if (b != null && t !== b) {
     rate = ((c - b) / (t - b)) * 100;
   } else if (kpi.direction === 'DECREASE') {
     if (c === 0) return 100;

@@ -17,6 +17,7 @@ import { useTabParam } from '@/hooks/use-tab-param'
 import { useReadOnly } from '@/components/read-only-context'
 import { EditGate } from '@/components/edit-gate'
 import { ProjectBundleIo } from '@/components/io/ProjectBundleIo'
+import { responseMessage } from '@/lib/response-message'
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
@@ -53,6 +54,8 @@ export default function ProjectSettingsPage() {
   const [description, setDescription] = useState('');
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  // 削除の確認に入力してもらうプロジェクト名
+  const [deleteName, setDeleteName] = useState('');
 
   const getHeaders = useCallback(() => {
     const token = localStorage.getItem('accessToken');
@@ -64,10 +67,10 @@ export default function ProjectSettingsPage() {
   const fetchProject = useCallback(async () => {
     try {
       const headers = getHeaders();
-      const orgId = 'e42e4464-e601-47f6-bf99-22412af4bfeb'; // TODO: 動的に取得
-      const res = await fetch(`${API_URL}/api/organizations/${orgId}/projects/${projectId}`, { headers });
+      const res = await fetch(`${API_URL}/api/projects/${projectId}`, { headers });
       if (res.ok) {
         const data = await res.json();
+        if (!data) return;
         setProject(data);
         setName(data.name);
         setSlug(data.slug || '');
@@ -101,23 +104,36 @@ export default function ProjectSettingsPage() {
   }, [fetchProject, fetchRoles]);
 
   const handleSave = async () => {
-    if (!canEdit) return;
+    if (!canEdit || !project) return;
     setSaving(true);
     setMessage(null);
     try {
       const headers = getHeaders();
-      const orgId = 'e42e4464-e601-47f6-bf99-22412af4bfeb';
-      const res = await fetch(`${API_URL}/api/organizations/${orgId}/projects/${projectId}`, {
+      // 変えた項目だけを送る（昔の条件で作られたスラッグが、触っていないのに弾かれるのを防ぐ）
+      const res = await fetch(`${API_URL}/api/projects/${projectId}`, {
         method: 'PUT',
         headers,
-        body: JSON.stringify({ name, slug, description }),
+        body: JSON.stringify({
+          ...(name !== project.name ? { name } : {}),
+          ...(slug !== project.slug ? { slug } : {}),
+          ...(description !== (project.description || '') ? { description } : {}),
+        }),
       });
-      
+
       if (res.ok) {
         setMessage({ type: 'success', text: 'プロジェクト設定を保存しました' });
-        fetchProject();
+        await fetchProject();
+        window.dispatchEvent(new Event('brain-pro:project-updated')); // サイドバーの名前を更新
       } else {
-        throw new Error('Failed to save');
+        setMessage({
+          type: 'error',
+          text: await responseMessage(
+            res,
+            res.status === 409
+              ? '保存できませんでした。このスラッグは同じ会社の別のプロジェクトで使われています'
+              : '保存に失敗しました',
+          ),
+        });
       }
     } catch (err) {
       setMessage({ type: 'error', text: '保存に失敗しました' });
@@ -127,26 +143,26 @@ export default function ProjectSettingsPage() {
   };
 
   const handleDelete = async () => {
-    if (!canEdit) return;
+    if (!canEdit || !project || deleteName.trim() !== project.name.trim()) return;
     setSaving(true);
     try {
       const headers = getHeaders();
-      const orgId = 'e42e4464-e601-47f6-bf99-22412af4bfeb';
-      const res = await fetch(`${API_URL}/api/organizations/${orgId}/projects/${projectId}`, {
+      const res = await fetch(`${API_URL}/api/projects/${projectId}`, {
         method: 'DELETE',
         headers,
       });
-      
+
       if (res.ok) {
         router.push('/dashboard/projects');
       } else {
-        setMessage({ type: 'error', text: '削除に失敗しました' });
+        setMessage({ type: 'error', text: await responseMessage(res, '削除に失敗しました') });
       }
     } catch (err) {
       setMessage({ type: 'error', text: '削除に失敗しました' });
     } finally {
       setSaving(false);
       setShowDeleteConfirm(false);
+      setDeleteName('');
     }
   };
 
@@ -225,7 +241,7 @@ export default function ProjectSettingsPage() {
               steps={[
                 '「基本設定」タブでプロジェクト名・スラッグ・説明を編集し、「保存」を押します。',
                 '「ロール」タブでは登録済みロールの一覧を確認できます（追加・編集はロール管理ページへ）。',
-                '不要になったプロジェクトは「危険ゾーン」から削除できます（テーブル・フロー・ロールも全削除）。',
+                '不要になったプロジェクトは「危険ゾーン」から削除できます（会社管理者のみ。テーブル・フロー・ロールも全削除）。',
                 '「プロジェクト全体をエクスポート/インポート」で、プロジェクト全体を1つのJSONとして保存・取り込みできます。',
                 '入力中でも ⌘/Ctrl+S で保存できます。',
               ]}
@@ -285,7 +301,7 @@ export default function ProjectSettingsPage() {
               <div className="space-y-2">
                 <div className="flex items-center gap-1.5">
                   <Label className="text-gray-700">スラッグ</Label>
-                  <HelpTooltip text="URLに使われる識別子です。半角英数字とハイフンで構成し、プロジェクトを短く一意に表します（例：sales-system）。変更すると共有済みのURLが変わる点に注意してください。" />
+                  <HelpTooltip text="会社の中でプロジェクトを見分けるための短い名前です。半角の英小文字・数字・ハイフンで付けます（例：sales-system）。変更しても画面や共有リンクのURLは変わりません。" />
                 </div>
                 <Input
                   value={slug}
@@ -293,7 +309,7 @@ export default function ProjectSettingsPage() {
                   className="bg-white border-gray-300 text-gray-900"
                   placeholder="project-slug"
                 />
-                <p className="text-xs text-gray-500">URLに使用される識別子です</p>
+                <p className="text-xs text-gray-500">半角の英小文字・数字・ハイフン。会社の中で重複できません</p>
               </div>
               <div className="space-y-2">
                 <Label className="text-gray-700">説明</Label>
@@ -334,7 +350,7 @@ export default function ProjectSettingsPage() {
                 <div>
                   <h4 className="font-medium text-red-900">プロジェクトを削除</h4>
                   <p className="text-sm text-red-700">
-                    このプロジェクトとすべてのデータが完全に削除されます
+                    このプロジェクトとすべてのデータが完全に削除されます（会社管理者のみ）
                   </p>
                 </div>
                 <Button
@@ -415,21 +431,36 @@ export default function ProjectSettingsPage() {
             <h3 className="text-lg font-bold text-gray-900 mb-2">
               プロジェクトを削除しますか？
             </h3>
-            <p className="text-gray-600 mb-6">
+            <p className="text-gray-600 mb-4">
               「{project.name}」とすべてのテーブル、業務フロー、ロールが完全に削除されます。
               この操作は取り消せません。
             </p>
+            <div className="mb-6 space-y-2">
+              <Label htmlFor="delete-project-name" className="text-gray-700">
+                確認のため、プロジェクト名「{project.name}」を入力してください
+              </Label>
+              <Input
+                id="delete-project-name"
+                value={deleteName}
+                onChange={(e) => setDeleteName(e.target.value)}
+                autoComplete="off"
+                className="bg-white border-gray-300 text-gray-900"
+              />
+            </div>
             <div className="flex justify-end gap-3">
               <Button
                 variant="outline"
-                onClick={() => setShowDeleteConfirm(false)}
+                onClick={() => {
+                  setShowDeleteConfirm(false);
+                  setDeleteName('');
+                }}
               >
                 キャンセル
               </Button>
               <Button
                 variant="destructive"
                 onClick={handleDelete}
-                disabled={saving}
+                disabled={saving || deleteName.trim() !== project.name.trim()}
                 className="bg-red-600 hover:bg-red-700"
               >
                 {saving ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}

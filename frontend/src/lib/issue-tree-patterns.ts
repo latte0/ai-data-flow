@@ -494,6 +494,60 @@ export function rollupStatus(acc: RollupCounts): RollupStatus {
   return 'confirmed';
 }
 
+/** 配下 RESULT の集約判定（収束ロールアップ）。 */
+export type Rollup = RollupCounts & {
+  /** 全体の状態: 'confirmed'(全○) / 'rejected'(×あり) / 'partial'(△等あり) / 'none'(集計対象なし) */
+  status: RollupStatus;
+};
+
+/**
+ * 発散→収束ロールアップ（spec C, イシューツリー）。
+ * 配下の RESULT（検証結果ノード）の verification(○×△) を上位ノードへ集約する。
+ * RESULT 自身の verification を「葉の判定」とし、子のロールアップを足し上げる
+ * （多重ネスト・論点の再帰に対応）。クライアント集計のみ・永続化しない。
+ *
+ * childrenMap は表示用の親→子（仮想ルートを使う場合はそのキーも含む）。
+ * 親子が循環した壊れたデータでも止まるよう、集計中のノードには戻らない。
+ */
+export function computeRollups(
+  nodes: Array<{ id: string; kind: IssueNodeKind; verification?: RollupVerification | null }>,
+  childrenMap: Map<string, string[]>,
+): Map<string, Rollup> {
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const memo = new Map<string, Rollup>();
+  const visiting = new Set<string>();
+
+  const walk = (id: string): Rollup => {
+    const done = memo.get(id);
+    if (done) return done;
+    visiting.add(id);
+
+    let acc = emptyRollupCounts();
+    const node = nodeById.get(id);
+    // 自身が RESULT なら、自身の verification を 1 件としてカウント。
+    if (node?.kind === 'RESULT') {
+      acc = addVerificationToCounts(acc, node.verification ?? 'NA');
+    }
+    for (const childId of childrenMap.get(id) ?? []) {
+      if (visiting.has(childId)) continue;
+      const cr = walk(childId);
+      acc.total += cr.total;
+      acc.confirmed += cr.confirmed;
+      acc.rejected += cr.rejected;
+      acc.unknown += cr.unknown;
+    }
+
+    visiting.delete(id);
+    const result: Rollup = { ...acc, status: rollupStatus(acc) };
+    memo.set(id, result);
+    return result;
+  };
+
+  Array.from(childrenMap.keys()).forEach(walk);
+  nodes.forEach((n) => walk(n.id));
+  return memo;
+}
+
 // ===========================================
 // 打ち手の「採用」連動グレーアウト
 // ===========================================

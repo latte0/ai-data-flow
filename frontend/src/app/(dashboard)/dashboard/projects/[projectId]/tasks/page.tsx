@@ -33,6 +33,7 @@ import { UserAvatar } from '@/components/ui/user-avatar';
 import { HelpTooltip } from '@/components/ui/help-tooltip';
 import { HowToPanel } from '@/components/ui/how-to-panel';
 import { ManualButton } from '@/components/ui/manual-dialog';
+import { useToast } from '@/components/ui/use-toast';
 import { BacklogImportDialog } from '@/components/backlog-import-dialog';
 import { JiraImportDialog } from '@/components/jira-import-dialog';
 import { ExcelAiImportDialog } from '@/components/excel-ai-import-dialog';
@@ -83,6 +84,8 @@ import {
   formatSp,
   sortTaskTree,
   collectDescendantIds,
+  filterTasksWithAncestors,
+  unselectablePredecessorIds,
   taskStatusLabels,
   taskPriorityLabels,
   taskIssueTypeLabels,
@@ -122,7 +125,7 @@ type FormState = {
   progress: number;
   estimatedHours: string;
   actualHours: string;
-  milestone: boolean;
+  milestone: string;
   category: string;
   predecessorIds: string[];
   issueNodeId: string;
@@ -145,7 +148,7 @@ const emptyForm: FormState = {
   progress: 0,
   estimatedHours: '',
   actualHours: '',
-  milestone: false,
+  milestone: '',
   category: '',
   predecessorIds: [],
   issueNodeId: '',
@@ -177,6 +180,16 @@ export default function TasksPage() {
   const params = useParams();
   const projectId = params.projectId as string;
   const { canEdit } = useReadOnly();
+  const { toast } = useToast();
+  const showError = useCallback(
+    (title: string, err: unknown) =>
+      toast({
+        variant: 'destructive',
+        title,
+        description: err instanceof Error ? err.message : undefined,
+      }),
+    [toast]
+  );
 
   const [tasks, setTasks] = useState<Task[]>([]);
   const [dependencies, setDependencies] = useState<TaskDependency[]>([]);
@@ -232,8 +245,9 @@ export default function TasksPage() {
   // ---------------------------------------------------------------------
   // データ取得
   // ---------------------------------------------------------------------
+  // 全画面の読み込み表示は最初の 1 回だけ。更新のたびに出すと、
+  // 開いているダイアログ（取り込み結果など）が閉じてしまう。
   const fetchAll = useCallback(async () => {
-    setLoading(true);
     try {
       const [data, roleList, nodeList] = await Promise.all([
         tasksApi.list(projectId),
@@ -245,11 +259,11 @@ export default function TasksPage() {
       setRoles(roleList ?? []);
       setIssueNodes(nodeList ?? []);
     } catch (err) {
-      console.error('Failed to fetch tasks:', err);
+      showError('タスクの読み込みに失敗しました', err);
     } finally {
       setLoading(false);
     }
-  }, [projectId]);
+  }, [projectId, showError]);
 
   useEffect(() => {
     fetchAll();
@@ -352,9 +366,17 @@ export default function TasksPage() {
     return Array.from(set).sort();
   }, [tasks]);
 
+  const milestoneOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(tasks.map((t) => t.milestone).filter((m): m is string => !!m))
+      ).sort(),
+    [tasks]
+  );
+
   // フィルタにマッチする id 集合。子だけがマッチした場合は祖先も表示できるよう
   // ツリー構造（インデント）を保つため、マッチした行とその祖先を残す。
-  const visibleIds = useMemo(() => {
+  const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const matches = (t: Task) => {
       if (filterStatus !== 'ALL' && t.status !== filterStatus) return false;
@@ -388,22 +410,7 @@ export default function TasksPage() {
 
     if (!anyFilter) return null; // null = 全件表示
 
-    const parentById = new Map<string, string | null>();
-    tasks.forEach((t) => parentById.set(t.id, t.parentId));
-
-    const keep = new Set<string>();
-    for (const t of tasks) {
-      if (matches(t)) {
-        keep.add(t.id);
-        // 祖先も保持してインデントを崩さない
-        let p = t.parentId;
-        while (p && parentById.has(p) && !keep.has(p)) {
-          keep.add(p);
-          p = parentById.get(p) ?? null;
-        }
-      }
-    }
-    return keep;
+    return filterTasksWithAncestors(tasks, matches);
   }, [
     tasks,
     filterStatus,
@@ -417,8 +424,8 @@ export default function TasksPage() {
 
   const rows = useMemo(
     () =>
-      orderedNodes.filter((n) => visibleIds === null || visibleIds.has(n.id)),
-    [orderedNodes, visibleIds]
+      orderedNodes.filter((n) => filtered === null || filtered.visible.has(n.id)),
+    [orderedNodes, filtered]
   );
 
   const taskGrid = useReactTable({
@@ -430,6 +437,7 @@ export default function TasksPage() {
 
   // ボード用：表示中タスク（フィルタ後）を状態ごとにグルーピング。
   // サブタスクも含めフラットに、それぞれの状態カラムへ並べる。
+  // 階層を見せないので、条件に合わない祖先は出さない。
   const tasksByStatus = useMemo(() => {
     const map: Record<TaskStatus, TaskTreeNode[]> = {
       OPEN: [],
@@ -438,10 +446,11 @@ export default function TasksPage() {
       CLOSED: [],
     };
     for (const node of rows) {
+      if (filtered && !filtered.matched.has(node.id)) continue;
       map[node.status]?.push(node);
     }
     return map;
-  }, [rows]);
+  }, [rows, filtered]);
 
   const hasActiveFilters =
     filterStatus !== 'ALL' ||
@@ -496,7 +505,7 @@ export default function TasksPage() {
       estimatedHours:
         task.estimatedHours != null ? String(task.estimatedHours) : '',
       actualHours: task.actualHours != null ? String(task.actualHours) : '',
-      milestone: task.milestone,
+      milestone: task.milestone ?? '',
       category: task.category ?? '',
       predecessorIds: preds,
       issueNodeId: task.issueNodeId ?? '',
@@ -528,19 +537,18 @@ export default function TasksPage() {
     [epicTasks, editingId]
   );
 
-  // 先行タスク候補：自分自身・子孫を除外
-  const predecessorOptions = useMemo(() => {
-    const excluded = editingId
-      ? (() => {
-          const d = collectDescendantIds(tasks, editingId);
-          d.add(editingId);
-          return d;
-        })()
-      : new Set<string>();
-    return orderedNodes
-      .filter((n) => !excluded.has(n.id))
-      .map((n) => ({ id: n.id, label: `${wbs.get(n.id) ?? ''} ${n.title}` }));
-  }, [orderedNodes, editingId, tasks, wbs]);
+  // 先行タスク候補：自分自身・子孫と、選んだ親・その祖先を除外
+  const unselectablePredecessors = useMemo(
+    () => unselectablePredecessorIds(tasks, editingId, form.parentId),
+    [tasks, editingId, form.parentId]
+  );
+  const predecessorOptions = useMemo(
+    () =>
+      orderedNodes
+        .filter((n) => !unselectablePredecessors.has(n.id))
+        .map((n) => ({ id: n.id, label: `${wbs.get(n.id) ?? ''} ${n.title}` })),
+    [orderedNodes, unselectablePredecessors, wbs]
+  );
 
   const buildPayload = () => ({
     title: form.title.trim(),
@@ -561,7 +569,7 @@ export default function TasksPage() {
     estimatedHours:
       form.estimatedHours === '' ? null : Number(form.estimatedHours),
     actualHours: form.actualHours === '' ? null : Number(form.actualHours),
-    milestone: form.milestone,
+    milestone: form.milestone.trim() || null,
     category: form.category.trim() || null,
     issueNodeId: form.issueNodeId || null,
   });
@@ -570,7 +578,10 @@ export default function TasksPage() {
   const syncDependencies = async (successorId: string) => {
     const existing = depsBySuccessor.get(successorId) ?? [];
     const existingIds = new Set(existing.map((d) => d.predecessorId));
-    const target = new Set(form.predecessorIds);
+    // 選んだ後に親を変えて候補から外れたものは含めない
+    const target = new Set(
+      form.predecessorIds.filter((id) => !unselectablePredecessors.has(id))
+    );
 
     const toAdd = Array.from(target).filter((id) => !existingIds.has(id));
     const toRemove = existing.filter((d) => !target.has(d.predecessorId));
@@ -595,18 +606,17 @@ export default function TasksPage() {
         await syncDependencies(editingId);
       } else {
         const created = await tasksApi.create(projectId, buildPayload());
-        if (created?.id && form.predecessorIds.length) {
-          await Promise.all(
-            form.predecessorIds.map((predId) =>
-              tasksApi.addDep(created.id, predId)
-            )
-          );
-        }
+        // 作成直後に編集モードへ切り替える。先行タスクの保存に失敗して「保存」を
+        // 押し直しても、同じタスクの更新になり二重に作られない。
+        setEditingId(created.id);
+        await syncDependencies(created.id);
       }
       setDialogOpen(false);
       await fetchAll();
     } catch (err: any) {
       setError(err?.message || '保存に失敗しました');
+      // 途中まで保存された内容を取り込み、押し直したときの差分を正しくする
+      await fetchAll();
     } finally {
       setSaving(false);
     }
@@ -624,7 +634,7 @@ export default function TasksPage() {
       await tasksApi.delete(task.id);
       await fetchAll();
     } catch (err) {
-      console.error('Failed to delete task:', err);
+      showError('タスクを削除できませんでした', err);
     }
   };
 
@@ -637,7 +647,7 @@ export default function TasksPage() {
     try {
       await tasksApi.update(task.id, { status });
     } catch (err) {
-      console.error('Failed to update status:', err);
+      showError('状態を変更できませんでした', err);
       await fetchAll();
     }
   };
@@ -666,7 +676,7 @@ export default function TasksPage() {
     try {
       await tasksApi.update(draggableId, { status: newStatus });
     } catch (err) {
-      console.error('Failed to update status (board):', err);
+      showError('状態を変更できませんでした', err);
       // ロールバック
       setTasks((prev) =>
         prev.map((t) =>
@@ -1083,7 +1093,9 @@ export default function TasksPage() {
                               {wbs.get(node.id)}
                             </span>
                             {node.milestone ? (
-                              <Flag className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                              <span title={`マイルストーン: ${node.milestone}`}>
+                                <Flag className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                              </span>
                             ) : null}
                             <Link
                               href={`./tasks/${node.id}`}
@@ -1557,22 +1569,25 @@ export default function TasksPage() {
                   className="bg-white border-gray-300"
                 />
               </Field>
-              <div className="flex items-end pb-2">
-                <label className="flex items-center gap-2 text-sm text-gray-700">
-                  <input
-                    type="checkbox"
-                    checked={form.milestone}
-                    onChange={(e) =>
-                      setForm({ ...form, milestone: e.target.checked })
-                    }
-                    className="h-4 w-4 accent-amber-500"
-                  />
-                  <span className="flex items-center gap-1">
-                    <Flag className="h-3.5 w-3.5 text-amber-500" />
-                    マイルストーン
-                  </span>
-                </label>
-              </div>
+              <Field
+                label="マイルストーン"
+                help="節目の名前。開始日と期限が同じ日のタスクは、ガントに ◆ で表示されます。"
+              >
+                <Input
+                  placeholder="例：要件定義完了"
+                  value={form.milestone}
+                  onChange={(e) =>
+                    setForm({ ...form, milestone: e.target.value })
+                  }
+                  className="bg-white border-gray-300"
+                  list="task-milestone-options"
+                />
+                <datalist id="task-milestone-options">
+                  {milestoneOptions.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              </Field>
             </div>
 
             <Field

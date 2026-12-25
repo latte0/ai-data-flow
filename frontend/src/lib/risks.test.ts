@@ -15,6 +15,8 @@ import {
   riskLifecycleMeta,
   heatmapCellKey,
   countHeatmapCells,
+  riskLifecycle,
+  suggestRiskPriority,
   type Risk,
 } from './risks';
 
@@ -84,6 +86,16 @@ describe('countByPriority', () => {
       mk({ id: 'f', priority: '謎' }),
     ]);
     expect(counts).toEqual({ high: 2, mid: 1, low: 1, other: 2 });
+  });
+
+  it('確率×影響のスコアがあれば、一覧と同じ帯で数える', () => {
+    const counts = countByPriority([
+      mk({ id: 'a', probabilityScore: 4, impactScore: 4 }),
+      mk({ id: 'b', probabilityScore: 3, impactScore: 4, priority: '低' }),
+      mk({ id: 'c', probabilityScore: 1, impactScore: 2 }),
+      mk({ id: 'd', probabilityScore: 4, impactScore: null }),
+    ]);
+    expect(counts).toEqual({ high: 1, mid: 1, low: 1, other: 1 });
   });
 
   it('empty list yields all zeros', () => {
@@ -258,5 +270,38 @@ describe('countHeatmapCells', () => {
       }),
     ]);
     expect(m.size).toBe(0);
+  });
+});
+
+describe('riskLifecycle', () => {
+  it('ライフサイクルが未設定の古いリスクは、旧ステータスから読み替える', () => {
+    const of = (status: string | null) => riskLifecycle(mk({ id: 'r', status, lifecycle: null }));
+    expect(of('未対応')).toBe('IDENTIFIED');
+    expect(of('対応中')).toBe('RESPONDING');
+    expect(of('監視中')).toBe('MONITORING');
+    expect(of(' 解消 ')).toBe('CLOSED');
+    expect(of('その他')).toBe('IDENTIFIED');
+    expect(of(null)).toBe('IDENTIFIED');
+  });
+
+  it('設定済みならライフサイクルを使う', () => {
+    expect(riskLifecycle(mk({ id: 'r', status: '解消', lifecycle: 'MONITORING' }))).toBe('MONITORING');
+  });
+});
+
+describe('suggestRiskPriority', () => {
+  it('画面で入力できる確率×影響スコアを、旧項目（高/中/低）より優先する', () => {
+    expect(
+      suggestRiskPriority({ probabilityScore: 1, impactScore: 2, probability: '高', impact: '高' }),
+    ).toBe('低');
+  });
+
+  it('スコアが未評価なら旧項目から、どちらもなければ提案しない', () => {
+    expect(
+      suggestRiskPriority({ probabilityScore: 5, impactScore: null, probability: '高', impact: '高' }),
+    ).toBe('高');
+    expect(
+      suggestRiskPriority({ probabilityScore: null, impactScore: null, probability: null, impact: '高' }),
+    ).toBe('');
   });
 });

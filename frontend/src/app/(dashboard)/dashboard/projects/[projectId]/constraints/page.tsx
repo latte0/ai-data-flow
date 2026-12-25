@@ -19,6 +19,8 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { EditGate } from '@/components/edit-gate';
 import { useReadOnly } from '@/components/read-only-context';
+import { useSyncedDraft } from '@/hooks/use-synced-draft';
+import { createKeyedQueue } from '@/lib/keyed-queue';
 import { FeatureSectionIo } from '@/components/io/FeatureSectionIo';
 import { SortableTh } from '@/components/ui/sortable-th';
 import { useTableSort } from '@/lib/use-table-sort';
@@ -187,7 +189,7 @@ export default function ConstraintsPage() {
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleCreate();
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleCreate();
               }}
               placeholder="制約条件（例：個人情報は社外に持ち出さない）"
               className="w-full rounded-md border border-gray-300 px-2.5 py-1.5 text-sm focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
@@ -202,7 +204,7 @@ export default function ConstraintsPage() {
               value={newCategory}
               onChange={(e) => setNewCategory(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleCreate();
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleCreate();
               }}
               placeholder="例：法令／社内規定／技術／予算"
               className="w-full rounded-md border border-gray-300 px-2.5 py-1.5 text-sm focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
@@ -274,7 +276,6 @@ export default function ConstraintsPage() {
           <Loader2 className="h-8 w-8 animate-spin text-primary" />
         </div>
       ) : (
-        <EditGate dim={false}>
         <Card className="bg-white border-gray-200">
           <CardContent className="p-0">
             <div className="overflow-x-auto">
@@ -355,7 +356,6 @@ export default function ConstraintsPage() {
             </div>
           </CardContent>
         </Card>
-        </EditGate>
       )}
     </div>
   );
@@ -379,17 +379,14 @@ function ConstraintRow({
   onError: (msg: string | null) => void;
 }) {
   // 表示はローカルドラフトで持ち、onBlur で差分があるときだけ PATCH する。
-  const [title, setTitle] = useState(constraint.title);
-  const [category, setCategory] = useState(constraint.category ?? '');
-  const [description, setDescription] = useState(constraint.description ?? '');
+  // 再読込された値には項目ごとに追従し、入力中の項目は消さない。
+  const { canEdit } = useReadOnly();
+  const [title, setTitle] = useSyncedDraft(constraint.title);
+  const [category, setCategory] = useSyncedDraft(constraint.category ?? '');
+  const [description, setDescription] = useSyncedDraft(constraint.description ?? '');
   const [busy, setBusy] = useState(false);
-
-  // 親で再読込された値に追従する（並び替え・他クライアント編集など）。
-  useEffect(() => {
-    setTitle(constraint.title);
-    setCategory(constraint.category ?? '');
-    setDescription(constraint.description ?? '');
-  }, [constraint.title, constraint.category, constraint.description]);
+  // この行への保存は、操作した順に1件ずつ送る。
+  const [runInOrder] = useState(createKeyedQueue);
 
   // 文字列フィールドの onBlur 保存（title は空なら元値に戻す）。
   const saveText = useCallback(
@@ -410,9 +407,11 @@ function ConstraintRow({
       setBusy(true);
       onError(null);
       try {
-        await constraintApi.update(constraint.id, {
-          [key]: key === 'title' ? value : value === '' ? null : value,
-        });
+        await runInOrder(constraint.id, () =>
+          constraintApi.update(constraint.id, {
+            [key]: key === 'title' ? value : value === '' ? null : value,
+          }),
+        );
         await onChanged();
       } catch (e) {
         onError(e instanceof Error ? e.message : '保存に失敗しました');
@@ -420,7 +419,7 @@ function ConstraintRow({
         setBusy(false);
       }
     },
-    [constraint.id, constraint.title, constraint.category, constraint.description, onChanged, onError],
+    [constraint.id, constraint.title, constraint.category, constraint.description, setTitle, runInOrder, onChanged, onError],
   );
 
   // 種別（kind）トグル：クリックで 制約 ⇔ 前提条件 を切り替えて即保存。
@@ -430,14 +429,16 @@ function ConstraintRow({
     setBusy(true);
     onError(null);
     try {
-      await constraintApi.update(constraint.id, { kind: next });
+      await runInOrder(constraint.id, () =>
+        constraintApi.update(constraint.id, { kind: next }),
+      );
       await onChanged();
     } catch (e) {
       onError(e instanceof Error ? e.message : '保存に失敗しました');
     } finally {
       setBusy(false);
     }
-  }, [constraint.id, kind, onChanged, onError]);
+  }, [constraint.id, kind, runInOrder, onChanged, onError]);
 
   // 領域（subProjectId）select は変更即保存。
   const saveSubProject = useCallback(
@@ -447,7 +448,9 @@ function ConstraintRow({
       setBusy(true);
       onError(null);
       try {
-        await constraintApi.update(constraint.id, { subProjectId: next });
+        await runInOrder(constraint.id, () =>
+          constraintApi.update(constraint.id, { subProjectId: next }),
+        );
         await onChanged();
       } catch (e) {
         onError(e instanceof Error ? e.message : '保存に失敗しました');
@@ -455,7 +458,7 @@ function ConstraintRow({
         setBusy(false);
       }
     },
-    [constraint.id, constraint.subProjectId, onChanged, onError],
+    [constraint.id, constraint.subProjectId, runInOrder, onChanged, onError],
   );
 
   const handleDelete = useCallback(async () => {
@@ -488,7 +491,7 @@ function ConstraintRow({
         <button
           type="button"
           onClick={() => void toggleKind()}
-          disabled={busy}
+          disabled={busy || !canEdit}
           title="クリックで 制約 ⇔ 前提条件 を切り替え"
           aria-label={`種別を切り替え（現在：${constraintKindMeta[kind].label}）`}
           className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium transition-opacity hover:opacity-75 disabled:opacity-40 ${constraintKindMeta[kind].badge}`}
@@ -501,6 +504,7 @@ function ConstraintRow({
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           onBlur={(e) => void saveText('title', e.target.value)}
+          disabled={!canEdit}
           placeholder="タイトル"
           className="w-full rounded-md border border-transparent bg-transparent px-2 py-1 text-sm font-medium text-[#050f3e] hover:border-gray-200 focus:border-primary focus:bg-white focus:outline-none focus:ring-1 focus:ring-primary"
         />
@@ -511,6 +515,7 @@ function ConstraintRow({
           value={category}
           onChange={(e) => setCategory(e.target.value)}
           onBlur={(e) => void saveText('category', e.target.value)}
+          disabled={!canEdit}
           placeholder="例：法令／社内規定／技術／予算"
           className="w-full rounded-md border border-transparent bg-transparent px-2 py-1 text-sm text-gray-800 hover:border-gray-200 focus:border-primary focus:bg-white focus:outline-none focus:ring-1 focus:ring-primary"
         />
@@ -520,6 +525,7 @@ function ConstraintRow({
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           onBlur={(e) => void saveText('description', e.target.value)}
+          disabled={!canEdit}
           rows={1}
           placeholder="補足・根拠など"
           className="w-full resize-y rounded-md border border-transparent bg-transparent px-2 py-1 text-sm text-gray-800 hover:border-gray-200 focus:border-primary focus:bg-white focus:outline-none focus:ring-1 focus:ring-primary"
@@ -531,6 +537,7 @@ function ConstraintRow({
           subProjects={subProjects}
           value={constraint.subProjectId ?? ''}
           onChange={(v) => void saveSubProject(v)}
+          disabled={!canEdit}
           placeholder="領域を選択"
         />
       </td>
@@ -538,7 +545,7 @@ function ConstraintRow({
         <button
           type="button"
           onClick={() => void handleDelete()}
-          disabled={busy}
+          disabled={busy || !canEdit}
           className="rounded-md p-1.5 text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
           title="この制約条件を削除"
           aria-label="この制約条件を削除"

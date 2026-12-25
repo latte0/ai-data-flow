@@ -3,7 +3,7 @@ import { listMeetingOccurrences } from './meeting-occurrences';
 
 // listMeetingOccurrences が検索フィルタを正しくクエリ文字列へ組み立てるかを検証（fetch をモック）。
 function mockFetch() {
-  const fn = vi.fn(async () => ({ ok: true, json: async () => [] }) as unknown as Response);
+  const fn = vi.fn(async (_url: string) => ({ ok: true, json: async () => [] }) as unknown as Response);
   vi.stubGlobal('fetch', fn);
   return fn;
 }

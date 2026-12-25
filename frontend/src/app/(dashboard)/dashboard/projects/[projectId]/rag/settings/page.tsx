@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useParams } from 'next/navigation'
+import { useParams, useSearchParams } from 'next/navigation'
 import {
   AlertCircle,
   CheckCircle2,
@@ -35,21 +35,16 @@ import {
   type PromptVersion,
 } from '@/lib/prompt-settings'
 import {
+  aiModelLabel,
+  aiModelName,
+  needsDataRetention,
+  selectableModels,
+} from '@/lib/ai-models'
+import {
   promptSettingsDirty,
   validatePromptSettingsDraft,
   type PromptSettingsDraft,
 } from '@/components/prompts/prompt-settings-state'
-
-const modelNames: Record<string, string> = {
-  'claude-haiku-4-5': 'Haiku 4.5 — 高速・低コスト',
-  'claude-sonnet-4-6': 'Sonnet 4.6 — 標準・バランス',
-  'claude-opus-4-8': 'Opus 4.8 — 高品質',
-  'claude-fable-5': 'Fable 5 — 最高性能',
-}
-
-function modelShortName(model: string): string {
-  return modelNames[model]?.split(' — ')[0] ?? model
-}
 
 function formatDate(value: string): string {
   return new Date(value).toLocaleString('ja-JP', {
@@ -63,6 +58,8 @@ function editorFrom(version: PromptVersion): PromptSettingsDraft {
 
 export default function PromptSettingsPage() {
   const { projectId } = useParams<{ projectId: string }>()
+  // 各AI画面の「プロンプトを編集」から ?key= つきで開かれる
+  const requestedKey = useSearchParams().get('key')
   const { canEdit } = useReadOnly()
   const [listing, setListing] = useState<PromptListResponse | null>(null)
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
@@ -79,14 +76,18 @@ export default function PromptSettingsPage() {
     try {
       const result = await getPromptList(projectId)
       setListing(result)
-      setSelectedKey((current) => current ?? result.prompts[0]?.key ?? null)
+      setSelectedKey((current) => {
+        if (current) return current
+        const requested = result.prompts.find((prompt) => prompt.key === requestedKey)
+        return requested?.key ?? result.prompts[0]?.key ?? null
+      })
       setError(null)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'プロンプト一覧を取得できませんでした')
     } finally {
       setLoadingList(false)
     }
-  }, [projectId])
+  }, [projectId, requestedKey])
 
   const loadSettings = useCallback(async (key: string) => {
     setLoadingSettings(true)
@@ -240,7 +241,7 @@ export default function PromptSettingsPage() {
                                 ) : null}
                               </span>
                               <span className={`mt-1 block font-mono text-[10px] ${selected ? 'text-slate-400' : 'text-slate-500'}`}>
-                                {modelShortName(prompt.model)}
+                                {aiModelName(prompt.model)}
                                 {prompt.version ? ` ・ v${prompt.version}` : ''}
                               </span>
                             </button>
@@ -291,15 +292,18 @@ export default function PromptSettingsPage() {
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          {(settings.allowedModels.includes(settings.active.model)
-                            ? settings.allowedModels
-                            : [settings.active.model, ...settings.allowedModels]
-                          ).map((model) => (
-                            <SelectItem key={model} value={model}>{modelNames[model] ?? model}</SelectItem>
+                          {selectableModels(settings.allowedModels, settings.active.model).map((model) => (
+                            <SelectItem key={model} value={model}>{aiModelLabel(model)}</SelectItem>
                           ))}
                         </SelectContent>
                       </Select>
                       {errors.model ? <p className="text-xs text-red-600">{errors.model}</p> : null}
+                      <p className="text-[11px] leading-5 text-slate-500">
+                        金額は100万トークンあたりの概算（入力 / 出力、USD）です。
+                        {needsDataRetention(draft.model)
+                          ? ' このモデルは、Anthropic 側で30日間のデータ保持が必要です。保持ゼロの契約では使えません。'
+                          : ''}
+                      </p>
                     </div>
 
                     <div className="space-y-2">

@@ -38,6 +38,7 @@ import { HelpTooltip } from '@/components/ui/help-tooltip';
 import { HowToPanel } from '@/components/ui/how-to-panel';
 import { InviteLinksPanel } from '@/components/company/InviteLinksPanel';
 import { IproBotPanel } from '@/components/company/IproBotPanel';
+import { responseMessage } from '@/lib/response-message';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
@@ -50,7 +51,7 @@ type Organization = {
   slug: string;
   description?: string | null;
   status?: OrgStatus;
-  hasAnthropicApiKey?: boolean;
+  anthropicApiKeyConfigured?: boolean;
 };
 
 type Member = {
@@ -58,7 +59,14 @@ type Member = {
   email: string;
   name?: string | null;
   role: MemberRole;
+  /** 本人がログインできる状態か（パスワード設定済み・Google連携済み）。false は招待中。 */
+  claimed: boolean;
+  /** 自分がこの人の氏名・パスワードを変更できるか。 */
+  accountEditable: boolean;
 };
+
+// サーバーの登録時と同じ下限
+const MIN_PASSWORD_LENGTH = 8;
 
 type MemberApiToken = {
   id: string;
@@ -165,22 +173,14 @@ export default function CompanySettingsPage() {
 
       // 会社情報・設定
       try {
-        const [orgRes, settingsRes] = await Promise.all([
-          fetch(`${API_URL}/api/organizations/${orgId}`, { headers: getHeaders() }),
-          fetch(`${API_URL}/api/organizations/${orgId}/settings`, { headers: getHeaders() }),
-        ]);
-        let merged: Organization | null = null;
-        if (orgRes.ok) {
-          merged = await orgRes.json();
-        }
-        if (settingsRes.ok) {
-          const settings = await settingsRes.json();
-          merged = { ...(merged || ({} as Organization)), ...settings };
-        }
-        if (merged) {
-          setOrg(merged);
-          setStatus((merged.status as OrgStatus) || 'active');
-          setHasApiKey(Boolean(merged.hasAnthropicApiKey));
+        const res = await fetch(`${API_URL}/api/organizations/${orgId}/settings`, {
+          headers: getHeaders(),
+        });
+        if (res.ok) {
+          const settings: Organization = await res.json();
+          setOrg(settings);
+          setStatus(settings.status || 'active');
+          setHasApiKey(Boolean(settings.anthropicApiKeyConfigured));
         }
       } catch (err) {
         console.error('Failed to fetch organization:', err);
@@ -211,7 +211,10 @@ export default function CompanySettingsPage() {
         setStatus(next);
         setMessage({ type: 'success', text: 'ステータスを更新しました' });
       } else {
-        setMessage({ type: 'error', text: 'ステータスの更新に失敗しました' });
+        setMessage({
+          type: 'error',
+          text: await responseMessage(res, 'ステータスの更新に失敗しました'),
+        });
       }
     } catch (err) {
       console.error('Failed to update status:', err);
@@ -233,11 +236,14 @@ export default function CompanySettingsPage() {
       });
       if (res.ok) {
         const data = await res.json().catch(() => null);
-        setHasApiKey(data?.hasAnthropicApiKey ?? true);
+        setHasApiKey(data?.anthropicApiKeyConfigured ?? true);
         setAnthropicApiKey('');
         setMessage({ type: 'success', text: 'APIキーを保存しました' });
       } else {
-        setMessage({ type: 'error', text: 'APIキーの保存に失敗しました' });
+        setMessage({
+          type: 'error',
+          text: await responseMessage(res, 'APIキーの保存に失敗しました'),
+        });
       }
     } catch (err) {
       console.error('Failed to save api key:', err);
@@ -299,11 +305,13 @@ export default function CompanySettingsPage() {
           type: 'success',
           text: body?.invited
             ? 'メンバーを招待しました（本人が登録するか、パスワードを設定するとログインできます）'
-            : 'メンバーを追加しました',
+            : body?.message || 'メンバーを追加しました',
         });
       } else {
-        const body = await res.json().catch(() => null);
-        setMessage({ type: 'error', text: body?.message || 'メンバーの追加に失敗しました' });
+        setMessage({
+          type: 'error',
+          text: await responseMessage(res, 'メンバーの追加に失敗しました'),
+        });
       }
     } catch (err) {
       console.error('Failed to add member:', err);
@@ -328,7 +336,10 @@ export default function CompanySettingsPage() {
         );
         setMessage({ type: 'success', text: '権限を変更しました' });
       } else {
-        setMessage({ type: 'error', text: '権限の変更に失敗しました' });
+        setMessage({
+          type: 'error',
+          text: await responseMessage(res, '権限の変更に失敗しました'),
+        });
       }
     } catch (err) {
       console.error('Failed to change role:', err);
@@ -337,10 +348,15 @@ export default function CompanySettingsPage() {
   };
 
   const handleResetPassword = async (member: Member) => {
-    const pw = window.prompt(`${member.email} の新しいパスワードを入力（4文字以上）`);
+    const pw = window.prompt(
+      `${member.email} の新しいパスワードを入力（${MIN_PASSWORD_LENGTH}文字以上）`,
+    );
     if (!pw) return;
-    if (pw.length < 4) {
-      setMessage({ type: 'error', text: 'パスワードは4文字以上にしてください' });
+    if (pw.length < MIN_PASSWORD_LENGTH) {
+      setMessage({
+        type: 'error',
+        text: `パスワードは${MIN_PASSWORD_LENGTH}文字以上にしてください`,
+      });
       return;
     }
     setMessage(null);
@@ -354,7 +370,10 @@ export default function CompanySettingsPage() {
         await fetchMembers();
         setMessage({ type: 'success', text: 'パスワードを設定しました' });
       } else {
-        setMessage({ type: 'error', text: 'パスワードの設定に失敗しました' });
+        setMessage({
+          type: 'error',
+          text: await responseMessage(res, 'パスワードの設定に失敗しました'),
+        });
       }
     } catch (err) {
       console.error('Failed to reset password:', err);
@@ -374,7 +393,10 @@ export default function CompanySettingsPage() {
         setMembers((prev) => prev.filter((m) => m.userId !== member.userId));
         setMessage({ type: 'success', text: 'メンバーを削除しました' });
       } else {
-        setMessage({ type: 'error', text: 'メンバーの削除に失敗しました' });
+        setMessage({
+          type: 'error',
+          text: await responseMessage(res, 'メンバーの削除に失敗しました'),
+        });
       }
     } catch (err) {
       console.error('Failed to remove member:', err);
@@ -503,9 +525,9 @@ export default function CompanySettingsPage() {
           onOpenChange={setHowToOpen}
           steps={[
             '「AI設定」タブで、この会社専用のAnthropic APIキーを設定できます（設定の有無のみ表示されます）。',
-            '「ステータス」タブで、会社の稼働 / 停止を切り替えます。停止中はサービスを利用できません。',
+            '「ステータス」タブで、会社の稼働 / 停止の記録を確認できます（切り替えはすべての管理者のみ。停止中でも利用は制限されません）。',
             '「メンバー」タブで、メールアドレスと権限（会社管理者 / 会社メンバー）を指定してメンバーを追加します。',
-            '既存メンバーは権限の変更や削除ができます。会社管理者はメンバーの追加・権限変更ができます。',
+            '既存メンバーは権限の変更や削除ができます。会社管理者(OWNER)は最低1人必要です。本登録済みの人の氏名・パスワードは、本人だけが変更できます。',
           ]}
           shortcuts={[{ keys: '?', desc: 'この操作方法を開く' }]}
         />
@@ -627,7 +649,8 @@ export default function CompanySettingsPage() {
             <CardHeader>
               <CardTitle className="text-gray-900">会社ステータス</CardTitle>
               <CardDescription className="text-gray-500">
-                会社の稼働状態を切り替えます。停止中はサービスを利用できません。
+                会社の稼働状態の記録です。停止中にしても、メンバーの利用は制限されません。
+                {!isSuperAdmin && ' 切り替えられるのは、すべての管理者だけです。'}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -646,7 +669,7 @@ export default function CompanySettingsPage() {
               <div className="flex gap-2">
                 <Button
                   onClick={() => handleSaveStatus('active')}
-                  disabled={statusSaving || status === 'active'}
+                  disabled={!isSuperAdmin || statusSaving || status === 'active'}
                   className="bg-green-600 hover:bg-green-700"
                 >
                   {statusSaving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
@@ -655,7 +678,7 @@ export default function CompanySettingsPage() {
                 <Button
                   variant="outline"
                   onClick={() => handleSaveStatus('suspended')}
-                  disabled={statusSaving || status === 'suspended'}
+                  disabled={!isSuperAdmin || statusSaving || status === 'suspended'}
                   className="border-red-300 text-red-600 hover:bg-red-50"
                 >
                   停止する
@@ -763,13 +786,14 @@ export default function CompanySettingsPage() {
                   <div className="space-y-1.5">
                     <Label className="text-gray-700 text-sm flex items-center gap-1.5">
                       初期パスワード（任意）
-                      <HelpTooltip text="管理者が初期パスワードを設定すると、本人はメール＋このパスワードで即ログインできます。空なら招待（本人が登録時に設定）。" />
+                      <HelpTooltip text="管理者が初期パスワード（8文字以上）を設定すると、本人はメール＋このパスワードで即ログインできます。空なら招待（本人が登録時に設定）。すでに登録済みの人には使われず、会社への追加だけを行います。" />
                     </Label>
                     <Input
                       type="password"
                       value={newMemberPassword}
                       onChange={(e) => setNewMemberPassword(e.target.value)}
                       placeholder="未入力なら招待"
+                      minLength={MIN_PASSWORD_LENGTH}
                       className="bg-white border-gray-300 text-gray-900"
                     />
                   </div>
@@ -791,6 +815,14 @@ export default function CompanySettingsPage() {
                             <p className="text-sm font-medium text-gray-900 truncate">
                               {m.name || m.email}
                               {isMe && <span className="ml-2 text-xs text-blue-600">(自分)</span>}
+                              {!m.claimed && (
+                                <span
+                                  className="ml-2 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-normal text-amber-700"
+                                  title="本人がまだ登録していません。本人が登録するか、初期パスワードを設定するとログインできます"
+                                >
+                                  招待中
+                                </span>
+                              )}
                             </p>
                             <p className="text-xs text-gray-500 truncate">{m.email}</p>
                           </div>
@@ -831,7 +863,13 @@ export default function CompanySettingsPage() {
                               variant="outline"
                               size="sm"
                               onClick={() => handleResetPassword(m)}
-                              title="パスワードを設定/再設定"
+                              disabled={!m.accountEditable}
+                              aria-label="パスワードを設定"
+                              title={
+                                m.accountEditable
+                                  ? 'パスワードを設定/再設定'
+                                  : '登録済みの人のパスワードは、本人だけが変更できます（アカウント設定から）'
+                              }
                             >
                               <KeyRound className="h-4 w-4" />
                             </Button>
@@ -839,6 +877,7 @@ export default function CompanySettingsPage() {
                               variant="outline"
                               size="sm"
                               onClick={() => handleRemoveMember(m)}
+                              aria-label="会社から削除"
                               className="border-red-300 text-red-600 hover:bg-red-50"
                             >
                               <Trash2 className="h-4 w-4" />

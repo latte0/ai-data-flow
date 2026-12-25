@@ -1,12 +1,13 @@
 'use client'
 
 // ナレッジ設定（課金ガード）。
-//   aiExtractionEnabled / ocrEnabled / defaultModel / imagingMode / maxFilesPerBatch。
+//   aiExtractionEnabled / ocrEnabled / imagingMode / maxFilesPerBatch。使うモデルはプロンプト設定の値。
 //   料金が発生する旨の注記つき。ProjectKnowledgeSettings を編集（get-or-create 既定）。
 
 import { useState, useEffect, useCallback } from 'react'
 import { useParams } from 'next/navigation'
 import { PageHeader } from '@/components/ui/page-header'
+import { AiModelSelect } from '@/components/prompts/ai-model-select'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -22,7 +23,6 @@ import { useReadOnly } from '@/components/read-only-context'
 import { Brain, Loader2, AlertTriangle, Save } from 'lucide-react'
 import {
   knowledgeSettingsApi,
-  CLAUDE_MODEL_OPTIONS,
   type ProjectKnowledgeSettings,
   type UpdateSettingsInput,
 } from '@/lib/knowledge'
@@ -33,6 +33,8 @@ export default function KnowledgeSettingsPage() {
   const { canEdit } = useReadOnly()
 
   const [loading, setLoading] = useState(true)
+  // 読み込めなかったときに既定値のフォームを見せると、保存で実際の設定を上書きしてしまう
+  const [loaded, setLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<{
     type: 'success' | 'error'
@@ -41,14 +43,12 @@ export default function KnowledgeSettingsPage() {
 
   const [aiExtractionEnabled, setAiExtractionEnabled] = useState(true)
   const [ocrEnabled, setOcrEnabled] = useState(true)
-  const [defaultModel, setDefaultModel] = useState<string>('')
   const [imagingMode, setImagingMode] = useState<string>('auto')
   const [maxFilesPerBatch, setMaxFilesPerBatch] = useState<number>(200)
 
   const apply = useCallback((s: ProjectKnowledgeSettings) => {
     setAiExtractionEnabled(s.aiExtractionEnabled)
     setOcrEnabled(s.ocrEnabled)
-    setDefaultModel(s.defaultModel ?? '')
     setImagingMode(s.imagingMode || 'auto')
     setMaxFilesPerBatch(s.maxFilesPerBatch)
   }, [])
@@ -59,7 +59,10 @@ export default function KnowledgeSettingsPage() {
       setLoading(true)
       try {
         const s = await knowledgeSettingsApi.get(projectId)
-        if (!cancelled) apply(s)
+        if (!cancelled) {
+          apply(s)
+          setLoaded(true)
+        }
       } catch (e) {
         if (!cancelled) {
           setMessage({
@@ -85,7 +88,6 @@ export default function KnowledgeSettingsPage() {
       const input: UpdateSettingsInput = {
         aiExtractionEnabled,
         ocrEnabled,
-        defaultModel: defaultModel || null,
         imagingMode,
         maxFilesPerBatch,
       }
@@ -111,7 +113,7 @@ export default function KnowledgeSettingsPage() {
             ナレッジ設定
           </span>
         }
-        description="AI 抽出・OCR の課金ガードや、既定モデル・1 バッチ上限を設定します。"
+        description="AI 抽出・OCR の課金ガードや、使うモデル・1 バッチ上限を設定します。"
         help="OFF にした処理はジョブで無音にスキップせず、各ファイルに理由を残します。バッチ作成時にこの設定をバッチ単位で上書きできます。"
       />
 
@@ -141,7 +143,7 @@ export default function KnowledgeSettingsPage() {
           <Loader2 className="h-5 w-5 animate-spin" />
           読み込み中…
         </div>
-      ) : (
+      ) : !loaded ? null : (
         <Card>
           <CardHeader>
             <CardTitle className="text-base">課金ガード・抽出設定</CardTitle>
@@ -182,32 +184,12 @@ export default function KnowledgeSettingsPage() {
               </span>
             </label>
 
-            {/* 既定モデル */}
-            <div className="space-y-1.5">
-              <Label htmlFor="default-model">既定モデル</Label>
-              <Select
-                value={defaultModel || '__default__'}
-                onValueChange={(v) =>
-                  setDefaultModel(v === '__default__' ? '' : v)
-                }
-                disabled={!canEdit}
-              >
-                <SelectTrigger id="default-model" className="max-w-md">
-                  <SelectValue placeholder="サーバ既定（EXTRACTION_MODEL）" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__default__">
-                    サーバ既定（EXTRACTION_MODEL）
-                  </SelectItem>
-                  {CLAUDE_MODEL_OPTIONS.map((m) => (
-                    <SelectItem key={m.value} value={m.value}>
-                      {m.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+            {/* 使うモデル（プロンプト設定と同じ値） */}
+            <div className="space-y-2">
+              <AiModelSelect promptKey="knowledge-extract" label="抽出に使うモデル" />
+              <AiModelSelect promptKey="page-transcribe" label="全文転記に使うモデル" />
               <p className="text-xs text-muted-foreground">
-                未設定ならサーバ側の既定モデルを使います。
+                選ぶとすぐに保存されます。バッチ作成時に、その取り込みだけ別のモデルにすることもできます。
               </p>
             </div>
 

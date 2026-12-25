@@ -63,6 +63,7 @@ import {
 import { useState, useMemo, useEffect, useRef } from 'react'
 import { CompanySwitcher } from '@/components/company/CompanySwitcher'
 import { meetingDocumentApi, type GoogleTabs } from '@/lib/meeting-documents'
+import { backToLogin, watchSessionExpiry } from '@/lib/session'
 import {
   buildKnowledgeNavigation,
   type ProjectNavigationItem,
@@ -116,9 +117,19 @@ function useProjectName(projectId: string | null) {
     }
 
     fetchProject()
+    // プロジェクト設定で名前を変えたら取り直す
+    window.addEventListener('brain-pro:project-updated', fetchProject)
+    return () => window.removeEventListener('brain-pro:project-updated', fetchProject)
   }, [projectId])
 
   return projectName
+}
+
+// 作業中にログインが切れたかを見張るhook
+function useSessionExpired() {
+  const [expired, setExpired] = useState(false)
+  useEffect(() => watchSessionExpiry(() => setExpired(true)), [])
+  return expired
 }
 
 // 現在のユーザー情報を一度だけ取得するhook（RBACナビゲーション制御用）
@@ -133,6 +144,11 @@ function useCurrentUser() {
         const res = await fetch(`${API_URL}/api/auth/me`, {
           headers: authHeaders(),
         })
+        if (!cancelled && res.status === 401) {
+          // 開いた時点でログインが切れている（まだ何も入力していない）ので、そのままログイン画面へ
+          backToLogin()
+          return
+        }
         if (!cancelled && res.ok) {
           const data = await res.json()
           setIsSuperAdmin(Boolean(data?.isSuperAdmin))
@@ -1292,6 +1308,7 @@ export default function DashboardLayout({
   const projectName = useProjectName(projectId)
   const { subProjects, flows } = useFlowTree(projectId)
   const { meetings: mtgDocsMeetings, docs: mtgDocs } = useMeetingDocsTree(projectId)
+  const sessionExpired = useSessionExpired()
   const { isSuperAdmin } = useCurrentUser()
   // お気に入り（ユーザー単位・UserSetting.settings に保存）。context で各行の星へ配る。
   const favoritesState = useSidebarFavoritesState()
@@ -1610,10 +1627,18 @@ export default function DashboardLayout({
                       以前はサイドメニュー最上部に浮いていたのをここへ移動。 */}
                   {group.label === '現状把握' && projectId && (
                     <div className="ml-2 space-y-0.5">
-                      <div className="flex items-center gap-1.5 px-3 pt-1 text-[11px] font-semibold tracking-wide text-gray-400">
+                      <Link
+                        href={`/dashboard/projects/${projectId}/flows`}
+                        title="業務フロー"
+                        onClick={() => setSidebarOpen(false)}
+                        className={cn(
+                          'flex items-center gap-1.5 rounded px-3 py-1 text-[11px] font-semibold tracking-wide text-gray-500 hover:bg-gray-100',
+                          pathname === `/dashboard/projects/${projectId}/flows` && 'bg-primary/10 text-primary',
+                        )}
+                      >
                         <GitBranch className="h-3.5 w-3.5 text-primary/70" />
                         業務フロー
-                      </div>
+                      </Link>
                       <FlowTree
                         projectId={projectId}
                         subProjects={subProjects}
@@ -1682,10 +1707,7 @@ export default function DashboardLayout({
           {/* User section */}
           <div className="px-3 py-4 border-t border-border">
             <button
-              onClick={() => {
-                localStorage.removeItem('accessToken')
-                window.location.href = '/login'
-              }}
+              onClick={backToLogin}
               className="sidebar-link w-full justify-start text-red-400 hover:text-red-300 hover:bg-red-500/10"
             >
               <LogOut className="h-5 w-5 flex-shrink-0" />
@@ -1770,10 +1792,7 @@ export default function DashboardLayout({
           {/* ログアウト（最下部固定） */}
           <div className="px-1.5 py-2 border-t border-border">
             <button
-              onClick={() => {
-                localStorage.removeItem('accessToken')
-                window.location.href = '/login'
-              }}
+              onClick={backToLogin}
               title="ログアウト"
               className="w-full flex flex-col items-center gap-0.5 py-2 px-0.5 rounded-lg text-red-400 hover:text-red-300 hover:bg-red-500/10 transition-colors"
             >
@@ -1790,6 +1809,19 @@ export default function DashboardLayout({
           className="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm lg:hidden"
           onClick={() => setSidebarOpen(false)}
         />
+      )}
+
+      {/* ログイン切れの案内。入力中の内容を控えられるよう、勝手には画面を移さない */}
+      {sessionExpired && (
+        <div
+          role="alert"
+          className="fixed inset-x-0 bottom-0 z-[100] flex flex-wrap items-center justify-center gap-3 border-t border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 pb-[calc(0.75rem+var(--safe-bottom))]"
+        >
+          <span>ログインの有効期限が切れました。これ以降の変更は保存されません。入力中の内容は控えてからログインし直してください。</span>
+          <button onClick={backToLogin} className="rounded-md bg-red-600 px-3 py-1.5 font-medium text-white hover:bg-red-700">
+            ログインし直す
+          </button>
+        </div>
       )}
 
       {/* Main content（モバイルはヘッダー高 3.5rem + ノッチ分だけ下げる） */}

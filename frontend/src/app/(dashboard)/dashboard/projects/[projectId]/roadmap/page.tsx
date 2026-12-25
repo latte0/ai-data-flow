@@ -16,7 +16,6 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PageHeader } from '@/components/ui/page-header';
 import { useReadOnly } from '@/components/read-only-context';
-import { EditGate } from '@/components/edit-gate';
 import { HowToPanel } from '@/components/ui/how-to-panel';
 import { ManualButton } from '@/components/ui/manual-dialog';
 import {
@@ -44,9 +43,12 @@ import {
   Milestone,
   FolderTree,
 } from 'lucide-react';
-import { gapLedgerApi } from '@/lib/gap-ledger';
+import { diffLedgerRows, gapLedgerApi } from '@/lib/gap-ledger';
+import { createKeyedQueue } from '@/lib/keyed-queue';
 import {
   roadmapPhaseApi,
+  isPhaseNameTaken,
+  nextPhaseName,
   phaseStorageKey,
   resolvePhase,
   type RoadmapPhase,
@@ -119,6 +121,14 @@ const AREA_ALL = 'ALL';
 const UNASSIGNED_ID = 'NONE';
 const UNASSIGNED_LABEL = '未分類';
 const UNASSIGNED_KEY = 'NONE';
+
+// 台帳行がまだ無い GAP の初期値（保存時はここからの差分だけを送る）
+const DEFAULT_ASSIGNMENT: Omit<RoadmapRow, 'gapId'> = {
+  phase: UNASSIGNED_KEY,
+  target: '',
+  order: 0,
+  note: '',
+};
 
 // 列ごとの白テーマ配色（フェーズは order 順にパレットを循環）
 type ColumnStyle = { head: string; dot: string };
@@ -203,6 +213,12 @@ export default function RoadmapPage() {
   const [gapItems, setGapItems] = useState<GapItem[]>([]);
   // gapId -> RoadmapRow
   const [assignments, setAssignments] = useState<Record<string, RoadmapRow>>({});
+  // 画面の最新値（連続操作で古い assignments を元に保存しないため）
+  const assignmentsRef = useRef<Record<string, RoadmapRow>>({});
+  // サーバーに保存済みの値。保存時はここからの差分だけを送る
+  const savedAssignmentsRef = useRef<Record<string, RoadmapRow>>({});
+  // 台帳の保存を順番に流すキュー（ドラッグ連打で PUT が追い越し合わないように）
+  const [runInOrder] = useState(() => createKeyedQueue());
   // RoadmapPhase マスタ（列定義）。list がバックエンドで初期3フェーズをシード。
   const [phases, setPhases] = useState<RoadmapPhase[]>([]);
   // TOBE起点のデータ（段階設計 / あるべき姿・打ち手 / 領域 / 業務フロー）
@@ -265,6 +281,11 @@ export default function RoadmapPage() {
     return headers;
   }, []);
 
+  const applyAssignments = useCallback((next: Record<string, RoadmapRow>) => {
+    assignmentsRef.current = next;
+    setAssignments(next);
+  }, []);
+
   // GAP一覧 + GAP台帳（GapLedger.phase）+ フェーズマスタ + TOBE側
   // （段階設計 / あるべき姿 / 領域 / 業務フロー）を同時取得して join
   const fetchAll = useCallback(async () => {
@@ -275,7 +296,9 @@ export default function RoadmapPage() {
       const [gapRes, ledgers, phaseRows, tobeData, visionData, subData, flowRes] =
         await Promise.all([
           fetch(`${API_URL}/api/projects/${projectId}/gap-items`, { headers }),
-          gapLedgerApi.list(projectId).catch(() => []),
+          // 台帳が読めないまま編集させると割当が全て「未分類」に見えるため、
+          // 失敗は空扱いにせず画面全体のエラーにする
+          gapLedgerApi.list(projectId),
           roadmapPhaseApi.list(projectId),
           tobeRoadmapApi.list(projectId).catch(() => [] as TobeRoadmap[]),
           tobeVisionApi.list(projectId).catch(() => [] as TobeVision[]),
@@ -315,21 +338,21 @@ export default function RoadmapPage() {
           };
         }
       });
-      setAssignments(map);
+      savedAssignmentsRef.current = map;
+      applyAssignments(map);
     } catch (err) {
       console.error('Failed to fetch roadmap:', err);
-      setError('エラーが発生しました');
+      setError(err instanceof Error ? err.message : 'エラーが発生しました');
     } finally {
       setLoading(false);
     }
-  }, [projectId, getHeaders]);
+  }, [projectId, getHeaders, applyAssignments]);
 
   useEffect(() => {
     fetchAll();
   }, [fetchAll]);
 
   // スコープ外GAPはロードマップのGAPカード（GAP/両方ビュー）に出さない（GAP一覧で管理）。
-  // persist は全GAPの台帳行を送る必要があるため gapItems（全件）のままにする。
   const inScopeGapItems = useMemo(
     () => gapItems.filter((g) => !g.outOfScope),
     [gapItems],
@@ -418,52 +441,45 @@ export default function RoadmapPage() {
     [flows],
   );
 
-  // 現時点の割当を {gapId, phase, target, note, order} で保存。
-  // impact/difficulty/toComplete（ledger タブ所有）は送らないのでマージ更新で保持される。
+  // 割当のうち、保存済みの値から変わった GAP・キーだけを保存する。
+  // 触っていない GAP（他の人が変えたかもしれない行）や、ledger タブ所有の
+  // impact/difficulty/toComplete は送らないのでサーバーの値が保持される。
   const persist = useCallback(
-    async (next: Record<string, RoadmapRow>) => {
-      setSaving(true);
-      try {
-        const rows = gapItems.map((g) => {
-          const a = next[g.id];
-          return {
-            gapId: g.id,
-            phase: a?.phase ?? UNASSIGNED_KEY,
-            target: a?.target ?? '',
-            note: a?.note ?? '',
-            order: a?.order ?? 0,
-          };
-        });
-        await gapLedgerApi.save(projectId, rows);
-        setSavedAt(Date.now());
-      } catch (err) {
-        console.error('Failed to save roadmap:', err);
-        setError('保存に失敗しました');
-      } finally {
-        setSaving(false);
-      }
-    },
-    [projectId, gapItems],
+    (next: Record<string, RoadmapRow>): Promise<boolean> =>
+      runInOrder('gap-ledger', async () => {
+        // 差分は順番が回ってきた時点の保存済み値から取る（直前の保存分を二重に送らない）
+        const rows = diffLedgerRows(
+          savedAssignmentsRef.current,
+          Object.values(next),
+          DEFAULT_ASSIGNMENT,
+        );
+        setSaving(true);
+        try {
+          if (rows.length > 0) await gapLedgerApi.save(projectId, rows);
+          savedAssignmentsRef.current = { ...savedAssignmentsRef.current, ...next };
+          setSavedAt(Date.now());
+          return true;
+        } catch (err) {
+          console.error('Failed to save roadmap:', err);
+          setError('保存に失敗しました');
+          return false;
+        } finally {
+          setSaving(false);
+        }
+      }),
+    [projectId, runInOrder],
   );
 
   // 1件の割当を更新してオートセーブ
   const updateAssignment = useCallback(
     (gapId: string, patch: Partial<RoadmapRow>) => {
-      setAssignments((prev) => {
-        const current = prev[gapId] ?? {
-          gapId,
-          phase: UNASSIGNED_KEY,
-          target: '',
-          order: 0,
-          note: '',
-        };
-        const next = { ...prev, [gapId]: { ...current, ...patch } };
-        // オートセーブ（GAP一覧が読めている時のみ）
-        void persist(next);
-        return next;
-      });
+      const prev = assignmentsRef.current;
+      const current = prev[gapId] ?? { gapId, ...DEFAULT_ASSIGNMENT };
+      const next = { ...prev, [gapId]: { ...current, ...patch } };
+      applyAssignments(next);
+      void persist(next);
     },
-    [persist],
+    [persist, applyAssignments],
   );
 
   // TOBE打ち手カードのドロップ：TobeRoadmap.phase はTOBE管理ページの
@@ -520,7 +536,7 @@ export default function RoadmapPage() {
     [phaseColumns, updateAssignment, moveTobe, canEdit],
   );
 
-  // 全件まとめて保存（保存ボタン）
+  // 未保存の変更をまとめて保存（保存ボタン）
   const handleSaveAll = useCallback(() => {
     if (!canEdit) return;
     void persist(assignments);
@@ -639,13 +655,18 @@ export default function RoadmapPage() {
     if (!phase) return;
     const newName = editingName.trim();
     if (!newName || newName === phase.name) return;
+    // 割当は名前で解決するため、同名の列があるとカードがもう一方の列に入ってしまう
+    if (isPhaseNameTaken(newName, phases, phase.id)) {
+      window.alert(`「${newName}」は他のフェーズで使われています。別の名前にしてください。`);
+      return;
+    }
     try {
       const updated = await roadmapPhaseApi.update(phase.id, { name: newName });
       setPhases((prev) => prev.map((p) => (p.id === phase.id ? updated : p)));
       if (!phase.legacyKey) {
         const next: Record<string, RoadmapRow> = {};
         let changed = false;
-        Object.entries(assignments).forEach(([gapId, row]) => {
+        Object.entries(assignmentsRef.current).forEach(([gapId, row]) => {
           if (row.phase === phase.name) {
             next[gapId] = { ...row, phase: newName };
             changed = true;
@@ -654,7 +675,7 @@ export default function RoadmapPage() {
           }
         });
         if (changed) {
-          setAssignments(next);
+          applyAssignments(next);
           await persist(next);
         }
       }
@@ -677,14 +698,14 @@ export default function RoadmapPage() {
       console.error('Failed to rename phase:', err);
       setError('フェーズの改名に失敗しました');
     }
-  }, [phases, editingPhaseId, editingName, assignments, persist, tobeRows]);
+  }, [phases, editingPhaseId, editingName, applyAssignments, persist, tobeRows]);
 
   // 「＋フェーズ追加」: 末尾（未分類の前）に挿入し、すぐ改名モードへ
   const handleAddPhase = useCallback(async () => {
     try {
       const maxOrder = phases.reduce((m, p) => Math.max(m, p.order), -1);
       const created = await roadmapPhaseApi.create(projectId, {
-        name: '新フェーズ',
+        name: nextPhaseName(phases),
         order: maxOrder + 1,
       });
       setPhases((prev) => [...prev, created]);
@@ -744,7 +765,7 @@ export default function RoadmapPage() {
       try {
         const next: Record<string, RoadmapRow> = {};
         let moved = false;
-        Object.entries(assignments).forEach(([gapId, row]) => {
+        Object.entries(assignmentsRef.current).forEach(([gapId, row]) => {
           if (resolvePhase(row.phase, sortedPhases)?.id === phase.id) {
             next[gapId] = { ...row, phase: UNASSIGNED_KEY };
             moved = true;
@@ -753,8 +774,9 @@ export default function RoadmapPage() {
           }
         });
         if (moved) {
-          setAssignments(next);
-          await persist(next);
+          applyAssignments(next);
+          // 移動を保存できなかったら列は消さない（エラーは persist が表示する）
+          if (!(await persist(next))) return;
         }
         // TOBE側: この列に解決されていた打ち手を未分類（null）へ
         const affectedTobe = tobeRows.filter(
@@ -776,7 +798,7 @@ export default function RoadmapPage() {
         setError('フェーズの削除に失敗しました');
       }
     },
-    [assignments, sortedPhases, persist, tobeRows],
+    [applyAssignments, sortedPhases, persist, tobeRows],
   );
 
   // ---------------------------------------------------------------------------
@@ -887,6 +909,7 @@ export default function RoadmapPage() {
               {/* 期日/目標（target） */}
               <input
                 defaultValue={row.target}
+                disabled={!canEdit}
                 placeholder="期日/目標（例: 9月末までに自動化）"
                 onBlur={(e) => {
                   const v = e.target.value;
@@ -900,6 +923,7 @@ export default function RoadmapPage() {
               {/* メモ */}
               <textarea
                 defaultValue={row.note}
+                disabled={!canEdit}
                 placeholder="メモ"
                 rows={2}
                 onBlur={(e) => {
@@ -1123,6 +1147,8 @@ export default function RoadmapPage() {
                   void commitRename();
                 }}
                 onKeyDown={(e) => {
+                  // 日本語変換を確定する Enter では改名を確定しない
+                  if (e.nativeEvent.isComposing) return;
                   if (e.key === 'Enter') {
                     e.currentTarget.blur();
                   } else if (e.key === 'Escape') {
@@ -1136,6 +1162,7 @@ export default function RoadmapPage() {
               <button
                 type="button"
                 onClick={() => startEditing(col.phase!)}
+                disabled={!canEdit}
                 title="クリックして改名"
                 className="truncate text-left hover:underline"
               >
@@ -1151,6 +1178,7 @@ export default function RoadmapPage() {
                 <button
                   type="button"
                   onClick={() => startEditing(col.phase!)}
+                  disabled={!canEdit}
                   title="改名"
                   className="rounded p-1 opacity-60 hover:bg-white/70 hover:opacity-100"
                 >
@@ -1159,7 +1187,7 @@ export default function RoadmapPage() {
                 <button
                   type="button"
                   onClick={() => void handleMovePhase(col.phase!.id, -1)}
-                  disabled={phaseIndex <= 0}
+                  disabled={!canEdit || phaseIndex <= 0}
                   title="左へ移動"
                   className="rounded p-1 opacity-60 hover:bg-white/70 hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-20"
                 >
@@ -1168,7 +1196,7 @@ export default function RoadmapPage() {
                 <button
                   type="button"
                   onClick={() => void handleMovePhase(col.phase!.id, 1)}
-                  disabled={phaseIndex >= sortedPhases.length - 1}
+                  disabled={!canEdit || phaseIndex >= sortedPhases.length - 1}
                   title="右へ移動"
                   className="rounded p-1 opacity-60 hover:bg-white/70 hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-20"
                 >
@@ -1177,6 +1205,7 @@ export default function RoadmapPage() {
                 <button
                   type="button"
                   onClick={() => void handleDeletePhase(col.phase!)}
+                  disabled={!canEdit}
                   title="フェーズを削除（カードは未分類へ）"
                   className="rounded p-1 opacity-60 hover:bg-white/70 hover:text-rose-600 hover:opacity-100"
                 >
@@ -1268,8 +1297,8 @@ export default function RoadmapPage() {
         }
       />
 
-      <EditGate dim={false}>
-      {/* ツールバー: 表示切替 + 領域フィルタ + 領域グループ + 打ち手追加 */}
+      {/* ツールバー: 表示切替 + 領域フィルタ + 領域グループ + 打ち手追加
+          （表示の切替は閲覧専用でも使える。編集する操作だけを個別に無効にする） */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div className="inline-flex items-center gap-1.5">
           <span className="text-sm text-gray-500">表示:</span>
@@ -1324,6 +1353,7 @@ export default function RoadmapPage() {
               variant="outline"
               size="sm"
               onClick={() => setIsAddOpen(true)}
+              disabled={!canEdit}
               className="border-emerald-300 text-emerald-700 hover:bg-emerald-50"
             >
               <Plus className="mr-1 h-4 w-4" />
@@ -1393,6 +1423,7 @@ export default function RoadmapPage() {
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <Button
                   onClick={() => setIsAddOpen(true)}
+                  disabled={!canEdit}
                   className="bg-emerald-600 hover:bg-emerald-700"
                 >
                   <Plus className="h-4 w-4 mr-2" />
@@ -1427,6 +1458,7 @@ export default function RoadmapPage() {
             <button
               type="button"
               onClick={() => void handleAddPhase()}
+              disabled={!canEdit}
               className="flex h-10 w-32 shrink-0 items-center justify-center gap-1 self-start rounded-lg border border-dashed border-gray-300 text-sm text-gray-500 transition-colors hover:border-blue-300 hover:bg-blue-50/50 hover:text-blue-600"
             >
               <Plus className="h-4 w-4" />
@@ -1505,7 +1537,6 @@ export default function RoadmapPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      </EditGate>
     </div>
   );
 }

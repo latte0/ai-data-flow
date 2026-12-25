@@ -33,6 +33,8 @@ export async function api<T>(
     throw new Error(error.message || `API Error: ${response.status}`)
   }
 
+  // 削除などの本文なし（204）は、JSON として読むと失敗する
+  if (response.status === 204) return undefined as T
   return response.json()
 }
 
@@ -72,6 +74,11 @@ export const authApi = {
       '/auth/me',
       { method: 'PATCH', body: JSON.stringify(patch) },
     ),
+  changePassword: (body: { currentPassword?: string; newPassword: string }) =>
+    api<{ success: boolean }>('/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 }
 
 // Organizations
@@ -197,23 +204,6 @@ export const tablesApi = {
       body: JSON.stringify(data),
     }),
   delete: (id: string) => api<void>(`/tables/${id}`, { method: 'DELETE' }),
-}
-
-// Columns
-export const columnsApi = {
-  list: (tableId: string) => api<any[]>(`/columns?tableId=${tableId}`),
-  get: (id: string) => api<any>(`/columns/${id}`),
-  create: (tableId: string, data: any) =>
-    api<any>(`/columns?tableId=${tableId}`, {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
-  update: (id: string, data: any) =>
-    api<any>(`/columns/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    }),
-  delete: (id: string) => api<void>(`/columns/${id}`, { method: 'DELETE' }),
 }
 
 // Roles

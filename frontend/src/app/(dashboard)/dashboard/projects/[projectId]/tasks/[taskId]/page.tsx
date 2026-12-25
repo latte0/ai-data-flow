@@ -20,6 +20,8 @@ import { HelpTooltip } from '@/components/ui/help-tooltip';
 import { HowToPanel } from '@/components/ui/how-to-panel';
 import { FileDropZone } from '@/components/ui/file-drop-zone';
 import { useReadOnly } from '@/components/read-only-context';
+import { useToast } from '@/components/ui/use-toast';
+import { authApi } from '@/lib/api';
 import {
   Loader2,
   Pencil,
@@ -96,6 +98,13 @@ export default function TaskDetailPage() {
   const projectId = params.projectId as string;
   const taskId = params.taskId as string;
   const { canEdit } = useReadOnly();
+  const { toast } = useToast();
+  const showError = (title: string, err: unknown) =>
+    toast({
+      variant: 'destructive',
+      title,
+      description: err instanceof Error ? err.message : undefined,
+    });
 
   const [task, setTask] = useState<Task | null>(null);
   const [allTasks, setAllTasks] = useState<Task[]>([]);
@@ -118,6 +127,14 @@ export default function TaskDetailPage() {
   const [postingComment, setPostingComment] = useState(false);
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [editingCommentBody, setEditingCommentBody] = useState('');
+  // 本文を直せるのは投稿した本人だけなので、自分のコメントを見分けるために持つ
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  useEffect(() => {
+    authApi.me().then(
+      (me) => setCurrentUserId(me?.id ?? null),
+      () => setCurrentUserId(null)
+    );
+  }, []);
 
   // 添付
   const [attachments, setAttachments] = useState<TaskAttachment[]>([]);
@@ -357,7 +374,7 @@ export default function TaskDetailPage() {
     try {
       await tasksApi.update(taskId, { status });
     } catch (err) {
-      console.error('Failed to update status:', err);
+      showError('状態を変更できませんでした', err);
       await fetchTask();
     }
   };
@@ -375,7 +392,7 @@ export default function TaskDetailPage() {
       setCommentBody('');
       await fetchComments();
     } catch (err) {
-      console.error('Failed to post comment:', err);
+      showError('コメントを投稿できませんでした', err);
     } finally {
       setPostingComment(false);
     }
@@ -397,7 +414,7 @@ export default function TaskDetailPage() {
       setEditingCommentBody('');
       await fetchComments();
     } catch (err) {
-      console.error('Failed to update comment:', err);
+      showError('コメントを保存できませんでした', err);
     }
   };
 
@@ -408,7 +425,7 @@ export default function TaskDetailPage() {
       await commentsApi.delete(id);
       await fetchComments();
     } catch (err) {
-      console.error('Failed to delete comment:', err);
+      showError('コメントを削除できませんでした', err);
     }
   };
 
@@ -446,7 +463,7 @@ export default function TaskDetailPage() {
       await attachmentsApi.delete(id);
       await fetchAttachments();
     } catch (err) {
-      console.error('Failed to delete attachment:', err);
+      showError('添付ファイルを削除できませんでした', err);
     }
   };
 
@@ -806,7 +823,7 @@ export default function TaskDetailPage() {
                 {task.milestone && (
                   <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs text-amber-600">
                     <Flag className="h-3 w-3" />
-                    マイルストーン
+                    {task.milestone}
                   </span>
                 )}
               </div>
@@ -1069,15 +1086,17 @@ export default function TaskDetailPage() {
                     </div>
                     {editingCommentId !== c.id && (
                       <div className="flex shrink-0 gap-1">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-7 w-7 p-0"
-                          title="編集"
-                          onClick={() => startEditComment(c)}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </Button>
+                        {c.authorUserId !== null && c.authorUserId === currentUserId && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 w-7 p-0"
+                            title="編集"
+                            onClick={() => startEditComment(c)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="sm"

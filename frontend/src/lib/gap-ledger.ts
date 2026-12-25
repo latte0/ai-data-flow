@@ -37,7 +37,7 @@ export interface GapLedger {
 /**
  * 保存（PUT）で送る1行。gapId 必須・他は任意。
  * 渡したキーのみがマージ更新されるため、用途ごとに送る項目を絞れる。
- * （ledger UI は全項目、roadmap UI は {gapId, phase} のみ）
+ * （ledger UI / roadmap UI とも diffLedgerRows で変更分だけに絞って送る）
  */
 export type GapLedgerInput = {
   gapId: string;
@@ -49,6 +49,31 @@ export type GapLedgerInput = {
   note?: string | null;
   order?: number;
 };
+
+/**
+ * 保存済みの行と画面の行を比べ、「変更した GAP の変更したキー」だけの送信行を作る。
+ * 全行を毎回送ると、読み込み失敗時や別タブで古い値を持っているときに
+ * 触っていない GAP まで上書きしてしまうため、保存前に必ずこれを通す。
+ * 台帳行がまだ無い GAP は defaults（画面の初期値）との差分だけを送る。
+ */
+export function diffLedgerRows<D extends Omit<GapLedgerInput, 'gapId'>>(
+  saved: Record<string, D & { gapId: string }>,
+  next: Array<D & { gapId: string }>,
+  defaults: D,
+): GapLedgerInput[] {
+  const keys = Object.keys(defaults) as Array<keyof D & string>;
+  const out: GapLedgerInput[] = [];
+  for (const row of next) {
+    const base: D = saved[row.gapId] ?? defaults;
+    const changed = keys.filter((k) => row[k] !== base[k]);
+    if (changed.length === 0) continue;
+    out.push({
+      gapId: row.gapId,
+      ...Object.fromEntries(changed.map((k) => [k, row[k]])),
+    });
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------------------
 // GapLedger API

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { FlowData } from '@/components/flow-editor/flow-types';
+import type { FlowData, NodeRestoreRefs } from '@/components/flow-editor/flow-types';
 import { nextUndoSeq } from './undo-seq';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
@@ -38,6 +38,19 @@ export type SnapshotNode = {
   metadata?: Record<string, unknown>;
   childFlowId?: string | null;
   informationLinks?: SnapshotNodeLink[];
+  screens?: Array<{ slug: string; label?: string | null }>;
+  // 以下は未保持（undefined）なら、復元しても今の値を残す（旧スナップなど）。
+  description?: string | null;
+  /** 他の業務フローとの連携。 */
+  links?: Array<{
+    direction: 'INPUT' | 'OUTPUT';
+    targetFlowId: string;
+    targetNodeId?: string | null;
+    label?: string | null;
+    order?: number;
+  }>;
+  /** 削除で外れる紐づけ（添付など）。ノードを作り直すときだけ使われ、等価判定には含めない。 */
+  restoreRefs?: NodeRestoreRefs;
 };
 
 export type SnapshotEdge = {
@@ -52,6 +65,8 @@ export type SnapshotEdge = {
   pathStyle?: string | null;
   labelT?: number | null;
   infoT?: number | null;
+  /** 矢印に紐づく API。未保持（undefined）なら今の値を残す。 */
+  apiLinks?: Array<{ apiEndpointId: string }>;
 };
 
 export type FlowSnapshotData = {
@@ -104,6 +119,16 @@ export function serializeSnapshot(flowData: FlowData): FlowSnapshotData {
       direction: l.direction,
       order: l.order,
     })),
+    screens: (n.screens ?? []).map((s) => ({ slug: s.slug, label: s.label })),
+    description: n.description,
+    links: n.links?.map((l) => ({
+      direction: l.direction,
+      targetFlowId: l.targetFlowId,
+      targetNodeId: l.targetNodeId,
+      label: l.label,
+      order: l.order,
+    })),
+    restoreRefs: n.restoreRefs,
   }));
 
   const edges: SnapshotEdge[] = (flowData.edges ?? []).map((e) => ({
@@ -118,6 +143,7 @@ export function serializeSnapshot(flowData: FlowData): FlowSnapshotData {
     pathStyle: e.pathStyle ?? null,
     labelT: e.labelT ?? null,
     infoT: e.infoT ?? null,
+    apiLinks: e.apiLinks?.map((l) => ({ apiEndpointId: l.apiEndpointId })),
   }));
 
   // スイムレーン幅（laneHeights）も履歴に含める（幅調整も Cmd+Z で戻せるように）。
@@ -135,15 +161,23 @@ function stableStringify(v: unknown): string {
   // 値が null / undefined のキーは「無い」のと同値として扱う（キーごと落とす）。
   // 項目を後から足したスナップ（例: width/height）と、それを持たない旧スナップ・DB 往復で
   // undefined キーが消えたスナップが、同じ状態なのに不一致と判定されるのを防ぐ。
+  // 空配列も同様（例: screens を持たない旧スナップと、画面の紐づけが 0 件の現在状態）。
+  const isEmpty = (x: unknown) =>
+    x === null || x === undefined || (Array.isArray(x) && x.length === 0);
   const keys = Object.keys(obj)
-    .filter((k) => obj[k] !== null && obj[k] !== undefined)
+    .filter((k) => !isEmpty(obj[k]))
     .sort();
   return '{' + keys.map((k) => JSON.stringify(k) + ':' + stableStringify(obj[k])).join(',') + '}';
 }
 
 // 2 スナップショットが等価か（捕捉ループ・無変化 push の抑止用）。キー順非依存で比較する。
+// 添付などの紐づけ（restoreRefs）の違いは変化とみなさない（図の編集ではなく、Undo でも戻さないため）。
 export function snapshotsEqual(a: FlowSnapshotData, b: FlowSnapshotData): boolean {
-  return stableStringify(a) === stableStringify(b);
+  const comparable = (s: FlowSnapshotData) => ({
+    ...s,
+    nodes: s.nodes.map((n) => ({ ...n, restoreRefs: undefined })),
+  });
+  return stableStringify(comparable(a)) === stableStringify(comparable(b));
 }
 
 /**
@@ -569,16 +603,21 @@ export function useFlowUndoRedo(
         setIndex(target);
         persist(stackRef.current, target);
       }
-      if (found >= 0) {
-        pendingCaptureSeqRef.current = null;
-        return;
-      }
     }
 
     // 現在位置のスナップと同値なら何もしない（refetch ループ・冪等操作の抑止）。
     const current = stackRef.current[indexRef.current];
     if (current && snapshotsEqual(current, snap)) {
       pendingCaptureSeqRef.current = null; // 無変化なら予約 seq を持ち越さない（stale 防止）
+      // 添付などの紐づけだけが変わったときは、1 手に数えず現在のエントリを差し替える
+      // （次にノードを削除して取り消したとき、最新の紐づけで戻せるように）。
+      if (stableStringify(current.nodes) !== stableStringify(snap.nodes)) {
+        const nextStack = stackRef.current.slice();
+        nextStack[indexRef.current] = snap;
+        stackRef.current = nextStack;
+        setStack(nextStack);
+        persist(nextStack, indexRef.current);
+      }
       return;
     }
 

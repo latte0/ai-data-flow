@@ -3,6 +3,7 @@ import {
   parseIssueMarkdown,
   serializeIssueTree,
   flattenIssueTree,
+  toImportNodes,
 } from './issue-markdown';
 
 describe('parseIssueMarkdown', () => {
@@ -104,5 +105,17 @@ describe('flattenIssueTree', () => {
     expect(flat.map((f) => f.parentIndex)).toEqual([null, 0, 0, null]);
     expect(flat[1].order).toBe(0);
     expect(flat[2].order).toBe(1);
+  });
+});
+
+describe('toImportNodes', () => {
+  it('親を配列内の位置で示し、採否の付いた項目は打ち手にする', () => {
+    const { nodes } = parseIssueMarkdown(['- A', '  - A-1', '- B'].join('\n'));
+    nodes[1].recommendation = 'ADOPT';
+    expect(toImportNodes(nodes).map((n) => [n.label, n.parentIndex, n.kind])).toEqual([
+      ['A', null, 'CAUSE'],
+      ['A-1', 0, 'CAUSE'],
+      ['B', null, 'COUNTERMEASURE'],
+    ]);
   });
 });

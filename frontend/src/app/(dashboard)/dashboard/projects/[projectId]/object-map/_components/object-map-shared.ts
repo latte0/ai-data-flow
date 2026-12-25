@@ -1,4 +1,4 @@
-import type { RelationCardinality } from '@/lib/data-objects';
+import type { DataObjectAnnotationDto, RelationCardinality } from '@/lib/data-objects';
 
 /** キャンバス上のオブジェクトカードの描画サイズ（ドラッグ・エッジ計算と共有） */
 export const CARD_W = 200;
@@ -43,3 +43,29 @@ export const CARDINALITY_STYLES: Record<RelationCardinality, CardinalityStyle> =
   ONE_TO_MANY: { color: '#10b981', sourceMark: '1', targetMark: 'N', short: '1:多' },
   MANY_TO_MANY: { color: '#f59e0b', sourceMark: 'N', targetMark: 'N', short: '多:多' },
 };
+
+/** 新規オブジェクトの仮の名前。名前は重複できないため、使われていない番号を選ぶ。 */
+export function nextObjectName(names: string[]): string {
+  const used = new Set(names);
+  let n = names.length + 1;
+  while (used.has(`オブジェクト${n}`)) n += 1;
+  return `オブジェクト${n}`;
+}
+
+/** 点を含む囲みのうち、領域が付いていて表示中のもの（オブジェクトの編入先）。 */
+export function findScopeAt(
+  annotations: DataObjectAnnotationDto[],
+  point: { x: number; y: number },
+): DataObjectAnnotationDto | null {
+  return (
+    annotations.find((a) => {
+      if (a.kind !== 'SCOPE' || !a.subProjectId || a.visible === false) return false;
+      return (
+        point.x >= a.positionX &&
+        point.x <= a.positionX + (a.width ?? 320) &&
+        point.y >= a.positionY &&
+        point.y <= a.positionY + (a.height ?? 200)
+      );
+    }) ?? null
+  );
+}

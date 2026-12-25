@@ -199,7 +199,7 @@ export function TrackerConnectionsAdminPanel({
   // 取り込み（フル/差分）の起票・ポーリング
   const [active, setActive] = useState<ActiveImport | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
-  const { job, polling } = useBackgroundJob(active?.jobId ?? null);
+  const { job, polling, error: jobError } = useBackgroundJob(active?.jobId ?? null);
 
   // Webhook（接続ごと）の状態（url 取得・有効化/再生成/無効化・コピー）
   const [webhooks, setWebhooks] = useState<Record<string, WebhookState>>({});
@@ -1007,6 +1007,10 @@ export function TrackerConnectionsAdminPanel({
                                   取り込みに失敗しました
                                 </span>
                               </>
+                            ) : jobError ? (
+                              <span className="text-red-700">
+                                取り込みの状況を確認できません: {jobError}
+                              </span>
                             ) : (
                               <span>取り込みを起票しました</span>
                             )}

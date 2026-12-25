@@ -1,6 +1,7 @@
 'use client';
 
-import { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
+import { usePathname } from 'next/navigation';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
@@ -39,6 +40,8 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const [selectedOrganization, setSelectedOrganization] = useState<Organization | null>(null);
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [loading, setLoading] = useState(false);
+  // 最後に一覧を要求した会社。遅れて届いた前の会社の応答を捨てるために使う
+  const wantedOrgId = useRef<string | null>(null);
 
   const getHeaders = useCallback(() => {
     const token = localStorage.getItem('accessToken');
@@ -73,12 +76,14 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   }, [getHeaders]);
 
   const fetchProjects = useCallback(async (organizationId: string) => {
+    wantedOrgId.current = organizationId;
     setLoading(true);
     try {
       const headers = getHeaders();
       const res = await fetch(`${API_URL}/api/organizations/${organizationId}/projects`, { headers });
       if (res.ok) {
         const data = await res.json();
+        if (wantedOrgId.current !== organizationId) return;
         setProjects(data);
         // 1つしかない場合は自動選択
         if (data.length === 1) {
@@ -107,13 +112,13 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     localStorage.setItem('selectedProjectId', project.id);
   }, []);
 
-  // 初期化: ローカルストレージからプロジェクトIDを復元
+  // 初期化: ダッシュボードに入ったときに会社一覧を取得する。
+  // この Provider はログイン画面から出たままなので、マウント時に1回だけ取得すると、
+  // ログイン直後（未認証で取得した空の一覧のまま）に会社が選べない。
+  const inDashboard = (usePathname() ?? '').startsWith('/dashboard');
   useEffect(() => {
-    const init = async () => {
-      await fetchOrganizations();
-    };
-    init();
-  }, [fetchOrganizations]);
+    if (inDashboard) void fetchOrganizations();
+  }, [inDashboard, fetchOrganizations]);
 
   // 組織選択時にプロジェクトを取得
   useEffect(() => {

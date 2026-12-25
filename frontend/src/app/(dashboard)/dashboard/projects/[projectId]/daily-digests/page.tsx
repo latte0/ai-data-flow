@@ -19,13 +19,11 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { EditGate } from '@/components/edit-gate';
 import { useReadOnly } from '@/components/read-only-context';
+import { useSyncedDraft } from '@/hooks/use-synced-draft';
+import { localDateString } from '@/lib/local-date';
 import { dailyDigestApi, type DailyDigestMaster } from '@/lib/masters';
 import { ApprovalStatusView } from '@/components/ui/approval-status';
 import { Badge } from '@/components/ui/badge';
-
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
-}
 
 function linksToText(links: string[]): string {
   return links.join('\n');
@@ -47,7 +45,7 @@ export default function DailyDigestsPage() {
   const [error, setError] = useState<string | null>(null);
 
   // 作成フォーム（date + title）。本文は作成直後にカードを開いて書く。
-  const [newDate, setNewDate] = useState(todayIso());
+  const [newDate, setNewDate] = useState(() => localDateString());
   const [newTitle, setNewTitle] = useState('');
   const [creating, setCreating] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -201,19 +199,12 @@ function DigestCard({
   onError: (msg: string | null) => void;
   canEdit: boolean;
 }) {
-  const [title, setTitle] = useState(digest.title ?? '');
-  const [content, setContent] = useState(digest.content);
-  const [sources, setSources] = useState(digest.sources ?? '');
-  const [linksText, setLinksText] = useState(linksToText(digest.sourceLinks));
+  const [title, setTitle] = useSyncedDraft(digest.title ?? '');
+  const [content, setContent] = useSyncedDraft(digest.content);
+  const [sources, setSources] = useSyncedDraft(digest.sources ?? '');
+  const [linksText, setLinksText] = useSyncedDraft(linksToText(digest.sourceLinks));
   const [busy, setBusy] = useState(false);
   const [approving, setApproving] = useState(false);
-
-  useEffect(() => {
-    setTitle(digest.title ?? '');
-    setContent(digest.content);
-    setSources(digest.sources ?? '');
-    setLinksText(linksToText(digest.sourceLinks));
-  }, [digest.title, digest.content, digest.sources, digest.sourceLinks]);
 
   const saveField = useCallback(
     async (patch: Record<string, unknown>) => {
@@ -328,6 +319,7 @@ function DigestCard({
                   onChange={(e) => setTitle(e.target.value)}
                   onBlur={(e) => {
                     const v = e.target.value.trim();
+                    setTitle(v);
                     if (v !== (digest.title ?? '')) void saveField({ title: v || null });
                   }}
                   className={inputCls}
@@ -342,6 +334,7 @@ function DigestCard({
                   onChange={(e) => setContent(e.target.value)}
                   onBlur={(e) => {
                     const v = e.target.value.trim();
+                    setContent(v);
                     if (v && v !== digest.content) void saveField({ content: v });
                   }}
                   rows={8}
@@ -357,6 +350,7 @@ function DigestCard({
                   onChange={(e) => setSources(e.target.value)}
                   onBlur={(e) => {
                     const v = e.target.value.trim();
+                    setSources(v);
                     if (v !== (digest.sources ?? '')) void saveField({ sources: v || null });
                   }}
                   className={inputCls}
@@ -371,6 +365,7 @@ function DigestCard({
                   onChange={(e) => setLinksText(e.target.value)}
                   onBlur={(e) => {
                     const next = textToLinks(e.target.value);
+                    setLinksText(linksToText(next));
                     const current = digest.sourceLinks;
                     if (next.length !== current.length || next.some((v, i) => v !== current[i])) {
                       void saveField({ sourceLinks: next });

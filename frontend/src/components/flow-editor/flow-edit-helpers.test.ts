@@ -1,10 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import {
+  edgesToAutoHandles,
   layoutToPositionPatches,
   positionInLane,
   planInsertOrder,
   mergeResyncedNodes,
   isEditableTagName,
+  laneSlotFor,
+  nodeFormValues,
+  planNodeFormSave,
+  supportsChildFlow,
 } from './flow-edit-helpers';
 
 describe('layoutToPositionPatches（整形の保存ペイロード）', () => {
@@ -170,5 +175,117 @@ describe('isEditableTagName', () => {
     expect(isEditableTagName('SELECT')).toBe(true);
     expect(isEditableTagName('DIV')).toBe(false);
     expect(isEditableTagName(undefined)).toBe(false);
+  });
+});
+
+describe('edgesToAutoHandles', () => {
+  it('辺が固定された矢印だけを自動（null）へ戻す', () => {
+    expect(
+      edgesToAutoHandles([
+        { id: 'fixed', sourceHandle: 'top', targetHandle: 'left' },
+        { id: 'half', sourceHandle: null, targetHandle: 'left' },
+        { id: 'auto', sourceHandle: null, targetHandle: null },
+        { id: 'legacy' },
+      ]),
+    ).toEqual([
+      { id: 'fixed', sourceHandle: null, targetHandle: null },
+      { id: 'half', sourceHandle: null, targetHandle: null },
+    ]);
+  });
+});
+
+describe('planNodeFormSave（プロパティパネルは変えた項目だけ送る）', () => {
+  const node = {
+    label: '受注を確認',
+    type: 'PROCESS',
+    roleId: 'r1',
+    processingTime: '10分',
+    handledCount: '10件/日',
+    supplement: null,
+    informationLinks: [
+      { informationTypeId: 'i2', direction: 'INPUT' as const, order: 1 },
+      { informationTypeId: 'i1', direction: 'INPUT' as const, order: 0 },
+      { informationTypeId: 'o1', direction: 'OUTPUT' as const, order: 0 },
+    ],
+  };
+  const saved = nodeFormValues(node);
+
+  it('ノードから入力欄の値を作る（情報種別は並び順どおり）', () => {
+    expect(saved).toEqual({
+      label: '受注を確認',
+      type: 'PROCESS',
+      roleId: 'r1',
+      processingTime: '10分',
+      handledCount: '10件/日',
+      supplement: '',
+      inputIds: ['i1', 'i2'],
+      outputIds: ['o1'],
+    });
+  });
+
+  it('何も変えていなければ何も送らない', () => {
+    expect(planNodeFormSave({}, saved)).toEqual({ patch: null, links: null });
+    expect(planNodeFormSave({ label: '受注を確認', inputIds: ['i1', 'i2'] }, saved)).toEqual({
+      patch: null,
+      links: null,
+    });
+  });
+
+  it('変えた項目だけを送る（他の人が直した項目を古い値で戻さない）', () => {
+    expect(planNodeFormSave({ supplement: '電話も可' }, saved)).toEqual({
+      patch: { supplement: '電話も可' },
+      links: null,
+    });
+  });
+
+  it('（未割当）を選んだらロールを外す', () => {
+    expect(planNodeFormSave({ roleId: '' }, saved).patch).toEqual({ roleId: null });
+  });
+
+  it('INPUT だけ変えたときも、OUTPUT はいま保存されている値を添える（全置換の API のため）', () => {
+    const latest = { ...saved, outputIds: ['o1', 'o9'] };
+    expect(planNodeFormSave({ inputIds: ['i2'] }, latest)).toEqual({
+      patch: null,
+      links: [
+        { informationTypeId: 'i2', direction: 'INPUT', order: 0 },
+        { informationTypeId: 'o1', direction: 'OUTPUT', order: 0 },
+        { informationTypeId: 'o9', direction: 'OUTPUT', order: 1 },
+      ],
+    });
+  });
+});
+
+describe('laneSlotFor（ロールのレーンが占める範囲）', () => {
+  const lanes = [
+    { roleId: 'r1', top: 0, height: 110, left: 0, width: 0 },
+    { roleId: 'r2', top: 110, height: 200, left: 0, width: 0 },
+  ];
+
+  it('ロールのレーンの範囲を返す', () => {
+    expect(laneSlotFor(lanes, 'r2', 'horizontal')).toEqual({ start: 110, thickness: 200 });
+  });
+
+  it('未割当レーンがまだ無ければ、最後のレーンの次に現れる場所を返す', () => {
+    expect(laneSlotFor(lanes, null, 'horizontal')).toEqual({ start: 310, thickness: 110 });
+  });
+
+  it('未割当レーンがあればその範囲、知らないロールなら null', () => {
+    const withUnassigned = [...lanes, { roleId: '__unassigned__', top: 310, height: 150, left: 0, width: 0 }];
+    expect(laneSlotFor(withUnassigned, null, 'horizontal')).toEqual({ start: 310, thickness: 150 });
+    expect(laneSlotFor(lanes, 'r9', 'horizontal')).toBeNull();
+  });
+
+  it('vertical は左右方向で見る', () => {
+    const cols = [{ roleId: 'r1', top: 0, height: 0, left: 40, width: 180 }];
+    expect(laneSlotFor(cols, 'r1', 'vertical')).toEqual({ start: 40, thickness: 180 });
+  });
+});
+
+describe('supportsChildFlow（詳細フローを作れる種別）', () => {
+  it('処理と分岐だけ', () => {
+    expect(['PROCESS', 'DECISION', 'START', 'END', 'DATA_STORE'].filter(supportsChildFlow)).toEqual([
+      'PROCESS',
+      'DECISION',
+    ]);
   });
 });

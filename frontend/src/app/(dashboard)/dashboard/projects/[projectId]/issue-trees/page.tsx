@@ -127,6 +127,11 @@ export default function IssueTreesPage() {
     setIsCreateOpen(true);
   }, [canEdit]);
 
+  // 作成ダイアログを開いている間は、入力中の内容を消さないよう何もしない
+  const openCreateByKey = () => {
+    if (!isCreateOpen) openCreate('ISSUE_POINT');
+  };
+
   // n・⌘Enter … ツリー作成 / Shift+/（?） … 操作方法
   useKeyboardShortcuts([
     {
@@ -135,12 +140,12 @@ export default function IssueTreesPage() {
     },
     {
       combo: 'n',
-      handler: () => openCreate('ISSUE_POINT'),
+      handler: openCreateByKey,
     },
     {
       combo: 'mod+enter',
       whenTyping: true,
-      handler: () => openCreate('ISSUE_POINT'),
+      handler: openCreateByKey,
     },
   ]);
 

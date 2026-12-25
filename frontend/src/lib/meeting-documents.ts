@@ -158,3 +158,23 @@ export const meetingDocumentApi = {
     return res.json();
   },
 };
+
+/** 会議体の削除を確認する。会議別ドキュメントは会議体と一緒に消えるので、その件数も伝える。 */
+export async function confirmDeleteMeeting(
+  projectId: string,
+  meeting: { id: string; name: string },
+): Promise<boolean> {
+  const count = await meetingDocumentApi.list(projectId, meeting.id).then(
+    (docs) => docs.length,
+    () => null,
+  );
+  const documents =
+    count === null
+      ? 'この会議体の会議別ドキュメントもあれば一緒に削除され、元に戻せません。'
+      : count > 0
+        ? `この会議体の会議別ドキュメント ${count} 件も一緒に削除され、元に戻せません。`
+        : '';
+  return confirm(
+    [`会議体「${meeting.name || '（無題）'}」を削除しますか？`, documents].filter(Boolean).join('\n'),
+  );
+}

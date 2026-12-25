@@ -95,6 +95,15 @@ export default function ProjectDfdPage() {
     }
   }, []);
 
+  // 保存に失敗したとき、画面を閉じずにサーバの状態へ戻す（失敗の通知は DfdCanvas が行う）
+  const resync = useCallback(async () => {
+    try {
+      setDiagram(await dfdApi.getByProject(projectId));
+    } catch {
+      /* 再取得も失敗したら現状維持 */
+    }
+  }, [projectId]);
+
   const diagramId = diagram?.id ?? null;
   useEffect(() => {
     if (diagramId) void fetchAnnotations(diagramId);
@@ -107,17 +116,13 @@ export default function ProjectDfdPage() {
   const handleAddAnnotation = useCallback(
     async (kind: DfdAnnotationKind, init: { positionX: number; positionY: number }) => {
       if (!diagramId) return;
-      try {
-        const created = await dfdApi.addAnnotation(diagramId, {
-          kind,
-          text: '',
-          positionX: init.positionX,
-          positionY: init.positionY,
-        });
-        setAnnotations((prev) => [...prev, created]);
-      } catch (err) {
-        console.error('Failed to create annotation:', err);
-      }
+      const created = await dfdApi.addAnnotation(diagramId, {
+        kind,
+        text: '',
+        positionX: init.positionX,
+        positionY: init.positionY,
+      });
+      setAnnotations((prev) => [...prev, created]);
     },
     [diagramId],
   );
@@ -130,9 +135,9 @@ export default function ProjectDfdPage() {
       try {
         await dfdApi.updateAnnotation(id, patch);
       } catch (err) {
-        console.error('Failed to update annotation:', err);
         // 失敗時はサーバ状態へ戻す
         void fetchAnnotations(diagramId);
+        throw err;
       }
     },
     [diagramId, fetchAnnotations],
@@ -146,8 +151,8 @@ export default function ProjectDfdPage() {
       try {
         await dfdApi.deleteAnnotation(id);
       } catch (err) {
-        console.error('Failed to delete annotation:', err);
         void fetchAnnotations(diagramId);
+        throw err;
       }
     },
     [diagramId, fetchAnnotations],
@@ -220,7 +225,7 @@ export default function ProjectDfdPage() {
 
   // データフロー追加（矢印を引く）。**楽観更新**で、サーバが返した実体（実IDの flow）を
   // ローカル diagram.flows に追記し、ブロッキングな再取得（load）はしない＝矢印作成のたびに
-  // リロード/ちらつきしないようにする。失敗時のみ load() で再同期する。
+  // リロード/ちらつきしないようにする。失敗時のみ再取得で再同期する。
   const handleAddFlow = useCallback(
     async (body: {
       sourceNodeId: string;
@@ -233,17 +238,18 @@ export default function ProjectDfdPage() {
       try {
         const created = await dfdApi.addFlow(diagram.id, body);
         setDiagram((prev) => (prev ? { ...prev, flows: [...prev.flows, created] } : prev));
-      } catch {
-        await load(); // 失敗時のみ再取得で再同期
+      } catch (err) {
+        await resync(); // 失敗時のみ再取得で再同期
+        throw err;
       }
     },
-    [diagram, load],
+    [diagram, resync],
   );
 
   // データフロー更新（ラベル・情報種別・線形状・位置）。**楽観更新**で、サーバが返した
   // 更新後の flow をローカル diagram.flows にマージし、ブロッキングな再取得（load）はしない。
   // フロー更新はノード編集と違い他エンティティ（オブジェクト等）への波及がないため loadDataObjects も不要。
-  // 失敗時のみ load() で再同期する。
+  // 失敗時のみ再取得で再同期する。
   // フローごとの更新リクエスト世代（連打/連続変更で「最後に解決した応答が勝つ」のを防ぐ）。
   const updateFlowGenRef = useRef<Map<string, number>>(new Map());
   const handleUpdateFlow = useCallback(
@@ -263,24 +269,18 @@ export default function ProjectDfdPage() {
         setDiagram((prev) =>
           prev ? { ...prev, flows: prev.flows.map((f) => (f.id === id ? updated : f)) } : prev,
         );
-      } catch {
-        if (updateFlowGenRef.current.get(id) !== gen) return;
-        // 失敗時は最新状態へ静かに再同期（load() の setError でエラー画面化＝canvas アンマウントを避ける）。
-        try {
-          const d = await dfdApi.getByProject(projectId);
-          setDiagram(d);
-        } catch {
-          /* 再取得も失敗したら現状維持（楽観反映のまま） */
-        }
+      } catch (err) {
+        if (updateFlowGenRef.current.get(id) === gen) await resync();
+        throw err;
       }
     },
-    [projectId],
+    [resync],
   );
 
   // データフロー再ルーティング（端点ドラッグで source/target ノード・接続側を付け替え）
   // PATCH /api/dfd-flows/:id で更新。**楽観更新**でローカル diagram.flows を即書き換え、
   // 再取得（load）はしない＝矢印付け替えのたびにリロード/ちらつきしないようにする。
-  // 失敗時のみ load() で巻き戻す。
+  // 失敗時のみ再取得で巻き戻す。
   const handleReconnectFlow = useCallback(
     async (
       flowId: string,
@@ -316,11 +316,12 @@ export default function ProjectDfdPage() {
           sourceHandle: next.sourceHandle ?? null,
           targetHandle: next.targetHandle ?? null,
         });
-      } catch {
-        await load(); // 失敗時のみ再取得で巻き戻し
+      } catch (err) {
+        await resync(); // 失敗時のみ再取得で巻き戻し
+        throw err;
       }
     },
-    [load],
+    [resync],
   );
 
   const handleDeleteFlow = useCallback(
@@ -346,9 +347,14 @@ export default function ProjectDfdPage() {
             }
           : prev,
       );
-      await dfdApi.savePositions(diagram.id, positions);
+      try {
+        await dfdApi.savePositions(diagram.id, positions);
+      } catch (err) {
+        await resync();
+        throw err;
+      }
     },
-    [diagram],
+    [diagram, resync],
   );
 
   // FUNCTION ノード → 第2レベル（そのフローのDFDタブ）へドリルダウン
@@ -397,7 +403,7 @@ export default function ProjectDfdPage() {
               size="sm"
               canEdit={canEdit}
               withModeChoice={false}
-              importHint="選択した JSON でこの第1レベルDFDの中身（ノード・データフロー）を丸ごと置き換えます。注意: 手動で追加したノードだけでなく、自動生成（generate）で作られたノード/フローも区別なく全置換されます。FUNCTION ノードの refFlowId（業務フローへのリンク）は、GET の値をそのまま往復させた場合のみ保持され、自動生成の冪等突合に使われます。値を書き換える / 落とすと自動生成が別ノードを作り直すため、リンクは編集しないでください。"
+              importHint="選択した JSON でこの第1レベルDFDの中身（ノード・データフロー）を丸ごと置き換えます。JSON に無いノードは、手動で追加したものも自動生成したものも削除されます。機能ノードの refFlowId（業務フローへのリンク）は自動生成で同じノードを見つけるために使うので、書き換えないでください。このプロジェクトに無い業務フローへのリンクは外して取り込みます。"
               getExport={() => entityJsonIo.exportProjectDfd(projectId)}
               onImport={(parsed) =>
                 entityJsonIo.importProjectDfd(projectId, parsed as EntityBundle)

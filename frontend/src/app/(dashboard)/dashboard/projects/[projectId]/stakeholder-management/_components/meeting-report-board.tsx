@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Card, CardContent } from '@/components/ui/card';
 import {
@@ -26,6 +26,8 @@ import {
   listStakeholders,
   reportCalendarsApi,
 } from '@/lib/stakeholders';
+import { confirmDeleteMeeting } from '@/lib/meeting-documents';
+import { createSaveQueue } from '@/lib/save-queue';
 import { useTableSort } from '@/lib/use-table-sort';
 import { SortableTh } from '@/components/ui/sortable-th';
 
@@ -180,11 +182,11 @@ export function MeetingReportBoard({ projectId }: { projectId: string }) {
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('この会議体を削除しますか？')) return;
+  const handleDelete = async (meeting: Meeting) => {
+    if (!(await confirmDeleteMeeting(projectId, meeting))) return;
     setError(null);
     try {
-      await deleteMeeting(id);
+      await deleteMeeting(meeting.id);
       await reload();
     } catch (e) {
       setError(e instanceof Error ? e.message : '会議体の削除に失敗しました');
@@ -215,18 +217,32 @@ export function MeetingReportBoard({ projectId }: { projectId: string }) {
     }
   };
 
-  const toggleStakeholder = async (meeting: Meeting, stakeholderId: string) => {
-    const next = meeting.stakeholderIds.includes(stakeholderId)
-      ? meeting.stakeholderIds.filter((x) => x !== stakeholderId)
-      : [...meeting.stakeholderIds, stakeholderId];
+  // 続けてクリックしても選択が失われないよう、次の状態は再レンダーを待たずに ref から作り、
+  // 保存（対象者のまるごと置き換え）は会議体ごとに順に、送る時点の最新の選択で行う。
+  const meetingsRef = useRef(meetings);
+  useEffect(() => {
+    meetingsRef.current = meetings;
+  }, [meetings]);
+  const [enqueueSave] = useState(createSaveQueue);
+  const stakeholderIdsOf = (meetingId: string) =>
+    meetingsRef.current.find((m) => m.id === meetingId)?.stakeholderIds;
+
+  const toggleStakeholder = async (meetingId: string, stakeholderId: string) => {
+    const current = stakeholderIdsOf(meetingId);
+    if (!current) return;
+    const next = current.includes(stakeholderId)
+      ? current.filter((x) => x !== stakeholderId)
+      : [...current, stakeholderId];
     // 楽観更新
-    setMeetings((prev) =>
-      prev.map((m) =>
-        m.id === meeting.id ? { ...m, stakeholderIds: next } : m,
-      ),
+    meetingsRef.current = meetingsRef.current.map((m) =>
+      m.id === meetingId ? { ...m, stakeholderIds: next } : m,
     );
+    setMeetings(meetingsRef.current);
     try {
-      await setMeetingStakeholders(meeting.id, next);
+      await enqueueSave(meetingId, async () => {
+        const ids = stakeholderIdsOf(meetingId);
+        if (ids) await setMeetingStakeholders(meetingId, ids);
+      });
     } catch (e) {
       setError(
         e instanceof Error ? e.message : '対象ステークホルダーの更新に失敗しました',
@@ -446,7 +462,7 @@ export function MeetingReportBoard({ projectId }: { projectId: string }) {
                                 {s?.name ?? '（不明）'}
                                 <button
                                   type="button"
-                                  onClick={() => toggleStakeholder(m, sid)}
+                                  onClick={() => toggleStakeholder(m.id, sid)}
                                   className="text-blue-500 hover:text-blue-800"
                                   aria-label="外す"
                                 >
@@ -490,7 +506,7 @@ export function MeetingReportBoard({ projectId }: { projectId: string }) {
                                         type="checkbox"
                                         checked={checked}
                                         onChange={() =>
-                                          toggleStakeholder(m, s.id)
+                                          toggleStakeholder(m.id, s.id)
                                         }
                                         className="h-3.5 w-3.5"
                                       />
@@ -519,7 +535,7 @@ export function MeetingReportBoard({ projectId }: { projectId: string }) {
                       <td className="px-2 py-1.5 text-center align-middle">
                         <button
                           type="button"
-                          onClick={() => handleDelete(m.id)}
+                          onClick={() => handleDelete(m)}
                           className="rounded-md p-1.5 text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600"
                           title="この会議体を削除"
                           aria-label="この会議体を削除"

@@ -50,7 +50,6 @@
     "autoprefixer": "^10.4.16",
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.0",
-    "frappe-gantt": "^1.2.2",
     "html-to-image": "^1.11.13",
     "lucide-react": "^0.309.0",
     "mermaid": "^11.12.2",

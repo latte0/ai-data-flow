@@ -29,6 +29,7 @@ import {
 } from '@/lib/masters';
 import { SubProjectPicker } from '@/components/ui/sub-project-picker';
 import { ApprovalStatusView } from '@/components/ui/approval-status';
+import { useSyncedDraft } from '@/hooks/use-synced-draft';
 
 const CATEGORY_EXAMPLES = ['共有ドライブ', '個人マイドライブ', 'Chat', '議事録', 'Box'];
 
@@ -204,14 +205,14 @@ export default function DataSourceLocationsPage() {
                     <tr className="border-b border-gray-200 bg-gray-50">
                       <th className="w-10 px-2 py-2 text-left text-xs font-medium text-gray-400">#</th>
                       <SortableTh label="名前" sortKey="name" current={sortKey} dir={sortDir} onToggle={toggleSort} className="min-w-[180px] text-left text-xs font-semibold text-gray-600" />
-                      <SortableTh label="カテゴリ" sortKey="category" current={sortKey} dir={sortDir} onToggle={toggleSort} className="w-36 text-left text-xs font-semibold text-gray-600" />
+                      <SortableTh label="カテゴリ" sortKey="category" current={sortKey} dir={sortDir} onToggle={toggleSort} className="min-w-[130px] text-left text-xs font-semibold text-gray-600" />
                       <SortableTh label="パス・URL" sortKey="path" current={sortKey} dir={sortDir} onToggle={toggleSort} className="min-w-[180px] text-left text-xs font-semibold text-gray-600" />
-                      <th className="min-w-[160px] px-3 py-2 text-left text-xs font-semibold text-gray-600">説明</th>
-                      <SortableTh label="誰が見られるか" sortKey="visibility" current={sortKey} dir={sortDir} onToggle={toggleSort} className="w-40 text-left text-xs font-semibold text-gray-600" />
-                      <th className="w-40 px-3 py-2 text-left text-xs font-semibold text-gray-600">鮮度・注意点</th>
+                      <th className="min-w-[220px] px-3 py-2 text-left text-xs font-semibold text-gray-600">説明</th>
+                      <SortableTh label="誰が見られるか" sortKey="visibility" current={sortKey} dir={sortDir} onToggle={toggleSort} className="min-w-[140px] text-left text-xs font-semibold text-gray-600" />
+                      <th className="min-w-[200px] px-3 py-2 text-left text-xs font-semibold text-gray-600">鮮度・注意点</th>
                       <th className="min-w-[180px] px-3 py-2 text-left text-xs font-semibold text-gray-600">元の情報リソース（リンク）</th>
-                      <SortableTh label="領域" sortKey="subProject" current={sortKey} dir={sortDir} onToggle={toggleSort} className="w-44 text-left text-xs font-semibold text-gray-600" />
-                      <SortableTh label="承認状態" sortKey="approval" current={sortKey} dir={sortDir} onToggle={toggleSort} className="w-52 text-left text-xs font-semibold text-gray-600" />
+                      <SortableTh label="領域" sortKey="subProject" current={sortKey} dir={sortDir} onToggle={toggleSort} className="min-w-[170px] text-left text-xs font-semibold text-gray-600" />
+                      <SortableTh label="承認状態" sortKey="approval" current={sortKey} dir={sortDir} onToggle={toggleSort} className="min-w-[170px] text-left text-xs font-semibold text-gray-600" />
                       <th className="w-12 px-2 py-2" aria-label="操作" />
                     </tr>
                   </thead>
@@ -261,26 +262,17 @@ function LocationRow({
   onChanged: () => Promise<void> | void;
   onError: (msg: string | null) => void;
 }) {
-  const [name, setName] = useState(location.name);
-  const [category, setCategory] = useState(location.category ?? '');
-  const [path, setPath] = useState(location.path ?? '');
-  const [description, setDescription] = useState(location.description ?? '');
-  const [visibility, setVisibility] = useState(location.visibility ?? '');
-  const [freshnessNote, setFreshnessNote] = useState(location.freshnessNote ?? '');
-  const [linksText, setLinksText] = useState(linksToText(location.sourceLinks));
+  // 再読込されると最新値に追従する（入力中の欄はそのまま残す）
+  const [name, setName] = useSyncedDraft(location.name);
+  const [category, setCategory] = useSyncedDraft(location.category ?? '');
+  const [path, setPath] = useSyncedDraft(location.path ?? '');
+  const [description, setDescription] = useSyncedDraft(location.description ?? '');
+  const [visibility, setVisibility] = useSyncedDraft(location.visibility ?? '');
+  const [freshnessNote, setFreshnessNote] = useSyncedDraft(location.freshnessNote ?? '');
+  const [linksText, setLinksText] = useSyncedDraft(linksToText(location.sourceLinks));
   const [busy, setBusy] = useState(false);
   const [approving, setApproving] = useState(false);
   const { canEdit } = useReadOnly();
-
-  useEffect(() => {
-    setName(location.name);
-    setCategory(location.category ?? '');
-    setPath(location.path ?? '');
-    setDescription(location.description ?? '');
-    setVisibility(location.visibility ?? '');
-    setFreshnessNote(location.freshnessNote ?? '');
-    setLinksText(linksToText(location.sourceLinks));
-  }, [location.name, location.category, location.path, location.description, location.visibility, location.freshnessNote, location.sourceLinks]);
 
   const saveField = useCallback(
     async (patch: Record<string, unknown>) => {
@@ -312,7 +304,7 @@ function LocationRow({
       if (value === current) return;
       void saveField({ [key]: value === '' ? null : value });
     },
-    [location.name, saveField],
+    [location.name, saveField, setName],
   );
 
   const saveLinks = useCallback(

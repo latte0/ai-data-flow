@@ -40,6 +40,8 @@ import {
   flattenTaskTree,
   formatSp,
   countTaskStatuses,
+  filterTasksWithAncestors,
+  totalStoryPoints,
   taskStatusLabels,
   taskIssueTypeLabels,
   taskIssueTypeMeta,
@@ -106,7 +108,8 @@ export default function AgileBoardPage() {
 
   // フィルタ：スプリント・issueType。エピック配下のツリーを保つため、
   // 「マッチした行とその祖先（parentId 連鎖）」を残す（タスク一覧と同方針）。
-  const visibleIds = useMemo(() => {
+  // 件数・SP・進捗は、マッチしたタスクだけで集計する。
+  const filtered = useMemo(() => {
     const anyFilter = filterSprint !== ALL || filterIssueType !== ALL;
     if (!anyFilter) return null; // null = 全件
 
@@ -117,22 +120,10 @@ export default function AgileBoardPage() {
       return true;
     };
 
-    const parentById = new Map<string, string | null>();
-    tasks.forEach((t) => parentById.set(t.id, t.parentId));
-
-    const keep = new Set<string>();
-    for (const t of tasks) {
-      if (matches(t)) {
-        keep.add(t.id);
-        let p = t.parentId;
-        while (p && parentById.has(p) && !keep.has(p)) {
-          keep.add(p);
-          p = parentById.get(p) ?? null;
-        }
-      }
-    }
-    return keep;
+    return filterTasksWithAncestors(tasks, matches);
   }, [tasks, filterSprint, filterIssueType]);
+  const visibleIds = filtered?.visible ?? null;
+  const matchedIds = filtered?.matched ?? null;
 
   // 実在する EPIC タスクの id 集合。epicId がこの Set に無いタスクは未割当として扱う。
   const epicIdSet = useMemo(() => new Set(epics.map((e) => e.id)), [epics]);
@@ -189,6 +180,9 @@ export default function AgileBoardPage() {
   }, [epics, visibleIds, childrenByEpic]);
 
   const unassignedChildren = childrenByEpic.get(UNASSIGNED) ?? [];
+  const unassignedCount = matchedIds
+    ? unassignedChildren.filter((t) => matchedIds.has(t.id)).length
+    : unassignedChildren.length;
 
   const hasActiveFilters = filterSprint !== ALL || filterIssueType !== ALL;
   const resetFilters = () => {
@@ -224,7 +218,7 @@ export default function AgileBoardPage() {
               steps={[
                 'タスク管理でタスクの「種別」を EPIC にすると、ここにエピックのグループが現れます。',
                 'タスクの「エピック」に EPIC タスクを指定すると、そのエピック配下にツリー表示されます。',
-                '各タスクに「ストーリーポイント（SP）」を入れると、エピックごとに合計が集計されます。',
+                '各タスクに「ストーリーポイント（SP）」を入れると、エピックごとに合計が集計されます（子に SP があるときは、親の SP は数えません）。',
                 'スプリント・種別で絞り込み、対象スプリントのスコープと進捗を確認できます。',
                 'エピック未割当のタスクは「エピック未割当」グループにまとまります。',
               ]}
@@ -285,7 +279,7 @@ export default function AgileBoardPage() {
 
             <span className="ml-auto text-xs text-gray-400">
               エピック {visibleEpics.length} 件
-              {unassignedChildren.length > 0 && '・未割当 1 件'}
+              {unassignedCount > 0 && `・未割当 ${unassignedCount} 件`}
             </span>
           </div>
         </CardContent>
@@ -322,6 +316,8 @@ export default function AgileBoardPage() {
               projectId={projectId}
               epic={epic}
               items={childrenByEpic.get(epic.id) ?? []}
+              matchedIds={matchedIds}
+              allTasks={tasks}
             />
           ))}
 
@@ -331,6 +327,8 @@ export default function AgileBoardPage() {
               projectId={projectId}
               epic={null}
               items={unassignedChildren}
+              matchedIds={matchedIds}
+              allTasks={tasks}
             />
           )}
         </div>
@@ -347,10 +345,16 @@ function EpicGroup({
   projectId,
   epic,
   items,
+  matchedIds,
+  allTasks,
 }: {
   projectId: string;
   epic: Task | null;
+  /** 表示するタスク（絞り込み中は、階層を見せるための祖先も含む）。 */
   items: Task[];
+  /** 絞り込みに合うタスク（null = 絞り込みなし）。集計はこれだけで行う。 */
+  matchedIds: Set<string> | null;
+  allTasks: Task[];
 }) {
   // 大量バックログ対策：配下件数が閾値超のグループは既定で折りたたむ。
   const [open, setOpen] = useState(items.length <= COLLAPSE_THRESHOLD);
@@ -361,16 +365,21 @@ function EpicGroup({
   const tree = useMemo(() => buildTaskTree(items), [items]);
   const nodes = useMemo(() => flattenTaskTree(tree), [tree]);
 
-  // SP 合計（エピック自身は含めず配下のみ集計。null は 0）
+  const counted = useMemo(
+    () => (matchedIds ? items.filter((t) => matchedIds.has(t.id)) : items),
+    [items, matchedIds]
+  );
+
+  // SP 合計（エピック自身は含めず配下のみ集計。子に SP があれば親の SP は数えない）
   const totalSp = useMemo(
-    () => items.reduce((sum, t) => sum + (t.storyPoints ?? 0), 0),
-    [items]
+    () => totalStoryPoints(counted, allTasks),
+    [counted, allTasks]
   );
 
   // 状態集計（配下タスクのみ）
-  const counts = useMemo(() => countTaskStatuses(items), [items]);
+  const counts = useMemo(() => countTaskStatuses(counted), [counted]);
 
-  const total = items.length;
+  const total = counted.length;
   const done = counts.RESOLVED + counts.CLOSED;
   const donePct = total > 0 ? Math.round((done / total) * 100) : 0;
 

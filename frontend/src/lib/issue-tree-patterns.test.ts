@@ -13,6 +13,7 @@ import {
   addVerificationToCounts,
   rollupStatus,
   computeDimmedNodeIds,
+  computeRollups,
   type DimmableNode,
   type IssueTreePattern,
 } from './issue-tree-patterns';
@@ -236,5 +237,31 @@ describe('computeDimmedNodeIds (打ち手の採用連動グレーアウト)', ()
       mk('b', null, 'OPTION', 'REJECT'),
     ]);
     expect(dim.has('b')).toBe(true);
+  });
+});
+
+describe('computeRollups', () => {
+  it('配下の検証結果を上位ノードへ足し上げる', () => {
+    const rollups = computeRollups(
+      [
+        { id: 'root', kind: 'ISSUE' },
+        { id: 'a', kind: 'RESULT', verification: 'CONFIRMED' },
+        { id: 'b', kind: 'RESULT', verification: 'REJECTED' },
+      ],
+      new Map([['root', ['a', 'b']], ['a', []], ['b', []]]),
+    );
+    expect(rollups.get('root')).toMatchObject({ total: 2, status: 'rejected' });
+    expect(rollups.get('a')).toMatchObject({ total: 1, status: 'confirmed' });
+  });
+
+  it('親子が循環したデータでも止まる', () => {
+    const rollups = computeRollups(
+      [
+        { id: 'x', kind: 'POINT' },
+        { id: 'y', kind: 'RESULT', verification: 'CONFIRMED' },
+      ],
+      new Map([['x', ['y']], ['y', ['x']]]),
+    );
+    expect(rollups.get('x')).toMatchObject({ total: 1, status: 'confirmed' });
   });
 });

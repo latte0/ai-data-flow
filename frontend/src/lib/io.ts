@@ -16,6 +16,19 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
 export type ImportMode = 'replace' | 'merge';
 
+/**
+ * export / import の応答に付く注意（飛ばした行・外れた紐づけ・含められなかった内容）を取り出す。
+ * 「新規プロジェクトとして取込」は結果が import の下に入る。
+ */
+export function warningsOf(result: unknown): string[] {
+  if (!result || typeof result !== 'object') return [];
+  const r = result as { warnings?: unknown; import?: unknown };
+  if (Array.isArray(r.warnings)) {
+    return r.warnings.filter((w): w is string => typeof w === 'string' && w !== '');
+  }
+  return r.import === undefined ? [] : warningsOf(r.import);
+}
+
 function headers(): Record<string, string> {
   const h: Record<string, string> = { 'Content-Type': 'application/json' };
   const t =

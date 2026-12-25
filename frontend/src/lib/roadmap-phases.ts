@@ -46,6 +46,30 @@ export function resolvePhase(
   );
 }
 
+/**
+ * 同じ名前のフェーズが既にあるか。
+ * カードの割当は legacyKey / name で解決する（resolvePhase）ため、
+ * 他フェーズの name だけでなく legacyKey と同じ名前も重複とみなす。
+ */
+export function isPhaseNameTaken(
+  name: string,
+  phases: RoadmapPhase[],
+  selfId?: string,
+): boolean {
+  return phases.some(
+    (p) => p.id !== selfId && (p.name === name || p.legacyKey === name),
+  );
+}
+
+/** 「＋フェーズ追加」の初期名。既存と重ならないよう 2 以降の番号を付ける。 */
+export function nextPhaseName(phases: RoadmapPhase[]): string {
+  const base = '新フェーズ';
+  if (!isPhaseNameTaken(base, phases)) return base;
+  let n = 2;
+  while (isPhaseNameTaken(`${base}${n}`, phases)) n += 1;
+  return `${base}${n}`;
+}
+
 export const roadmapPhaseApi = {
   async list(projectId: string): Promise<RoadmapPhase[]> {
     const res = await fetch(`${API_URL}/api/projects/${projectId}/roadmap-phases`, { headers: headers() });

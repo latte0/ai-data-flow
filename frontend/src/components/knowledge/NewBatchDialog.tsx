@@ -43,13 +43,13 @@ import {
   ChevronRight,
   HardDrive,
 } from 'lucide-react'
+import { AI_MODELS, aiModelLabel } from '@/lib/ai-models'
 import {
   ingestionApi,
   listSelectableAttachments,
   driveApi,
   formatBytes,
   isArchiveFile,
-  CLAUDE_MODEL_OPTIONS,
   DriveNotConfiguredError,
   type IngestionBatchSource,
   type IngestionBatchOptions,
@@ -677,23 +677,23 @@ export function NewBatchDialog({
             </label>
             <div className="space-y-1.5">
               <Label htmlFor="batch-model" className="flex items-center gap-1 text-xs">
-                モデル（任意・空欄でサーバ既定）
-                <HelpTooltip text="抽出に使う Claude モデル。下に行くほど高品質・高単価です。空欄（サーバ既定）はサーバの環境変数 EXTRACTION_MODEL（既定 claude-sonnet-4-6）を使います。高品質が必要な文書だけ opus / fable を選ぶのがおすすめ。" />
+                この取り込みで使うモデル（任意）
+                <HelpTooltip text="抽出に使う Claude モデル。選ばなければ、プロンプト設定で決めたモデルを使います。ここで選ぶと、この取り込みだけに反映されます。金額は100万トークンあたりの概算（入力 / 出力）です。" />
               </Label>
               <Select
                 value={model || '__default__'}
                 onValueChange={(v) => setModel(v === '__default__' ? '' : v)}
               >
                 <SelectTrigger id="batch-model" className="h-9">
-                  <SelectValue placeholder="サーバ既定" />
+                  <SelectValue placeholder="プロンプト設定のモデル" />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__default__">
-                    サーバ既定（EXTRACTION_MODEL / 既定 claude-sonnet-4-6）
+                    プロンプト設定のモデル
                   </SelectItem>
-                  {CLAUDE_MODEL_OPTIONS.map((m) => (
-                    <SelectItem key={m.value} value={m.value}>
-                      {m.label}
+                  {AI_MODELS.map((m) => (
+                    <SelectItem key={m.id} value={m.id}>
+                      {aiModelLabel(m.id)}
                     </SelectItem>
                   ))}
                 </SelectContent>

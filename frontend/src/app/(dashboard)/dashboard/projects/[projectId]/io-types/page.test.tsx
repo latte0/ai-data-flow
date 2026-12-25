@@ -1,0 +1,70 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ReadOnlyProvider } from '@/components/read-only-context';
+import IoTypesPage from './page';
+
+const { api } = vi.hoisted(() => ({
+  api: { list: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
+}));
+vi.mock('next/navigation', () => ({ useParams: () => ({ projectId: 'p1' }) }));
+vi.mock('@/components/io/FeatureSectionIo', () => ({ FeatureSectionIo: () => null }));
+vi.mock('./_components/IoAttachmentsPanel', () => ({ IoAttachmentsPanel: () => null }));
+vi.mock('@/lib/dfd', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/dfd')>()),
+  informationTypeApi: api,
+}));
+vi.mock('@/lib/masters', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/masters')>()),
+  subProjectApi: { list: async () => [] },
+}));
+vi.mock('@/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api')>()),
+  tablesApi: { list: async () => [] },
+}));
+
+const row = {
+  id: 'i1',
+  projectId: 'p1',
+  subProjectId: null,
+  name: '受注書',
+  category: 'DOCUMENT',
+  description: '説明',
+  order: 0,
+  attachmentCount: 0,
+};
+
+describe('INPUT/OUTPUT ページ', () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    api.list.mockResolvedValue([row]);
+    render(
+      <ReadOnlyProvider value={{ canEdit: true, level: 'EDIT', loading: false }}>
+        <IoTypesPage />
+      </ReadOnlyProvider>,
+    );
+    await screen.findByDisplayValue('受注書');
+  });
+  afterEach(cleanup);
+
+  it('名前の保存・再読込で、入力中の説明を消さない', async () => {
+    api.update.mockResolvedValue({});
+    const description = screen.getByDisplayValue('説明');
+    const name = screen.getByDisplayValue('受注書');
+    fireEvent.change(name, { target: { value: '注文書' } });
+    fireEvent.change(description, { target: { value: '入力の途中' } });
+    api.list.mockResolvedValue([{ ...row, name: '注文書' }]);
+    fireEvent.blur(name);
+    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+    // 一覧が作り直されず、同じ入力欄が残っている
+    expect(await screen.findByDisplayValue('入力の途中')).toBe(description);
+  });
+
+  it('分類を保存できなければ、理由を出して元の分類に戻す', async () => {
+    api.update.mockRejectedValue(new Error('情報種別の更新に失敗しました'));
+    // 先頭は追加フォームの分類
+    const category = screen.getAllByTitle('分類')[1] as HTMLSelectElement;
+    fireEvent.change(category, { target: { value: 'OBJECT' } });
+    expect(await screen.findByText('情報種別の更新に失敗しました')).toBeTruthy();
+    expect(category.value).toBe('DOCUMENT');
+  });
+});

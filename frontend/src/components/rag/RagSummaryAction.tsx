@@ -10,6 +10,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
+import { AiModelSelect } from '@/components/prompts/ai-model-select'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -101,6 +102,14 @@ export function RagSummaryAction({
     }
   }, [job.job, load])
 
+  // 状況を確認できなくなった（権限なし・ログイン切れ等）ときは、生成中のまま止めない
+  useEffect(() => {
+    if (!jobId || job.polling || !job.error) return
+    setState('FAILED')
+    setError(job.error)
+    setJobId(null)
+  }, [jobId, job.polling, job.error])
+
   if (!route) return null
   const presentation = ragActionPresentation({ supported: route.supported, state, canEdit })
   const Icon = state === 'RUNNING' || state === 'LOADING'
@@ -181,10 +190,12 @@ export function RagSummaryAction({
 
           {status?.model ? (
             <div className="grid grid-cols-[7rem_1fr] gap-y-1 border-t border-slate-100 pt-3 text-xs">
-              <span className="text-slate-400">生成モデル</span>
+              <span className="text-slate-400">前回のモデル</span>
               <span className="font-medium text-slate-600">{status.model}</span>
             </div>
           ) : null}
+
+          {canEdit ? <AiModelSelect promptKey="rag" disabled={state === 'RUNNING'} /> : null}
 
           {error ? (
             <div className="flex gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">

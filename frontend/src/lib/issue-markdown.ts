@@ -212,6 +212,34 @@ export function flattenIssueTree(
   return out;
 }
 
+/** 一括取り込み API（POST /issue-trees/:id/import）の1件。 */
+export interface ImportNodeInput {
+  parentIndex: number | null;
+  label: string;
+  kind: 'CAUSE' | 'COUNTERMEASURE';
+  verification: Verification;
+  recommendation: Recommendation;
+  evidence: string | null;
+  metadata: { links: IssueLink[] };
+}
+
+/**
+ * 解析結果を一括取り込み API の形にする。
+ * 種別は、採否（採用/保留/不採用）が付いていれば打ち手、なければ原因とする
+ * （ルートになる項目の種別はサーバーがツリーのパターンから決める）。
+ */
+export function toImportNodes(nodes: ParsedIssueNode[]): ImportNodeInput[] {
+  return flattenIssueTree(nodes).map(({ node, parentIndex }) => ({
+    parentIndex,
+    label: node.label || '（無題）',
+    kind: node.recommendation !== 'NA' ? 'COUNTERMEASURE' : 'CAUSE',
+    verification: node.verification,
+    recommendation: node.recommendation,
+    evidence: node.evidence ?? null,
+    metadata: { links: node.links },
+  }));
+}
+
 export const VERIFICATION_LABEL: Record<Verification, string> = {
   CONFIRMED: '○ 確定',
   REJECTED: '× 否定',

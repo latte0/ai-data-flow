@@ -4,7 +4,7 @@
  * ProjectBundleIo — プロジェクト全体の export / import ボタン。
  *
  * - エクスポート: プロジェクト全体を 1 つのバンドル JSON でダウンロード。
- * - インポート: バンドル JSON を選び、置換（replace=全消し再構築）/ 追加（merge）を選んで
+ * - インポート: バンドル JSON を選び、置換（replace=ファイルの内容に合わせる）/ 追加（merge）を選んで
  *   このプロジェクトへ取り込む。
  *
  * 配置例: 背景・目的（/background）ページや設定ページのヘッダ。
@@ -39,7 +39,7 @@ export function ProjectBundleIo({
       size={size}
       canEdit={canEdit}
       onDone={onDone}
-      importHint="バンドル JSON をこのプロジェクトに取り込みます。置換は既存データを全消ししてから再構築、追加は既存に足します。"
+      importHint="バンドル JSON をこのプロジェクトに取り込みます。ファイルに含まれない機能は変更しません。添付ファイルの本体・画面スクリーンショット・共有リンク・外部連携の設定・編集履歴はファイルに入らないため、別のプロジェクトへは引き継がれません（このプロジェクトにあるものは置換しても残ります）。"
       getExport={() => projectBundleIo.export(projectId)}
       onImport={(parsed, mode: ImportMode) =>
         projectBundleIo.import(projectId, parsed as ProjectBundle, mode)

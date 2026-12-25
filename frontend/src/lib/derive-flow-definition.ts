@@ -76,10 +76,12 @@ export function deriveDefinitionFromFlow(
   const owner =
     Array.from(humanRoleCount.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 
-  // 使用システム: SYSTEM ロール名 + システム連携ノードのラベル。
+  // 使用システム: このフローのノードが載っている SYSTEM ロール名 + システム連携ノードのラベル。
+  // （ロールはプロジェクト共通なので、ノードに使われていないものは別のフローのシステム）
   const systemNames = new Set<string>();
-  for (const r of roles) if (upper(r.type) === 'SYSTEM' && norm(r.name)) systemNames.add(norm(r.name));
-  for (const n of nodes) {
+  for (const n of sorted) {
+    const role = n.roleId ? roleById.get(n.roleId) : undefined;
+    if (role && upper(role.type) === 'SYSTEM' && norm(role.name)) systemNames.add(norm(role.name));
     if (upper(n.type) === 'SYSTEM_INTEGRATION' && norm(n.label)) systemNames.add(norm(n.label));
   }
   const system = systemNames.size ? Array.from(systemNames).join('、') : null;

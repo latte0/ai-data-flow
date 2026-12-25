@@ -10,6 +10,7 @@ import {
   DialogTitle,
   DialogDescription,
 } from '@/components/ui/dialog';
+import { AiModelSelect } from '@/components/prompts/ai-model-select';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { HelpTooltip } from '@/components/ui/help-tooltip';
@@ -504,6 +505,10 @@ export function IdeationAssistDialog({
                     )}
                   </Button>
                 </div>
+
+                {aiEnabled && (
+                  <AiModelSelect promptKey="issue-node-suggest" disabled={aiBusy} />
+                )}
 
                 {!aiEnabled && !aiKeyMissing && (
                   <p className="text-[11px] text-violet-700/80">

@@ -112,11 +112,19 @@ import {
   Search,
   Paperclip,
   type LucideIcon,
+  ChevronDown,
+  HelpCircle,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   computeFlowLayout,
   computeLaneBands,
+  asHandleSide,
+  resolveAutoHandles,
+  resolveNodePositions,
+  type FlowLayout,
+  type HandleSide,
+  type NodeRect,
   type LayoutInputNode,
   type LayoutInputEdge,
   type BandInputNode,
@@ -130,6 +138,7 @@ import type {
   FlowLinkDirection,
   FlowNodeLink,
   FlowSummary,
+  NodeScreen,
   Role,
 } from './flow-types';
 import {
@@ -147,9 +156,16 @@ import {
 } from '@/lib/diagram-elements';
 import { useImageOpLog, type ImageUndoApi } from '@/hooks/use-image-op-log';
 import { transposeFreeElement } from './flow-lane-transpose';
+import { NodeScreenBadge, NodeScreensSection, type NodeScreenInput } from './NodeScreens';
 import {
   layoutToPositionPatches,
+  edgesToAutoHandles,
+  laneSlotFor,
+  nodeFormValues,
+  planNodeFormSave,
   positionInLane,
+  supportsChildFlow,
+  type NodeFormValues,
   mergeResyncedNodes,
   isEditableTarget,
 } from './flow-edit-helpers';
@@ -202,7 +218,8 @@ function roleTypeIcon(type: string | undefined): typeof User {
 export interface NodeUpdatePatch {
   label?: string;
   type?: string;
-  roleId?: string;
+  /** null は割当を外す（未割当レーンへ）。 */
+  roleId?: string | null;
   order?: number;
   /** 自由配置の保存座標（ノード左上ではなく中心ではなく、サーバ保存値=左上基準）。 */
   positionX?: number;
@@ -220,6 +237,12 @@ export interface NodeUpdatePatch {
   metadata?: Record<string, unknown>;
 }
 
+/** ノードを、指定ロール（null は未割当）のレーンの中へ移す座標。動かさなくてよければ null。 */
+export type LanePositionFor = (
+  nodeId: string,
+  roleId: string | null,
+) => { positionX: number; positionY: number } | null;
+
 /** 整形（一括位置保存）の 1 ノード分。`PUT /:flowId/nodes/positions` の positions[] に対応。 */
 export interface NodePositionPatch {
   id: string;
@@ -230,7 +253,7 @@ export interface NodePositionPatch {
 }
 
 /**
- * 整形が算出した 1 エッジ分の最近接サイド接続ハンドル。
+ * 1 エッジ分の接続辺。null は「自動」（位置関係から描画時に決まる）。
  * `PUT /:flowId/nodes/positions` の edges[] に対応（位置保存と同一リクエストで送る）。
  */
 export interface EdgeHandlePatch {
@@ -257,6 +280,10 @@ export interface SwimlaneCanvasProps {
   onImageUndoStateChange?: (s: { canUndo: boolean; canRedo: boolean }) => void;
   /** 親が ⌘Z ルーターから画像Undoの undo/redo/peek を呼ぶための命令的ハンドル。 */
   imageUndoApiRef?: MutableRefObject<ImageUndoApi | null>;
+  /** 「添付・ナレッジグラフ」パネルを閉じたとき（親が最新の紐づけを読み直し、削除の Undo で戻せるようにする）。 */
+  onInspectorClose?: () => void;
+  /** ロールの再割当など、親がノードのレーンを変えるときに移動先の座標を尋ねるためのハンドル。 */
+  lanePositionRef?: MutableRefObject<LanePositionFor | null>;
   /** 連携先フロー選択用の、同プロジェクトの他フロー一覧。 */
   otherFlows?: FlowSummary[];
   onBack?: () => void;
@@ -398,6 +425,8 @@ export interface SwimlaneCanvasProps {
     name: string;
     category: InformationCategory;
   }) => Promise<InformationType | null>;
+  /** ノードで使う画面の紐づけを置き換える（PUT /:flowId/nodes/:nodeId/screens）。 */
+  onSaveNodeScreens?: (nodeId: string, screens: NodeScreenInput[]) => Promise<void> | void;
   /**
    * ノードのプロパティ保存 / ドラッグでの自由配置保存・レーン移動で呼ばれる。
    * - 右サイドバー保存: { label?, type?, roleId?, metadata? }
@@ -407,8 +436,7 @@ export interface SwimlaneCanvasProps {
   /**
    * 「整形」: 全ノードの位置/ロール/順序を一括保存する（`PUT /:flowId/nodes/positions`）。
    * computeFlowLayout で算出した綺麗な座標を渡し、呼び出し側が永続化→再取得する。
-   * edges には整形後の最近接サイド接続ハンドル（任意）を渡し、同一リクエストで
-   * 各エッジの sourceHandle/targetHandle も更新する。
+   * edges には接続辺を「自動」へ戻す矢印（任意）を渡し、同一リクエストで更新する。
    */
   onTidyNodes?: (
     positions: NodePositionPatch[],
@@ -521,18 +549,9 @@ interface PositionedNodeGeom {
   order?: number;
 }
 
-/** 整形後の各エッジの最近接サイド接続ハンドル（source/target の辺）。 */
-interface PositionedEdgeGeom {
-  id: string;
-  sourceHandle: string;
-  targetHandle: string;
-}
-
 interface FlowLayoutView {
   nodes: PositionedNodeGeom[];
   lanes: LaneGeom[];
-  /** 整形後の各エッジの最近接サイド接続ハンドル。整形時に sourceHandle/targetHandle 永続化に使う。 */
-  edges: PositionedEdgeGeom[];
   width: number;
   height: number;
   orientation?: FlowOrientation;
@@ -550,6 +569,7 @@ type ContentNodeData = {
   ntype: string;
   hasChildFlow?: boolean;
   hasLinks?: boolean;
+  screens?: NodeScreen[];
   roleColor?: string;
   orientation: FlowOrientation;
   /** このノードに添付された画像（あればノード右上にバッジ＋ホバーで拡大プレビュー）。 */
@@ -572,7 +592,6 @@ const NODE_STYLE: Record<string, string> = {
 
 // 4辺の接続ハンドル定義。ConnectionMode.Loose 下では各ハンドルが source/target 両用。
 // id は安定値（'top'|'right'|'bottom'|'left'）で、保存された接続側の復元に使う。
-type HandleSide = 'top' | 'right' | 'bottom' | 'left';
 const HANDLE_SIDES: Array<{ id: HandleSide; position: Position }> = [
   { id: 'top', position: Position.Top },
   { id: 'right', position: Position.Right },
@@ -683,7 +702,7 @@ function ContentNode({ id, data, selected }: { id: string; data: ContentNodeData
           onChange={(e) => setValue(e.target.value)}
           onBlur={commitRename}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
               e.preventDefault();
               commitRename();
             } else if (e.key === 'Escape') {
@@ -718,8 +737,9 @@ function ContentNode({ id, data, selected }: { id: string; data: ContentNodeData
           <Pencil className="h-3 w-3" />
         </button>
       )}
-      {(data.hasChildFlow || data.hasLinks) && (
-        <div className="mt-0.5 flex items-center justify-center gap-1.5">
+      {(data.hasChildFlow || data.hasLinks || !!data.screens?.length) && (
+        <div className="mt-0.5 flex max-w-full items-center justify-center gap-1.5">
+          <NodeScreenBadge screens={data.screens ?? []} />
           {data.hasChildFlow && (
             <span
               className="text-[10px] text-indigo-600 flex items-center gap-0.5"
@@ -1217,7 +1237,7 @@ function EditableEdge({
               onChange={(e) => setValue(e.target.value)}
               onBlur={commit}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') commit();
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) commit();
                 if (e.key === 'Escape') { setValue((label as string) || ''); setEditing(false); }
               }}
               className="w-24 h-6 text-xs text-center border border-gray-300 rounded bg-white"
@@ -1581,7 +1601,7 @@ function AnnotationNode({
               onChange={(e) => setValue(e.target.value)}
               onBlur={commitLabel}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') commitLabel();
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) commitLabel();
                 if (e.key === 'Escape') {
                   setValue(data.text ?? '');
                   setEditingLabel(false);
@@ -2026,7 +2046,7 @@ function InformationTypeSidePanel({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') void commitAdd();
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) void commitAdd();
                   if (e.key === 'Escape') { setAdding(false); setName(''); }
                 }}
                 placeholder="名称（例: 注文書）"
@@ -2158,6 +2178,8 @@ function RoleEditPanel({
         systemId: type === 'SYSTEM' ? (systemId || null) : null,
       });
       onClose();
+    } catch {
+      /* 理由は呼び出し側が知らせる。直せるよう入力は残す */
     } finally {
       setBusy(false);
     }
@@ -2169,6 +2191,8 @@ function RoleEditPanel({
     try {
       await onDeleteRole(role.id);
       onClose();
+    } catch {
+      /* 理由は呼び出し側が知らせる */
     } finally {
       setBusy(false);
     }
@@ -2192,7 +2216,7 @@ function RoleEditPanel({
         value={name}
         onChange={(e) => setName(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') void commitSave();
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing) void commitSave();
           if (e.key === 'Escape') onClose();
         }}
         placeholder="ロール名"
@@ -2287,6 +2311,9 @@ function AddRoleControl({
   const [name, setName] = useState('');
   const [type, setType] = useState<RoleType>('HUMAN');
   const [busy, setBusy] = useState(false);
+  // 開いたままだと先頭の工程を隠すので、ロールがあれば畳んでおく（ロールの編集中は必ず開く）。
+  const [expanded, setExpanded] = useState(false);
+  const open = expanded || roles.length === 0 || !!editingRoleId;
 
   // ロールチップ編集が可能か（更新ハンドラがあるとき）。
   const canEditRoles = !!onUpdateRole;
@@ -2301,6 +2328,8 @@ function AddRoleControl({
       setName('');
       setType('HUMAN');
       setAdding(false);
+    } catch {
+      /* 理由は呼び出し側が知らせる。直せるよう入力は残す */
     } finally {
       setBusy(false);
     }
@@ -2311,13 +2340,30 @@ function AddRoleControl({
       className="flex max-w-[260px] flex-col rounded-lg border border-gray-200 bg-white p-2 shadow-sm"
       bodyClassName="flex flex-col gap-1.5"
       header={
-        <div className="mb-1.5 flex items-center gap-1 text-[11px] font-semibold text-gray-600">
+        <div className={`flex items-center gap-1 text-[11px] font-semibold text-gray-600 ${open ? 'mb-1.5' : ''}`}>
           <GripVertical className="h-3.5 w-3.5 shrink-0 text-gray-300" />
           <Users className="h-3.5 w-3.5 text-blue-600" />
           ロール
+          {roles.length > 0 && (
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => {
+                setExpanded(!open);
+                if (open) onEditRole?.(null);
+              }}
+              aria-expanded={open}
+              className="ml-1 inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-medium text-blue-600 hover:bg-blue-50"
+            >
+              {open ? '閉じる' : '追加・編集'}
+              <ChevronDown className={`h-3 w-3 transition-transform ${open ? 'rotate-180' : ''}`} />
+            </button>
+          )}
         </div>
       }
     >
+      {open && (
+      <>
       {/* ロールチップ一覧（人/システム区分アイコン付き）。
           編集可能（onUpdateRole あり）なら、クリックで編集パネルを開く。 */}
       {roles.length > 0 && (
@@ -2378,7 +2424,7 @@ function AddRoleControl({
             value={name}
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') void commitAdd();
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) void commitAdd();
               if (e.key === 'Escape') { setAdding(false); setName(''); }
             }}
             placeholder="ロール名（例: 営業部）"
@@ -2434,6 +2480,8 @@ function AddRoleControl({
           <ArrowDownUp className="h-3 w-3" />
           レーンの順番
         </button>
+      )}
+      </>
       )}
     </DraggableFloating>
   );
@@ -2606,6 +2654,12 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
   const [panel, setPanel] = useState<
     { nodeId: string; nodeLabel: string; nodeKind: 'FLOW_NODE' | 'FLOW_EDGE' } | null
   >(null);
+  const onInspectorClose = props.onInspectorClose;
+  const panelWasOpenRef = useRef(false);
+  useEffect(() => {
+    if (panelWasOpenRef.current && !panel) onInspectorClose?.();
+    panelWasOpenRef.current = !!panel;
+  }, [panel, onInspectorClose]);
 
   // --- 向き（縦/横）: flow ごとに localStorage 永続化 ---
   const [orientation, setOrientation] = useState<FlowOrientation>('horizontal');
@@ -2718,27 +2772,32 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
   // --- 各ノードの実効位置（左上座標） ---
   // 保存済み positionX/Y があればそれを使い、未配置なら tidyLayout のシード座標を使う。
   // 「実位置を持つノードは決して上書きしない」のがルール（自由配置の尊重）。
-  const effectivePositions = useMemo(() => {
-    const seedById = new Map(tidyLayout.nodes.map((n) => [n.id, n] as const));
-    const map = new Map<string, { x: number; y: number }>();
-    for (const n of flowData.nodes) {
-      if (isUnpositioned(n)) {
-        const seed = seedById.get(n.id);
-        if (seed) {
-          // computeFlowLayout は中心座標 → 左上に補正
-          map.set(n.id, {
-            x: seed.x - seed.width / 2,
-            y: seed.y - seed.height / 2,
-          });
-        } else {
-          map.set(n.id, { x: 0, y: 0 });
-        }
-      } else {
-        map.set(n.id, { x: n.positionX, y: n.positionY });
-      }
-    }
-    return map;
-  }, [flowData.nodes, tidyLayout]);
+  const nodeRects = useMemo<NodeRect[]>(() => {
+    const placement = flowData.nodes.map((n) => ({
+      id: n.id,
+      roleId: n.roleId ?? n.role?.id ?? null,
+      width: typeof n.width === 'number' && n.width > 0 ? n.width : NODE_W,
+      height: typeof n.height === 'number' && n.height > 0 ? n.height : NODE_H,
+      position: isUnpositioned(n) ? null : { x: n.positionX, y: n.positionY },
+    }));
+    const positions = resolveNodePositions(
+      placement,
+      layoutInputEdges,
+      laneRoles,
+      tidyLayout as unknown as FlowLayout,
+      { laneHeightOverrides },
+    );
+    return placement.map(({ id, width, height }) => ({ id, width, height, ...positions.get(id)! }));
+  }, [flowData.nodes, layoutInputEdges, laneRoles, tidyLayout, laneHeightOverrides]);
+  const effectivePositions = useMemo(
+    () => new Map(nodeRects.map((r) => [r.id, { x: r.x, y: r.y }] as const)),
+    [nodeRects],
+  );
+  // 接続辺が未指定（自動）の矢印が、どの辺から出てどの辺へ入るか。
+  const autoHandles = useMemo(
+    () => resolveAutoHandles(nodeRects, layoutInputEdges),
+    [nodeRects, layoutInputEdges],
+  );
 
   // --- 背景レーン帯（ノードに追従して自動サイズ + 手動オーバーライド） ---
   const bands = useMemo(() => {
@@ -2901,6 +2960,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
           ntype: src.type,
           hasChildFlow: src.hasChildFlow || !!src.childFlowId,
           hasLinks: (src.links?.length ?? 0) > 0,
+          screens: src.screens,
           roleColor: src.role?.color,
           orientation,
           attachmentImages: props.nodeImages?.get(src.id),
@@ -3078,10 +3138,11 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
         id: e.id,
         source: e.sourceNodeId,
         target: e.targetNodeId,
-        // 保存された接続側（辺）を描画に反映する。未保存(null/undefined)なら
-        // React Flow が向き既定（Loose）でハンドルを自動選択する。
-        sourceHandle: e.sourceHandle ?? undefined,
-        targetHandle: e.targetHandle ?? undefined,
+        // 手動で固定した辺があればそれを、無ければ位置関係から求めた辺を使う。
+        // 未指定のまま React Flow に渡すと先頭のハンドル（上辺）が両端に使われ、
+        // すべての矢印が上から出て上へ入ってしまうため、必ず具体的な辺を渡す。
+        sourceHandle: asHandleSide(e.sourceHandle) ?? autoHandles.get(e.id)?.sourceHandle,
+        targetHandle: asHandleSide(e.targetHandle) ?? autoHandles.get(e.id)?.targetHandle,
         label: e.label || e.condition || undefined,
         type: 'editable',
         selected: e.id === selectedEdgeId,
@@ -3145,6 +3206,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
       })),
     [
       flowData.edges,
+      autoHandles,
       selectedEdgeId,
       props.onUpdateEdgeLabel,
       props.onInsertNodeOnEdge,
@@ -3359,6 +3421,18 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
 
   const closeMenu = useCallback(() => setMenu(null), []);
 
+  // 右クリックメニューは Esc でも閉じる（全画面の解除より先に効かせるため capture で受ける）。
+  useEffect(() => {
+    if (!menu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      setMenu(null);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [menu]);
+
   // --- PNG出力（図全体を高解像度で画像化） ---
   // 以前は表示中 viewport を pixelRatio=2 固定で撮っていたため、ズームアウトした
   // 大きい図ほど1ノードあたりの画素が減って粗くなった。全ノードのバウンズを基準に
@@ -3536,10 +3610,10 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
   // 次に少しでもドラッグすると「落ちた帯のロール」＝元のロールへ黙って戻っていた
   // （さらに帯の自動サイズ計算が崩れ、他ノードのレーン判定も狂う）。
   // 対象ロールのレーン帯の内側（時間軸方向は維持・横断方向は帯の中央）へ移した座標を返す。
-  const lanePositionFor = useCallback(
-    (nodeId: string, roleId: string): { positionX: number; positionY: number } | null => {
+  const lanePositionFor = useCallback<LanePositionFor>(
+    (nodeId, roleId) => {
       const src = flowData.nodes.find((n) => n.id === nodeId);
-      const lane = bands.lanes.find((l) => l.roleId === roleId);
+      const lane = laneSlotFor(bands.lanes, roleId, orientation);
       // 未配置（シード表示）のノードは整形シードがロールに追従するので座標は送らない。
       if (!src || !lane || isUnpositioned(src)) return null;
       const pos = effectivePositions.get(nodeId) ?? { x: src.positionX, y: src.positionY };
@@ -3547,15 +3621,18 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
       const h = typeof src.height === 'number' && src.height > 0 ? src.height : NODE_H;
       return positionInLane(
         { x: pos.x, y: pos.y, width: w, height: h },
-        {
-          start: (isVertical ? lane.left : lane.top) ?? 0,
-          thickness: (isVertical ? lane.width : lane.height) ?? 0,
-        },
+        lane,
         orientation,
       );
     },
-    [flowData.nodes, bands, effectivePositions, isVertical, orientation],
+    [flowData.nodes, bands, effectivePositions, orientation],
   );
+  const lanePositionRef = props.lanePositionRef;
+  useEffect(() => {
+    if (!lanePositionRef) return;
+    lanePositionRef.current = lanePositionFor;
+    return () => { lanePositionRef.current = null; };
+  }, [lanePositionRef, lanePositionFor]);
   const onUpdateNodeProp = props.onUpdateNode;
   const onChangeNodeRoleProp = props.onChangeNodeRole;
   // 右クリックメニュー「ロール変更」: roleId と新座標を同一リクエスト（onUpdateNode）で保存する。
@@ -3573,7 +3650,11 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
   const updateNodeWithLane = useCallback(
     (nodeId: string, patch: NodeUpdatePatch) => {
       let next = patch;
-      if (patch.roleId && patch.positionX === undefined && patch.positionY === undefined) {
+      if (
+        patch.roleId !== undefined &&
+        patch.positionX === undefined &&
+        patch.positionY === undefined
+      ) {
         const p = lanePositionFor(nodeId, patch.roleId);
         if (p) next = { ...patch, ...p };
       }
@@ -3599,6 +3680,33 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
       });
     },
     [screenToFlowPosition, resolveDroppedRoleId, onCreateNodeProp],
+  );
+
+  // 動かしたノードを保存する。まだ配置が保存されていないノード（取り込み / MCP で作った直後）が
+  // 残っていれば、いま見えている位置を一緒に確定する。1 つだけ保存すると、残りが整形レイアウトの
+  // 再計算で動き、触っていない工程まで並びが変わって見えるため。
+  const saveMovedNodes = useCallback(
+    (moved: Array<{ id: string; patch: NodeUpdatePatch }>) => {
+      const movedIds = new Set(moved.map((m) => m.id));
+      const unsaved = flowData.nodes.filter((n) => isUnpositioned(n) && !movedIds.has(n.id));
+      if (unsaved.length === 0 || !props.onTidyNodes) {
+        for (const m of moved) props.onUpdateNode?.(m.id, m.patch);
+        return;
+      }
+      void props.onTidyNodes([
+        ...unsaved.map((n) => {
+          const p = effectivePositions.get(n.id)!;
+          return { id: n.id, positionX: p.x, positionY: p.y };
+        }),
+        ...moved.map(({ id, patch }) => ({
+          id,
+          positionX: patch.positionX!,
+          positionY: patch.positionY!,
+          ...(patch.roleId !== undefined ? { roleId: patch.roleId } : {}),
+        })),
+      ]);
+    },
+    [flowData.nodes, effectivePositions, props],
   );
 
   // --- ドラッグ停止: 自由配置座標を保存 + ドロップ先レーンへロール再割当 ---
@@ -3653,11 +3761,11 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
         patch.roleId = nextRoleId;
       }
 
-      props.onUpdateNode?.(node.id, patch);
+      saveMovedNodes([{ id: node.id, patch }]);
       // ローカル位置はドラッグ済みの座標のまま。保存後の再取得で同座標に戻るため
       // スナップバックは起きない。
     },
-    [resolveDroppedRoleId, flowData.nodes, props],
+    [resolveDroppedRoleId, flowData.nodes, props, saveMovedNodes],
   );
 
   // 複数選択ドラッグの保存。React Flow は複数ノードを (event, nodes) で渡すので、
@@ -3670,6 +3778,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
       // 複数選択ドラッグ内の画像移動は 1 つの op にまとめる（1 回の ⌘Z でまとめて戻す）。
       const imgDoEls: DiagramElementRestoreInput[] = [];
       const imgUndoEls: DiagramElementRestoreInput[] = [];
+      const moved: Array<{ id: string; patch: NodeUpdatePatch }> = [];
       for (const node of nodes) {
         if (node.type === 'content') {
           const w = node.width ?? NODE_W;
@@ -3686,7 +3795,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
           if (nextRoleId !== undefined) {
             patch.roleId = nextRoleId;
           }
-          props.onUpdateNode?.(node.id, patch);
+          moved.push({ id: node.id, patch });
         } else if (node.type === 'annotation') {
           props.onUpdateAnnotation?.(node.id, {
             positionX: node.position.x,
@@ -3705,6 +3814,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
           }
         }
       }
+      if (moved.length > 0) saveMovedNodes(moved);
       if (imgDoEls.length > 0) {
         recordImageOpRef.current(
           { type: 'upsert', elements: imgDoEls },
@@ -3712,34 +3822,20 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
         );
       }
     },
-    [resolveDroppedRoleId, flowData.nodes, props],
+    [resolveDroppedRoleId, flowData.nodes, props, saveMovedNodes],
   );
 
   // 与えられたレイアウト（computeFlowLayout の結果）を一括保存ペイロードへ変換する。
-  // ノード位置（中心→左上）と、最近接サイド接続ハンドル（edges）を同一リクエストで送る。
+  // ノード位置（中心→左上）を送り、手動で固定された矢印の接続辺は「自動」へ戻す
+  // （辺を保存してしまうと、後でノードを動かしたときに向きが合わなくなるため）。
   // 現在値と変わらない行は送らない（既に整形済みのフローで再度「整形」しても no-op で即完了）。
   const persistLayout = useCallback(
     (layout: FlowLayoutView) => {
-      const edgeById = new Map(flowData.edges.map((e) => [e.id, e]));
-
       // 中心→左上変換＋無変化行の除外。roleId は送らない（整形はロールを変えない）。
       // `roles` は表示フィルタ後のロールなので、「roles に無い＝未割当」とみなして null を
       // 送ると、隠しているだけのロールのノードが DB 上で未割当に書き換わってしまう。
       const positions: NodePositionPatch[] = layoutToPositionPatches(layout.nodes, flowData.nodes);
-      const edges: EdgeHandlePatch[] = layout.edges
-        .map((e) => ({
-          id: e.id,
-          sourceHandle: e.sourceHandle,
-          targetHandle: e.targetHandle,
-        }))
-        .filter((e) => {
-          const cur = edgeById.get(e.id);
-          if (!cur) return true;
-          return (
-            (cur.sourceHandle ?? null) !== (e.sourceHandle ?? null) ||
-            (cur.targetHandle ?? null) !== (e.targetHandle ?? null)
-          );
-        });
+      const edges: EdgeHandlePatch[] = edgesToAutoHandles(flowData.edges);
       if (positions.length === 0 && edges.length === 0) return; // 変更なし＝保存不要
 
       // 保存往復の完了まで layoutSaving を立て、整形/縦横の連打（PUT の競合）を防ぐ。
@@ -3765,7 +3861,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
   // 縦↔横の切替で再整形すると、手で並べた配置が毎回潰れてしまう。
   // そこで各ノード中心の x↔y を入れ替えて図を転置し、相対配置をそのまま新しい向きへ移す。
   // （横ではロール帯が上下／縦では左右に並ぶため、中心の入替でロール順・前後関係が保たれる）
-  // エッジの接続ハンドルだけは転置後の中心から最近接サイドへ取り直す。
+  // 矢印の接続辺は「自動」に戻し、新しい向きの位置関係から描画時に決める。
   // localStorage 永続化は applyOrientation が担う。
   const toggleOrientation = useCallback(() => {
     // 前回の切替/整形の保存往復（PUT + 再取得）が完了するまで受け付けない。
@@ -4033,168 +4129,42 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
       onDrop={onDrop}
       className={
         isFullscreen
-          ? 'fixed inset-0 z-50 bg-white'
-          : 'relative w-full h-full bg-white'
+          ? 'fixed inset-0 z-50 flex flex-col bg-white'
+          : 'relative flex h-full w-full flex-col bg-white'
       }
     >
-      <ReactFlow
-        nodes={dragNodes}
-        edges={rfEdges}
-        nodeTypes={nodeTypes}
-        edgeTypes={edgeTypes}
-        onConnect={onConnect}
-        onConnectStart={onConnectStart}
-        onConnectEnd={onConnectEnd}
-        onReconnect={onReconnect}
-        onNodesChange={onNodesChange}
-        deleteKeyCode={null}
-        nodesDraggable={!props.embedded}
-        nodesConnectable={!props.embedded}
-        elementsSelectable={!props.embedded}
-        connectionMode={ConnectionMode.Loose}
-        connectionLineComponent={GhostConnectionLine}
-        minZoom={0.2}
-        maxZoom={2}
-        fitView
-        fitViewOptions={{ padding: 0.2 }}
-        panOnScroll
-        zoomOnScroll={false}
-        // 操作モード:
-        //   選択モード … 左ドラッグ=範囲選択（＋ノード移動）/ 中・右ドラッグ=パン / Space+左ドラッグ=パン
-        //   移動モード … 左ドラッグ=パン
-        // embedded（比較ビュー）は従来どおり左ドラッグで自由にパン。
-        selectionOnDrag={!props.embedded && interactMode === 'select'}
-        panOnDrag={props.embedded ? true : interactMode === 'move' ? true : [1, 2]}
-        panActivationKeyCode={'Space'}
-        selectionMode={SelectionMode.Partial}
-        proOptions={{ hideAttribution: true }}
-        // 複数選択したノードの 1 つを掴んで動かすと、React Flow は第 3 引数に「一緒に動いた
-        // 全ノード」を渡す（onSelectionDragStop は選択枠を掴んだ時だけ）。掴んだ 1 個しか
-        // 保存しないと残りが再同期で元の位置へ戻るため、全ノードを保存経路へ流す。
-        onNodeDragStop={(evt, node, nodes) =>
-          nodes && nodes.length > 1
-            ? handleSelectionDragStop(evt, nodes)
-            : handleNodeDragStop(evt, node)
-        }
-        onSelectionDragStop={handleSelectionDragStop}
-        onPaneClick={() => { setSelectedEdgeId(null); setSelectedScopeId(null); setPanel(null); closeMenu(); }}
-        onEdgeClick={(_, edge) => { if (props.embedded) return; setSelectedEdgeId(edge.id); }}
-        onNodeClick={(_, node) => {
-          if (props.embedded) return;
-          // ノードを選んだら矢印の選択は外す。残したままだと矢印パネルがノードパネルを覆い、
-          // Delete でノードと（前に選んだ）矢印の両方が消えていた。
-          setSelectedEdgeId(null);
-          if (node.type === 'content') {
-            // ノードプロパティと SCOPE 入出力パネルは右サイドを取り合うため排他にする。
-            setSelectedScopeId(null);
-            setEditingNodeId(node.id);
-            // 添付・ナレッジグラフは NodePropertyPanel 内の「添付・ナレッジグラフ」ボタンで開く。
-            // ここでは inspector を開かず、編集パネルのみ開く（右辺衝突回避）。
-            return;
-          }
-          // imageElement クリックはドラッグ/リサイズのみ。パネルは開かない。
-          if (node.type === 'imageElement') { setPanel(null); return; }
-          // SCOPE 囲みクリック → 境界 INPUT/OUTPUT パネルを開く（付箋/コメント/アイコンは対象外）。
-          if (node.type === 'annotation') {
-            const ann = (props.annotations ?? []).find((a) => a.id === node.id);
-            if (ann?.kind === 'SCOPE') {
-              setEditingNodeId(null);
-              setPanel(null);
-              setSelectedScopeId(node.id);
-            }
-          }
-        }}
-        onNodeDoubleClick={(_, node) => {
-          if (props.embedded) return;
-          if (node.type !== 'content') return;
-          // うっかりWクリックで子フローが作成されたり画面が遷移したりする事故が
-          // 多発したため、Wクリックはプロパティ編集を開くだけにする。
-          // ドリルダウン（詳細フローを開く/作成）は右クリックメニューから行う。
-          setPanel(null);
-          setEditingNodeId(node.id);
-        }}
-        onNodeContextMenu={(e, node) => {
-          if (props.embedded) return; // 閲覧用埋め込みでは右クリックメニューを出さない
-          // レーン・付箋（annotation）は対象外。付箋の削除/編集は AnnotationNode 側で完結する
-          if (node.type !== 'content') return;
-          e.preventDefault();
-          const src = flowData.nodes.find((n) => n.id === node.id);
-          setMenu({ kind: 'node', x: e.clientX, y: e.clientY, nodeId: node.id, hasChildFlow: !!src?.hasChildFlow });
-        }}
-        onEdgeContextMenu={(e, edge) => {
-          if (props.embedded) return;
-          e.preventDefault();
-          setMenu({ kind: 'edge', x: e.clientX, y: e.clientY, edgeId: edge.id });
-        }}
-        onPaneContextMenu={(e) => {
-          if (props.embedded) return;
-          e.preventDefault();
-          setMenu({ kind: 'pane', x: (e as MouseEvent).clientX, y: (e as MouseEvent).clientY });
-        }}
-        className="bg-gray-50"
-      >
-        <Background color="#e2e8f0" gap={22} />
-        <Controls className="bg-white border border-gray-200 rounded-lg shadow-sm" />
-        <MiniMap
-          className="bg-white border border-gray-200 rounded-lg shadow-sm"
-          nodeColor={(n) => (n.type === 'lane' ? 'transparent' : '#93c5fd')}
-          maskColor="rgba(0,0,0,0.04)"
-        />
-
-        {!props.embedded && (
-          <Panel position="top-left" className="bg-white border border-gray-200 rounded-lg shadow-sm p-2">
-            <div className="flex items-center gap-2">
-              {flowData.breadcrumbs.length > 1 && props.onBack && (
-                <Button variant="ghost" size="sm" onClick={props.onBack} className="text-gray-600">
-                  <ChevronLeft className="w-4 h-4 mr-1" />戻る
-                </Button>
+      {/* 上の帯: フロー名 + ツールバー。図に重ねず、幅が足りなければ折り返す */}
+      {!props.embedded && (
+        <div className="z-30 flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-gray-200 bg-white px-3 py-2">
+          <div className="flex items-center gap-2">
+            {flowData.breadcrumbs.length > 1 && props.onBack && (
+              <Button variant="ghost" size="sm" onClick={props.onBack} className="text-gray-600">
+                <ChevronLeft className="w-4 h-4 mr-1" />戻る
+              </Button>
+            )}
+            <div className="flex items-center gap-1 text-sm">
+              {flowData.kind && (
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[11px] font-bold mr-1 ${
+                    flowData.kind === 'TOBE' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'
+                  }`}
+                >
+                  {flowData.kind}
+                </span>
               )}
-              <div className="flex items-center gap-1 text-sm">
-                {flowData.kind && (
-                  <span
-                    className={`px-1.5 py-0.5 rounded text-[11px] font-bold mr-1 ${
-                      flowData.kind === 'TOBE' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'
-                    }`}
-                  >
-                    {flowData.kind}
+              {flowData.confidence === 'HYPOTHESIS' && (
+                <span className="px-1.5 py-0.5 rounded text-[11px] bg-amber-100 text-amber-700 mr-1">仮説</span>
+              )}
+              {flowData.breadcrumbs.map((c, i) => (
+                <span key={c.id} className="flex items-center">
+                  {i > 0 && <span className="text-gray-400 mx-1">/</span>}
+                  <span className={i === flowData.breadcrumbs.length - 1 ? 'font-medium text-gray-900' : 'text-gray-500'}>
+                    {c.name}
                   </span>
-                )}
-                {flowData.confidence === 'HYPOTHESIS' && (
-                  <span className="px-1.5 py-0.5 rounded text-[11px] bg-amber-100 text-amber-700 mr-1">仮説</span>
-                )}
-                {flowData.breadcrumbs.map((c, i) => (
-                  <span key={c.id} className="flex items-center">
-                    {i > 0 && <span className="text-gray-400 mx-1">/</span>}
-                    <span className={i === flowData.breadcrumbs.length - 1 ? 'font-medium text-gray-900' : 'text-gray-500'}>
-                      {c.name}
-                    </span>
-                  </span>
-                ))}
-              </div>
+                </span>
+              ))}
             </div>
-          </Panel>
-        )}
-
-        {/* ロール一覧 + フロー途中でのロール追加 + ロール編集（左上、パンくずの下）。
-            ヘッダーを掴んで自由に動かせる（box は AddRoleControl 内の DraggableFloating が持つ）。 */}
-        {(props.onAddRole || props.onUpdateRole || props.onOpenRoleOrder) && (
-          <Panel position="top-left" className="mt-14">
-            <AddRoleControl
-              roles={roles}
-              onAddRole={props.onAddRole}
-              systems={props.systems}
-              onUpdateRole={props.onUpdateRole}
-              onDeleteRole={props.onDeleteRole}
-              editingRoleId={editingRoleId}
-              onEditRole={setEditingRoleId}
-              onOpenRoleOrder={props.onOpenRoleOrder}
-            />
-          </Panel>
-        )}
-
-        {/* ツールバー（右上）: Undo/Redo + 整形 + 縦横トグル + PNG出力 */}
-        {!props.embedded && (
-        <Panel position="top-right" className="bg-white border border-gray-200 rounded-lg shadow-sm p-1.5">
+          </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button
               variant="outline"
@@ -4387,9 +4357,148 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
               )}
               {isFullscreen ? '縮小' : '全画面'}
             </Button>
+            <details className="group relative">
+              <summary className="flex h-8 cursor-pointer list-none items-center rounded-md px-2 text-xs text-gray-500 hover:bg-gray-100 [&::-webkit-details-marker]:hidden">
+                <HelpCircle className="mr-1 h-4 w-4" />
+                操作のヒント
+              </summary>
+              <ul className="absolute right-0 top-full z-40 mt-1 w-80 list-disc space-y-1 rounded-lg border border-gray-200 bg-white py-3 pl-7 pr-4 text-xs text-gray-600 shadow-lg">
+                <li>ノードはドラッグで自由に配置できます（位置は保存されます）</li>
+                <li>別のレーンへ落とすと、担当のロールが変わります</li>
+                <li>配置が乱れたら「整形」で自動整列します</li>
+                <li>ノードをクリックすると、名前や種別を編集できます</li>
+                <li>ノードの4辺の丸をドラッグすると、矢印を引けます</li>
+                <li>矢印の「＋」で、途中に工程を挿入できます</li>
+                <li>レーンの境界をドラッグすると、高さを変えられます</li>
+                <li>右クリックで、追加・削除のメニューが開きます</li>
+              </ul>
+            </details>
           </div>
-        </Panel>
+        </div>
+      )}
+      <div className="relative min-h-0 flex-1">
+      <ReactFlow
+        nodes={dragNodes}
+        edges={rfEdges}
+        nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
+        onConnect={onConnect}
+        onConnectStart={onConnectStart}
+        onConnectEnd={onConnectEnd}
+        onReconnect={onReconnect}
+        onNodesChange={onNodesChange}
+        deleteKeyCode={null}
+        nodesDraggable={!props.embedded}
+        nodesConnectable={!props.embedded}
+        elementsSelectable={!props.embedded}
+        connectionMode={ConnectionMode.Loose}
+        connectionLineComponent={GhostConnectionLine}
+        minZoom={0.2}
+        maxZoom={2}
+        fitView
+        fitViewOptions={{ padding: 0.2 }}
+        panOnScroll
+        zoomOnScroll={false}
+        // 操作モード:
+        //   選択モード … 左ドラッグ=範囲選択（＋ノード移動）/ 中・右ドラッグ=パン / Space+左ドラッグ=パン
+        //   移動モード … 左ドラッグ=パン
+        // embedded（比較ビュー）は従来どおり左ドラッグで自由にパン。
+        selectionOnDrag={!props.embedded && interactMode === 'select'}
+        panOnDrag={props.embedded ? true : interactMode === 'move' ? true : [1, 2]}
+        panActivationKeyCode={'Space'}
+        selectionMode={SelectionMode.Partial}
+        proOptions={{ hideAttribution: true }}
+        // 複数選択したノードの 1 つを掴んで動かすと、React Flow は第 3 引数に「一緒に動いた
+        // 全ノード」を渡す（onSelectionDragStop は選択枠を掴んだ時だけ）。掴んだ 1 個しか
+        // 保存しないと残りが再同期で元の位置へ戻るため、全ノードを保存経路へ流す。
+        onNodeDragStop={(evt, node, nodes) =>
+          nodes && nodes.length > 1
+            ? handleSelectionDragStop(evt, nodes)
+            : handleNodeDragStop(evt, node)
+        }
+        onSelectionDragStop={handleSelectionDragStop}
+        onPaneClick={() => { setSelectedEdgeId(null); setSelectedScopeId(null); setPanel(null); closeMenu(); }}
+        onEdgeClick={(_, edge) => { if (props.embedded) return; closeMenu(); setSelectedEdgeId(edge.id); }}
+        onNodeClick={(_, node) => {
+          if (props.embedded) return;
+          closeMenu();
+          // ノードを選んだら矢印の選択は外す。残したままだと矢印パネルがノードパネルを覆い、
+          // Delete でノードと（前に選んだ）矢印の両方が消えていた。
+          setSelectedEdgeId(null);
+          if (node.type === 'content') {
+            // ノードプロパティと SCOPE 入出力パネルは右サイドを取り合うため排他にする。
+            setSelectedScopeId(null);
+            setEditingNodeId(node.id);
+            // 添付・ナレッジグラフは NodePropertyPanel 内の「添付・ナレッジグラフ」ボタンで開く。
+            // ここでは inspector を開かず、編集パネルのみ開く（右辺衝突回避）。
+            return;
+          }
+          // imageElement クリックはドラッグ/リサイズのみ。パネルは開かない。
+          if (node.type === 'imageElement') { setPanel(null); return; }
+          // SCOPE 囲みクリック → 境界 INPUT/OUTPUT パネルを開く（付箋/コメント/アイコンは対象外）。
+          if (node.type === 'annotation') {
+            const ann = (props.annotations ?? []).find((a) => a.id === node.id);
+            if (ann?.kind === 'SCOPE') {
+              setEditingNodeId(null);
+              setPanel(null);
+              setSelectedScopeId(node.id);
+            }
+          }
+        }}
+        onNodeDoubleClick={(_, node) => {
+          if (props.embedded) return;
+          if (node.type !== 'content') return;
+          // うっかりWクリックで子フローが作成されたり画面が遷移したりする事故が
+          // 多発したため、Wクリックはプロパティ編集を開くだけにする。
+          // ドリルダウン（詳細フローを開く/作成）は右クリックメニューから行う。
+          setPanel(null);
+          setEditingNodeId(node.id);
+        }}
+        onNodeContextMenu={(e, node) => {
+          if (props.embedded) return; // 閲覧用埋め込みでは右クリックメニューを出さない
+          // レーン・付箋（annotation）は対象外。付箋の削除/編集は AnnotationNode 側で完結する
+          if (node.type !== 'content') return;
+          e.preventDefault();
+          const src = flowData.nodes.find((n) => n.id === node.id);
+          setMenu({ kind: 'node', x: e.clientX, y: e.clientY, nodeId: node.id, hasChildFlow: !!src?.hasChildFlow });
+        }}
+        onEdgeContextMenu={(e, edge) => {
+          if (props.embedded) return;
+          e.preventDefault();
+          setMenu({ kind: 'edge', x: e.clientX, y: e.clientY, edgeId: edge.id });
+        }}
+        onPaneContextMenu={(e) => {
+          if (props.embedded) return;
+          e.preventDefault();
+          setMenu({ kind: 'pane', x: (e as MouseEvent).clientX, y: (e as MouseEvent).clientY });
+        }}
+        className="bg-gray-50"
+      >
+        <Background color="#e2e8f0" gap={22} />
+        <Controls className="bg-white border border-gray-200 rounded-lg shadow-sm" />
+        <MiniMap
+          className="bg-white border border-gray-200 rounded-lg shadow-sm"
+          nodeColor={(n) => (n.type === 'lane' ? 'transparent' : '#93c5fd')}
+          maskColor="rgba(0,0,0,0.04)"
+        />
+
+        {/* ロール一覧 + フロー途中でのロール追加 + ロール編集（左上）。
+            ヘッダーを掴んで自由に動かせる（box は AddRoleControl 内の DraggableFloating が持つ）。 */}
+        {(props.onAddRole || props.onUpdateRole || props.onOpenRoleOrder) && (
+          <Panel position="top-left">
+            <AddRoleControl
+              roles={roles}
+              onAddRole={props.onAddRole}
+              systems={props.systems}
+              onUpdateRole={props.onUpdateRole}
+              onDeleteRole={props.onDeleteRole}
+              editingRoleId={editingRoleId}
+              onEditRole={setEditingRoleId}
+              onOpenRoleOrder={props.onOpenRoleOrder}
+            />
+          </Panel>
         )}
+
       </ReactFlow>
 
       {/* 左サイド: INPUT/OUTPUT 候補（DFD と共通の情報種別マスタ一覧。折りたたみ可） ④ */}
@@ -4446,7 +4555,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
                 >
                   <Layers className="h-4 w-4 text-indigo-500" />詳細フローを開く
                 </button>
-              ) : (
+              ) : supportsChildFlow(flowData.nodes.find((n) => n.id === menu.nodeId)?.type ?? '') && (
                 <button
                   className="w-full px-3 py-2 text-sm text-left hover:bg-gray-100 flex items-center gap-2"
                   onClick={() => { props.onCreateChildFlow?.(menu.nodeId); closeMenu(); }}
@@ -4505,6 +4614,8 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
           onFetchFlowNodes={props.onFetchFlowNodes}
           informationTypes={props.informationTypes ?? []}
           onSaveNodeInformationLinks={props.onSaveNodeInformationLinks}
+          projectId={props.projectId}
+          onSaveNodeScreens={props.onSaveNodeScreens}
           onCreateInformationType={props.onCreateInformationType}
           onOpenAttachments={
             !props.embedded && props.projectId
@@ -4640,8 +4751,6 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
         </div>
       )}
 
-      <div className="absolute bottom-4 right-4 bg-white/90 border border-gray-200 rounded-lg px-3 py-2 text-xs text-gray-500 z-10">
-        💡 ノードは自由にドラッグして配置（位置は保存されます）｜ 別レーンへ落とすとロール変更 ｜ 乱れたら「整形」で自動整列 ｜ ✎ボタン/クリックで名前など編集 ｜ ハンドルで接続 ｜ 接続線の「＋」で途中にノード挿入 ｜ レーン境界をドラッグで高さ調整 ｜ 右クリックで追加/削除
       </div>
     </div>
   );
@@ -4650,19 +4759,6 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
 // ===========================================
 // ノードプロパティ右サイドバー
 // ===========================================
-
-function readNodeFields(node: FlowDataNode | null): {
-  processingTime: string;
-  handledCount: string;
-  supplement: string;
-} {
-  const s = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : String(v));
-  return {
-    processingTime: s(node?.processingTime),
-    handledCount: s(node?.handledCount),
-    supplement: s(node?.supplement),
-  };
-}
 
 // ===========================================
 // クロスフロー入出力リンク（右サイドバー内セクション）
@@ -5076,8 +5172,7 @@ function InlineInformationTypeCreate({
     if (!n || busy) return;
     setBusy(true);
     try {
-      await onCreate({ name: n, category });
-      setName('');
+      if (await onCreate({ name: n, category })) setName('');
     } finally {
       setBusy(false);
     }
@@ -5090,7 +5185,7 @@ function InlineInformationTypeCreate({
           value={name}
           onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
               e.preventDefault();
               void add();
             }
@@ -5416,7 +5511,7 @@ function EdgePropertyPanel({
     if (onSaveApiLinks) {
       const sameIdSet =
         apiIds.length === initialApiIds.length &&
-        [...apiIds].sort().join(' ') === [...initialApiIds].sort().join(' ');
+        [...apiIds].sort().join(',') === [...initialApiIds].sort().join(',');
       if (!sameIdSet) void onSaveApiLinks(edge.id, apiIds);
     }
     if (!onUpdateEdge) return;
@@ -5623,17 +5718,18 @@ function EdgePropertyPanel({
             ]).map((row) => (
               <div key={row.key} className="flex items-center gap-1.5 mb-1">
                 <span className="w-9 shrink-0 text-[11px] text-gray-500">{row.rowLabel}</span>
-                <div className="grid grid-cols-4 gap-1 flex-1">
+                <div className="grid grid-cols-5 gap-1 flex-1">
                   {([
+                    { v: null, label: '自動' },
                     { v: 'top', label: '上' },
                     { v: 'right', label: '右' },
                     { v: 'bottom', label: '下' },
                     { v: 'left', label: '左' },
                   ] as const).map((opt) => {
-                    const active = (row.cur ?? '') === opt.v;
+                    const active = asHandleSide(row.cur) === opt.v;
                     return (
                       <button
-                        key={opt.v}
+                        key={opt.v ?? 'auto'}
                         type="button"
                         onClick={() =>
                           onRepoint({
@@ -5659,7 +5755,7 @@ function EdgePropertyPanel({
               </div>
             ))}
             <p className="text-[10px] text-gray-400 leading-snug">
-              矢印がノードのどの辺から出入りするかを固定します。「整形」やレーン並び替えをすると最近接の辺に戻ります。
+              「自動」はノードの位置に合わせて出入りする辺を選びます。上・右・下・左を選ぶとその辺に固定し、「整形」やレーン並び替えをすると自動に戻ります。
             </p>
           </div>
         )}
@@ -5726,6 +5822,8 @@ function NodePropertyPanel({
   onClose,
   onUpdateNode,
   onSaveNodeInformationLinks,
+  projectId,
+  onSaveNodeScreens,
   onCreateInformationType,
   onFetchNodeLinks,
   onCreateNodeLink,
@@ -5757,94 +5855,32 @@ function NodePropertyPanel({
   onFetchFlowNodes?: (flowId: string) => Promise<Array<{ id: string; label: string }>>;
   /** 添付ファイル / ナレッジグラフ inspector を開く（embedded or projectId 未設定時は undefined）。 */
   onOpenAttachments?: (nodeId: string, nodeLabel: string) => void;
+  projectId?: string;
+  onSaveNodeScreens?: SwimlaneCanvasProps['onSaveNodeScreens'];
 }) {
-  const [label, setLabel] = useState(node?.label ?? '');
-  const [type, setType] = useState(node?.type ?? 'PROCESS');
-  const [roleId, setRoleId] = useState(node?.roleId ?? node?.role?.id ?? '');
-  const initFields = readNodeFields(node);
-  const [processingTime, setProcessingTime] = useState(initFields.processingTime);
-  const [handledCount, setHandledCount] = useState(initFields.handledCount);
-  const [supplement, setSupplement] = useState(initFields.supplement);
-
-  // INPUT/OUTPUT は情報種別マスタからの多選択。node.informationLinks から初期化し、
-  // 選択中の informationTypeId 集合を direction ごとに保持する（order は配列順）。
-  const initialInputIds = useMemo(
-    () =>
-      (node?.informationLinks ?? [])
-        .filter((l) => l.direction === 'INPUT')
-        .sort((a, b) => a.order - b.order)
-        .map((l) => l.informationTypeId),
-    [node],
-  );
-  const initialOutputIds = useMemo(
-    () =>
-      (node?.informationLinks ?? [])
-        .filter((l) => l.direction === 'OUTPUT')
-        .sort((a, b) => a.order - b.order)
-        .map((l) => l.informationTypeId),
-    [node],
-  );
-  const [inputIds, setInputIds] = useState<string[]>(initialInputIds);
-  const [outputIds, setOutputIds] = useState<string[]>(initialOutputIds);
-
-  // ノード上の ✎ によるインライン改名など、外部で label が変わったら追従する。
-  // これが無いと、開いたままのパネルが持つ古い label が次のフィールド保存時に
-  // patch.label として送られ、インライン改名を黙って巻き戻してしまう。
-  useEffect(() => {
-    setLabel(node?.label ?? '');
-  }, [node?.label]);
-
-  // 情報種別リンクが初期値から変化したか（変化時のみ保存して再取得を抑える）
-  const sameIds = (a: string[], b: string[]) =>
-    a.length === b.length && a.every((id, i) => id === b[i]);
+  // 入力欄は「保存済みの値」に「利用者が触った項目」だけを重ねて表示する。触っていない項目は、
+  // キャンバス上の改名・レーン移動・Undo や他の人の変更にそのまま追従する。
+  const saved = useMemo(() => nodeFormValues(node ?? {}), [node]);
+  const [edits, setEdits] = useState<Partial<NodeFormValues>>({});
+  // 送ったが、まだ再取得で返ってきていない値（その間に入力欄が古い値へ戻って見えないように重ねる）。
+  const [sent, setSent] = useState<Partial<NodeFormValues>>({});
+  useEffect(() => setSent({}), [saved]);
+  const { label, type, roleId, processingTime, handledCount, supplement, inputIds, outputIds } = {
+    ...saved,
+    ...sent,
+    ...edits,
+  };
+  const edit = (patch: Partial<NodeFormValues>) => setEdits((prev) => ({ ...prev, ...patch }));
 
   const save = useCallback(() => {
     if (!node) return;
-    const patch: NodeUpdatePatch = {
-      processingTime,
-      handledCount,
-      supplement,
-    };
-    if (label !== node.label) patch.label = label;
-    if (type !== node.type) patch.type = type;
-    const currentRole = node.roleId ?? node.role?.id ?? '';
-    if (roleId && roleId !== currentRole) patch.roleId = roleId;
-    onUpdateNode?.(node.id, patch);
-
+    const { patch, links } = planNodeFormSave(edits, { ...saved, ...sent });
+    if (patch) onUpdateNode?.(node.id, patch);
     // INPUT/OUTPUT（情報種別リンク）は専用エンドポイントで replace-all 保存
-    if (
-      onSaveNodeInformationLinks &&
-      (!sameIds(inputIds, initialInputIds) || !sameIds(outputIds, initialOutputIds))
-    ) {
-      const links = [
-        ...inputIds.map((informationTypeId, i) => ({
-          informationTypeId,
-          direction: 'INPUT' as FlowLinkDirection,
-          order: i,
-        })),
-        ...outputIds.map((informationTypeId, i) => ({
-          informationTypeId,
-          direction: 'OUTPUT' as FlowLinkDirection,
-          order: i,
-        })),
-      ];
-      void onSaveNodeInformationLinks(node.id, links);
-    }
-  }, [
-    node,
-    label,
-    type,
-    roleId,
-    processingTime,
-    handledCount,
-    supplement,
-    inputIds,
-    outputIds,
-    initialInputIds,
-    initialOutputIds,
-    onUpdateNode,
-    onSaveNodeInformationLinks,
-  ]);
+    if (links) void onSaveNodeInformationLinks?.(node.id, links);
+    setSent((prev) => ({ ...prev, ...edits }));
+    setEdits({});
+  }, [node, edits, saved, sent, onUpdateNode, onSaveNodeInformationLinks]);
 
   if (!node) return null;
 
@@ -5880,7 +5916,7 @@ function NodePropertyPanel({
           <label className="block text-[11px] font-medium text-gray-500 mb-1">名前</label>
           <input
             value={label}
-            onChange={(e) => setLabel(e.target.value)}
+            onChange={(e) => edit({ label: e.target.value })}
             onBlur={save}
             placeholder="例: 注文を受け付ける"
             className="w-full px-2.5 py-1.5 text-sm border border-gray-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-400"
@@ -5891,7 +5927,7 @@ function NodePropertyPanel({
           <label className="block text-[11px] font-medium text-gray-500 mb-1">種別</label>
           <select
             value={type}
-            onChange={(e) => setType(e.target.value)}
+            onChange={(e) => edit({ type: e.target.value })}
             onBlur={save}
             className="w-full px-2.5 py-1.5 text-sm border border-gray-300 rounded bg-white focus:outline-none focus:ring-1 focus:ring-blue-400"
           >
@@ -5905,11 +5941,15 @@ function NodePropertyPanel({
           <label className="block text-[11px] font-medium text-gray-500 mb-1">ロール</label>
           <select
             value={roleId}
-            onChange={(e) => setRoleId(e.target.value)}
+            onChange={(e) => edit({ roleId: e.target.value })}
             onBlur={save}
             className="w-full px-2.5 py-1.5 text-sm border border-gray-300 rounded bg-white focus:outline-none focus:ring-1 focus:ring-blue-400"
           >
             <option value="">（未割当）</option>
+            {/* 図で非表示にしているロールに割り当たっているとき、「（未割当）」に見えないように出す */}
+            {node.role && !roles.some((r) => r.id === node.role?.id) && (
+              <option value={node.role.id}>{node.role.name}（非表示）</option>
+            )}
             {roles.map((r) => (
               <option key={r.id} value={r.id}>{r.name}</option>
             ))}
@@ -5920,12 +5960,18 @@ function NodePropertyPanel({
           <label className="block text-[11px] font-medium text-gray-500 mb-1">処理時間</label>
           <input
             value={processingTime}
-            onChange={(e) => setProcessingTime(e.target.value)}
+            onChange={(e) => edit({ processingTime: e.target.value })}
             onBlur={save}
             placeholder="例: 約10分"
             className="w-full px-2.5 py-1.5 text-sm border border-gray-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-400"
           />
         </div>
+
+        <NodeScreensSection
+          screens={node.screens ?? []}
+          projectId={projectId}
+          onSave={onSaveNodeScreens && ((screens) => onSaveNodeScreens(node.id, screens))}
+        />
 
         <InlineInformationTypeCreate onCreate={onCreateInformationType} />
 
@@ -5933,29 +5979,28 @@ function NodePropertyPanel({
           title="INPUT（受け取る情報）"
           informationTypes={informationTypes}
           selectedIds={inputIds}
-          onChange={setInputIds}
+          onChange={(ids) => edit({ inputIds: ids })}
         />
 
         <InformationTypeMultiSelect
           title="OUTPUT（渡す情報）"
           informationTypes={informationTypes}
           selectedIds={outputIds}
-          onChange={setOutputIds}
+          onChange={(ids) => edit({ outputIds: ids })}
         />
 
         <div>
           <label className="block text-[11px] font-medium text-gray-500 mb-1">今回の対応数</label>
           <div className="flex items-center gap-1.5">
             <input
-              type="number"
-              min={0}
+              type="text"
               value={handledCount}
-              onChange={(e) => setHandledCount(e.target.value)}
+              onChange={(e) => edit({ handledCount: e.target.value })}
               onBlur={save}
-              placeholder="例: 120"
+              placeholder="例: 120、10件/日"
               className="w-28 px-2 py-1 text-sm border border-gray-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-400"
             />
-            <span className="text-[11px] text-gray-400">件（今回処理した件数）</span>
+            <span className="text-[11px] text-gray-400">今回処理した件数</span>
           </div>
         </div>
 
@@ -5963,7 +6008,7 @@ function NodePropertyPanel({
           <label className="block text-[11px] font-medium text-gray-500 mb-1">補足</label>
           <textarea
             value={supplement}
-            onChange={(e) => setSupplement(e.target.value)}
+            onChange={(e) => edit({ supplement: e.target.value })}
             onBlur={save}
             rows={3}
             className="w-full px-2.5 py-1.5 text-sm border border-gray-300 rounded resize-y focus:outline-none focus:ring-1 focus:ring-blue-400"

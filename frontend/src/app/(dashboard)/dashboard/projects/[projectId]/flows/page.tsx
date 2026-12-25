@@ -13,6 +13,8 @@ import { useKeyboardShortcuts } from '@/hooks/use-keyboard-shortcuts';
 import { SubProjectPicker } from '@/components/ui/sub-project-picker';
 import type { SubProjectMaster } from '@/lib/masters';
 import { useReadOnly } from '@/components/read-only-context';
+import { useNotifyingRequest } from '@/hooks/use-notifying-request';
+import { countDescendants } from '@/lib/tree-descendants';
 import {
   Dialog,
   DialogContent,
@@ -92,6 +94,7 @@ export default function ProjectFlowsPage() {
   const searchParams = useSearchParams();
   const projectId = params.projectId as string;
   const { canEdit } = useReadOnly();
+  const request = useNotifyingRequest();
 
   // サイドバーの「業務フロー(ASIS)/(TOBE)」リンクは ?kind=asis|tobe を付ける。
   // それを ASIS/TOBE フィルタの初期値に反映する。
@@ -206,35 +209,25 @@ export default function ProjectFlowsPage() {
   const handleCreateFlow = async () => {
     if (!newFlow.name) return;
 
-    try {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/business-flows`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          projectId,
-          name: newFlow.name,
-          description: newFlow.description || null,
-          kind: newFlow.kind,
-          subProjectId: newFlow.subProjectId === UNASSIGNED ? null : newFlow.subProjectId,
-        }),
-      });
-      if (res.ok) {
-        await fetchFlows();
-        setIsCreateDialogOpen(false);
-        setNewFlow({
-          name: '',
-          description: '',
-          kind: 'ASIS',
-          subProjectId:
-            selectedDomainId === ALL_DOMAINS || selectedDomainId === UNASSIGNED
-              ? UNASSIGNED
-              : selectedDomainId,
-        });
-      }
-    } catch (err) {
-      console.error('Failed to create flow:', err);
-    }
+    const created = await request('業務フローを作成できませんでした', 'business-flows', 'POST', {
+      projectId,
+      name: newFlow.name,
+      description: newFlow.description || null,
+      kind: newFlow.kind,
+      subProjectId: newFlow.subProjectId === UNASSIGNED ? null : newFlow.subProjectId,
+    });
+    if (!created) return;
+    await fetchFlows();
+    setIsCreateDialogOpen(false);
+    setNewFlow({
+      name: '',
+      description: '',
+      kind: 'ASIS',
+      subProjectId:
+        selectedDomainId === ALL_DOMAINS || selectedDomainId === UNASSIGNED
+          ? UNASSIGNED
+          : selectedDomainId,
+    });
   };
 
   const handleRenameSubProject = async (id: string) => {
@@ -243,41 +236,24 @@ export default function ProjectFlowsPage() {
       setEditingSubProjectId(null);
       return;
     }
-
-    try {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/sub-projects/${id}`, {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({ name }),
-      });
-      if (res.ok) {
-        await fetchSubProjects();
-      }
-    } catch (err) {
-      console.error('Failed to rename sub-project:', err);
-    } finally {
-      setEditingSubProjectId(null);
-      setEditingName('');
+    if (!(await request('領域の名前を保存できませんでした', `sub-projects/${id}`, 'PUT', { name }))) {
+      return;
     }
+    await fetchSubProjects();
+    setEditingSubProjectId(null);
+    setEditingName('');
   };
 
   // フローを領域へ割り当て
   const handleAssignSubProject = async (flowId: string, value: string) => {
     const subProjectId = value === UNASSIGNED ? null : value;
-    try {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/business-flows/${flowId}`, {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({ subProjectId }),
-      });
-      if (res.ok) {
-        await fetchFlows();
-      }
-    } catch (err) {
-      console.error('Failed to assign sub-project:', err);
-    }
+    const assigned = await request(
+      '業務フローの領域を変更できませんでした',
+      `business-flows/${flowId}`,
+      'PUT',
+      { subProjectId },
+    );
+    if (assigned) await fetchFlows();
   };
 
   // 業務フロー名のインライン編集を開始 / キャンセル。
@@ -297,46 +273,43 @@ export default function ProjectFlowsPage() {
       cancelRenameFlow();
       return;
     }
-    try {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/business-flows/${flowId}`, {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({ name }),
-      });
-      if (res.ok) {
-        await fetchFlows();
-      }
-    } catch (err) {
-      console.error('Failed to rename flow:', err);
-    } finally {
-      cancelRenameFlow();
+    if (
+      !(await request('業務フローの名前を保存できませんでした', `business-flows/${flowId}`, 'PUT', {
+        name,
+      }))
+    ) {
+      return;
     }
+    await fetchFlows();
+    cancelRenameFlow();
   };
 
   // 業務フローを削除（DELETE /business-flows/:id）。確認つき・元に戻せない。
   const handleDeleteFlow = async (flowId: string, name: string) => {
+    // この一覧は最上位のフローしか持たないので、一緒に消える詳細フローの数は全件から数える。
+    let cascade = 'この下に詳細フローがあれば、それも一緒に削除されます。';
+    try {
+      const res = await fetch(`${API_URL}/api/business-flows/project/${projectId}/all`, {
+        headers: getHeaders(),
+      });
+      if (res.ok) {
+        const count = countDescendants(await res.json(), flowId);
+        cascade = count > 0 ? `この下の詳細フロー ${count} 件も一緒に削除されます。` : '';
+      }
+    } catch (err) {
+      console.error('Failed to count child flows:', err);
+    }
     if (
       !window.confirm(
-        `業務フロー「${name}」を削除します。\nノード・矢印・図の内容もまとめて削除され、元に戻せません。よろしいですか？`,
+        `業務フロー「${name}」を削除します。\nノード・矢印・図の内容もまとめて削除され、元に戻せません。${
+          cascade && `\n${cascade}`
+        }\nよろしいですか？`,
       )
     ) {
       return;
     }
-    try {
-      const headers = getHeaders();
-      const res = await fetch(`${API_URL}/api/business-flows/${flowId}`, {
-        method: 'DELETE',
-        headers,
-      });
-      if (res.ok) {
-        await fetchFlows();
-      } else {
-        window.alert('業務フローの削除に失敗しました');
-      }
-    } catch (err) {
-      console.error('Failed to delete flow:', err);
-      window.alert('業務フローの削除に失敗しました');
+    if (await request('業務フローを削除できませんでした', `business-flows/${flowId}`, 'DELETE')) {
+      await fetchFlows();
     }
   };
 
@@ -851,7 +824,7 @@ export default function ProjectFlowsPage() {
                             value={editingName}
                             onChange={(e) => setEditingName(e.target.value)}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter')
+                              if (e.key === 'Enter' && !e.nativeEvent.isComposing)
                                 handleRenameSubProject(section.node!.subProject.id);
                               if (e.key === 'Escape') {
                                 setEditingSubProjectId(null);
@@ -1000,7 +973,7 @@ export default function ProjectFlowsPage() {
                                           setEditingFlowName(e.target.value)
                                         }
                                         onKeyDown={(e) => {
-                                          if (e.key === 'Enter')
+                                          if (e.key === 'Enter' && !e.nativeEvent.isComposing)
                                             handleRenameFlow(flow.id);
                                           if (e.key === 'Escape')
                                             cancelRenameFlow();

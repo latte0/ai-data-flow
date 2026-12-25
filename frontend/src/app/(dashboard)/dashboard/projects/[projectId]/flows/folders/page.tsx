@@ -382,7 +382,7 @@ export default function FlowFoldersPage() {
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') void handleCreate();
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleCreate();
                 }}
                 placeholder={
                   currentId
@@ -430,7 +430,7 @@ export default function FlowFoldersPage() {
                             onChange={(e) => setEditingName(e.target.value)}
                             onBlur={() => void commitRename()}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') void commitRename();
+                              if (e.key === 'Enter' && !e.nativeEvent.isComposing) void commitRename();
                               if (e.key === 'Escape') {
                                 setEditingId(null);
                                 setEditingName('');

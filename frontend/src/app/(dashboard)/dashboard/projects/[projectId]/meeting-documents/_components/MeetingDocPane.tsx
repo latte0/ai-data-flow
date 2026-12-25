@@ -15,6 +15,7 @@ import StarterKit from '@tiptap/starter-kit';
 import { Markdown } from 'tiptap-markdown';
 // 共同編集カーソル等のスタイル（ツールバーは自前実装なので lb-tiptap ツールバーCSSには依存しない）。
 import '@liveblocks/react-tiptap/styles.css';
+import { listGoogleShareAccounts } from '@/lib/google-share';
 import {
   Loader2,
   ExternalLink,
@@ -50,12 +51,13 @@ import {
   type GoogleTabs,
 } from '@/lib/meeting-documents';
 import { driveApi } from '@/lib/knowledge';
+import { useAutoSave } from '@/hooks/use-auto-save';
 
 interface Props {
   doc: MeetingDocument;
   canEdit: boolean;
-  /** GOOGLE_DOC の URL 保存（親で PATCH）。 */
-  onSaveGoogleUrl: (url: string) => void;
+  /** GOOGLE_DOC の URL 保存（親で PATCH。失敗したら reject する）。 */
+  onSaveGoogleUrl: (url: string) => Promise<void>;
   /** 選択中の Google タブ（Docs の tabId / Sheets の gid。URL の ?gtab= と同期）。 */
   gtab?: string | null;
   /** タブバー/サイドメニューからのタブ切替（親で URL の ?gtab= を書き換える）。 */
@@ -327,34 +329,18 @@ const GOOGLE_URL_RE = /^https?:\/\/(docs|drive)\.google\.com\//;
 
 function GoogleDocPane({ doc, canEdit, onSaveGoogleUrl, gtab, onSelectTab }: Props) {
   const saved = doc.googleDocUrl ?? '';
+  // ドキュメントを切り替えると、親の key でこのペインごと作り直される（draft は残留しない）。
   const [draft, setDraft] = useState(saved);
-  const [status, setStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
-  // 直近に保存依頼した値（多重保存の抑止）。
-  const lastSentRef = useRef(saved);
+  const next = draft.trim();
 
-  // ドキュメント切替時は入力を同期しなおす（draft 残留を防ぐ）。
-  useEffect(() => {
-    setDraft(doc.googleDocUrl ?? '');
-    lastSentRef.current = doc.googleDocUrl ?? '';
-    setStatus('idle');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc.id]);
-
-  // 自動保存（更新式）: 入力が止まって 800ms 後に PATCH。手動「保存」ボタンは廃止。
-  useEffect(() => {
-    if (!canEdit) return;
-    const next = draft.trim();
-    if (next === lastSentRef.current) return;
-    // 打鍵途中の不正URLでは保存しない（空 or 妥当な Google URL のみ）。
-    if (next !== '' && !GOOGLE_URL_RE.test(next)) return;
-    setStatus('saving');
-    const t = setTimeout(() => {
-      lastSentRef.current = next;
-      onSaveGoogleUrl(next);
-      setStatus('saved');
-    }, 800);
-    return () => clearTimeout(t);
-  }, [draft, canEdit, onSaveGoogleUrl]);
+  // 自動保存（更新式）。手動「保存」ボタンは廃止。
+  // 打鍵途中の不正URLでは保存しない（空 or 妥当な Google URL のみ）。
+  const { status, retry } = useAutoSave({
+    value: next,
+    saved,
+    canSave: canEdit && (next === '' || GOOGLE_URL_RE.test(next)),
+    onSave: onSaveGoogleUrl,
+  });
 
   const url = saved.trim();
   const isValid = GOOGLE_URL_RE.test(url);
@@ -363,6 +349,11 @@ function GoogleDocPane({ doc, canEdit, onSaveGoogleUrl, gtab, onSelectTab }: Pro
   // Google 側のタブ構成（Docsのタブ / Sheetsのシート）。一覧のキャッシュを初期値に、
   // 表示時に自動で再取得して最新化する（タブバーとサイドメニューの元データ）。
   const [tabsInfo, setTabsInfo] = useState<GoogleTabs | null>(doc.googleTabs ?? null);
+  // URL を変えると、サーバー側で前のファイルのタブ構成は消える。画面にも残さない。
+  useEffect(() => {
+    setTabsInfo(doc.googleTabs ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url]);
   const [tabsRefreshing, setTabsRefreshing] = useState(false);
   // 同一 doc+URL での多重取得を防ぐ（drive 状態の再セット等で effect が再発火するため）。
   const tabsRefreshedKeyRef = useRef<string | null>(null);
@@ -425,15 +416,29 @@ function GoogleDocPane({ doc, canEdit, onSaveGoogleUrl, gtab, onSelectTab }: Pro
     void loadDrive();
   }, [loadDrive]);
 
-  // 表示時（および保存URLの変更時）にタブ構成を自動更新（Drive 連携済みのときだけ）。
+  // 接続していなくても、サービスアカウントが使えれば本文とタブを読める
+  const [hasServiceAccount, setHasServiceAccount] = useState(false);
+  useEffect(() => {
+    let active = true;
+    listGoogleShareAccounts(doc.projectId).then(
+      (accounts) => active && setHasServiceAccount(accounts.some((a) => a.kind === 'SERVICE_ACCOUNT')),
+      () => undefined,
+    );
+    return () => {
+      active = false;
+    };
+  }, [doc.projectId]);
+  const canReadGoogle = !!drive?.connected || hasServiceAccount;
+
+  // 表示時（および保存URLの変更時）にタブ構成を自動更新（Google から読めるときだけ）。
   // URL 変更時はサーバー側でキャッシュがクリアされるため、ここで取り直して即反映する。
   useEffect(() => {
-    if (!isValid || !drive?.connected) return;
+    if (!isValid || !canReadGoogle) return;
     const key = `${doc.id}:${url}`;
     if (tabsRefreshedKeyRef.current === key) return;
     tabsRefreshedKeyRef.current = key;
     void refreshTabs();
-  }, [isValid, drive?.connected, doc.id, url, refreshTabs]);
+  }, [isValid, canReadGoogle, doc.id, url, refreshTabs]);
 
   // タブバーの表示順（Google 側の並び順）。
   const sortedTabs = useMemo(
@@ -497,6 +502,16 @@ function GoogleDocPane({ doc, canEdit, onSaveGoogleUrl, gtab, onSelectTab }: Pro
                 <Check className="h-3.5 w-3.5" />
                 自動保存
               </span>
+            ) : status === 'error' ? (
+              <button
+                type="button"
+                onClick={retry}
+                className="inline-flex items-center gap-1 text-red-600 hover:underline"
+                title="保存できませんでした。クリックでもう一度保存します"
+              >
+                <AlertCircle className="h-3.5 w-3.5" />
+                再保存する
+              </button>
             ) : (
               <span className="text-gray-300">自動保存</span>
             )}
@@ -508,7 +523,7 @@ function GoogleDocPane({ doc, canEdit, onSaveGoogleUrl, gtab, onSelectTab }: Pro
             variant="outline"
             onClick={handleFetch}
             disabled={fetching}
-            title="Google本文を取得してアプリのDBにも保存します（要 Drive 連携）"
+            title="Google本文を取得してアプリのDBにも保存します"
           >
             {fetching ? (
               <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />

@@ -90,6 +90,8 @@ describe('KnowledgeFolderWorkspace', () => {
     fireEvent.dragStart(row, { dataTransfer: transfer })
     fireEvent.drop(screen.getByTestId('folder-drop-desktop-f2'), { dataTransfer: transfer })
     await waitFor(() => expect(knowledgeLibraryApi.addFolderItems).toHaveBeenCalledWith('p1', 'f2', [{ itemType: 'RAG', itemId: 'r1' }]))
+    // 子フォルダ（f2）に落としたものが、親フォルダ（f1）にも入ってはいけない
+    expect(knowledgeLibraryApi.addFolderItems).toHaveBeenCalledTimes(1)
   })
 
   it('assigns multiple selected items to multiple folders with the keyboard-accessible path', async () => {
