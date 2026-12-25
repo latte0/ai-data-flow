@@ -17,7 +17,8 @@ def add(buf, at, x, gain=1.0, pan=0.5):
     x = x[: n - i]; buf[i:i + len(x), 0] += gain * np.cos(pan * np.pi / 2) * 1.41 * x; buf[i:i + len(x), 1] += gain * np.sin(pan * np.pi / 2) * 1.41 * x
 
 start = S['s3']['start'] + 2.0      # 情報がまとまる瞬間から、拍が入る
-end = S['s11']['start']
+end = S['s11']['start']            # 「〜人に」で拍を止め、締めの言葉でもう一度鳴らす
+last = S['s12']['start'] + .5
 pad, pulse, low, fx = (np.zeros((n, 2)) for _ in range(4))
 
 # 和音: Dm9 – B♭maj7 – F – C（A=0 からの半音）。前半は1つの和音で待つ
@@ -57,8 +58,14 @@ def rise(at, d, gain):
     x = filt(x, [700, 5200], 'band') * e; i = int((at - d) * SR)
     if i >= 0: add(fx, at - d, x, gain, .5)
 rise(start, 2.4, .5); boom(start, 1.25)
-for s in ('s4', 's5', 's6', 's7', 's8', 's9', 's10'): rise(S[s]['start'], .8, .2); boom(S[s]['start'], .38)
-rise(end + .6, 2.6, .5); boom(end + .6, 1.3)
+for s in ('s4', 's5', 's6', 's7', 's8', 's9', 's10', 's11'): rise(S[s]['start'], .8, .2); boom(S[s]['start'], .38)
+rise(last, 2.6, .5); boom(last, 1.3)
+# 困りごとの間は、時計のような音と低い打音だけで落ち着かなくさせ、Brain Pro の直前で止める
+for s in ('q2', 'q3', 'q4'): boom(S[s]['start'], .55)
+q = S['q2']['start']
+while q < S['s3']['start'] - .1:
+    h = np.arange(int(.04 * SR)) / SR; add(fx, q, filt(rng.standard_normal(len(h)), [2600, 6200], 'band') * np.exp(-h * 150), .34 if round((q - S['q2']['start']) / beat) % 2 else .2, .42)
+    q += beat
 q = start
 while q < end - .2:                              # 拍
     tt = np.arange(int(.3 * SR)) / SR; add(low, q, np.sin(2 * np.pi * np.cumsum(46 + 90 * np.exp(-tt * 42)) / SR) * np.exp(-tt * 13), .85)

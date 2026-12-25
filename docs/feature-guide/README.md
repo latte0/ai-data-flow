@@ -64,6 +64,8 @@ vercel env run -e production -- node ../docs/feature-guide/lib/publish.mjs
 - 機能の説明・手順・動画の台本: `features/*.mjs`（1機能が1項目。`steps` がスライド、`video` が動画）
 - 見た目: スライドは `lib/slide.mjs`、動画の字幕と題字は `lib/studio.html`
 - コンセプト動画: 文章は `concept/script.json`、絵は `concept/scene.html`・`scene.css`・`scene.js`
+  （締めの日本の形は `python3 concept/japan.py` で作った `japan.js`）
+- ナレーションの間: 文と文の間は `lib/video.mjs` の `GAP`、文の途中で止まる長さは `lib/tts.mjs` の `PAUSE`・`BREATH`
 - パンフレット: 文章は `pamphlet/build.mjs`、見た目は `pamphlet/booklet.css`
 
 音楽は `concept/mix.py` の中で合成していて、外部の音源は使っていません。

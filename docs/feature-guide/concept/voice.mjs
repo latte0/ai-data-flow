@@ -10,16 +10,17 @@ const here = dirname(fileURLToPath(import.meta.url))
 const script = JSON.parse(readFileSync(join(here, 'script.json'), 'utf8'))
 const work = join(WORK, 'concept')
 mkdirSync(work, { recursive: true })
-const { mp3, segments, charged } = await narrate('concept', script.scenes.map((scene) => scene.text))
+const { audio, segments, charged } = await narrate('concept', script.scenes.map((scene) => scene.text))
 
+const LEAD = 0.05 // 声の前に残す余裕（秒）
 let at = 0
 const scenes = script.scenes.map((scene, index) => {
-  const { start, end } = segments[index]
-  const lead = scene.lead ?? script.lead
+  const { voiceStart, voiceEnd } = segments[index]
   const from = at
-  const voice = from + lead
-  at = Math.round((voice + (end - start) + (scene.tail ?? script.tail)) * script.fps) / script.fps
-  return { id: scene.id, start: from, voice, voiceEnd: voice + end - start, end: at, cut: [start, end] }
+  const voice = from + (scene.lead ?? script.lead)
+  const spoken = voice + voiceEnd - voiceStart
+  at = Math.round((spoken + (scene.tail ?? script.tail)) * script.fps) / script.fps
+  return { id: scene.id, start: from, voice, voiceEnd: spoken, end: at, cut: [Math.max(0, voiceStart - LEAD), voiceEnd + 0.15] }
 })
 const timings = { fps: script.fps, total: at, scenes }
 writeFileSync(join(work, 'timings.js'), `window.TIMINGS = ${JSON.stringify(timings)}\n`)
@@ -27,10 +28,11 @@ writeFileSync(join(work, 'timings.json'), JSON.stringify(timings, null, 1))
 
 // 1本の音声を場面ごとに切り、時刻どおりに並べ直す
 const parts = scenes.map((scene, i) => {
-  const delay = Math.round(scene.voice * 1000)
-  return `[0:a]atrim=${Math.max(0, scene.cut[0] - 0.05).toFixed(3)}:${(scene.cut[1] + 0.2).toFixed(3)},asetpts=PTS-STARTPTS,afade=t=in:d=0.02,adelay=${delay}|${delay}[a${i}]`
+  const [from, to] = scene.cut
+  const delay = Math.round((scene.voice - LEAD) * 1000)
+  return `[0:a]atrim=${from.toFixed(3)}:${to.toFixed(3)},asetpts=PTS-STARTPTS,afade=t=in:d=0.02,afade=t=out:st=${(to - from - 0.05).toFixed(3)}:d=0.05,adelay=${delay}|${delay}[a${i}]`
 })
-execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', mp3, '-filter_complex',
+execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', audio, '-filter_complex',
   `${parts.join(';')};${scenes.map((_, i) => `[a${i}]`).join('')}amix=inputs=${scenes.length}:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11,apad[a]`,
   '-map', '[a]', '-t', String(at), '-ar', '48000', '-ac', '1', join(work, 'voice.wav')])
 

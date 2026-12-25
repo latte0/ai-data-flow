@@ -7,7 +7,9 @@ import { OUT, WORK, sleep } from './common.mjs'
 const run = promisify(execFile)
 const FFMPEG = process.env.GUIDE_FFMPEG ?? '/opt/homebrew/bin/ffmpeg'
 const FPS = 30
-const GAP = 0.45 // 文と文の間（秒）
+const GAP = 0.85 // 文と文の間（秒）
+const LEAD = 0.05 // 声の前に残す無音（秒）
+const TAIL = 0.15 // 声の後に残す無音（秒）
 
 /**
  * 原稿の各文に操作を合わせて録画し、音声・字幕つきの MP4 にする。
@@ -21,7 +23,7 @@ export async function recordVideo(stage, id, steps, narration) {
   const cues = []
   for (const [index, step] of steps.entries()) {
     const segment = narration.segments[index]
-    const length = segment.end - segment.start
+    const length = segment.voiceEnd - segment.voiceStart
     await stage.caption(step.text)
     const at = now()
     if (step.do) await step.do(stage)
@@ -34,7 +36,7 @@ export async function recordVideo(stage, id, steps, narration) {
   await sleep(900)
   const total = now()
   await recorder.stop()
-  await mux(raw, id, cues, narration.mp3, total)
+  await mux(raw, id, cues, narration.audio, total)
   writeSubtitles(id, cues)
   return { total, cues }
 }
@@ -78,18 +80,18 @@ async function startRecorder(page, path) {
   }
 }
 
-async function mux(raw, id, cues, mp3, total) {
+async function mux(raw, id, cues, audio, total) {
   // 音声1本を文ごとに切り、録画で実際に始まった時刻へ置き直す
   const parts = cues.map((cue, index) => {
-    const start = Math.max(0, cue.start - 0.04).toFixed(3)
-    const end = (cue.start + cue.length + 0.18).toFixed(3)
+    const start = Math.max(0, cue.voiceStart - LEAD)
+    const end = cue.voiceEnd + TAIL
     const delay = Math.round(cue.at * 1000)
-    return `[1:a]atrim=${start}:${end},asetpts=PTS-STARTPTS,afade=t=in:d=0.02,adelay=${delay}|${delay}[a${index}]`
+    return `[1:a]atrim=${start.toFixed(3)}:${end.toFixed(3)},asetpts=PTS-STARTPTS,afade=t=in:d=0.02,afade=t=out:st=${(end - start - 0.05).toFixed(3)}:d=0.05,adelay=${delay}|${delay}[a${index}]`
   })
   const mix = `${cues.map((_, index) => `[a${index}]`).join('')}amix=inputs=${cues.length}:normalize=0:dropout_transition=0,loudnorm=I=-16:TP=-1.5:LRA=11,apad[a]`
   const target = join(OUT, 'videos', `${id}.mp4`)
   await run(FFMPEG, [
-    '-y', '-loglevel', 'error', '-i', raw, '-i', mp3,
+    '-y', '-loglevel', 'error', '-i', raw, '-i', audio,
     '-filter_complex', `${parts.join(';')};${mix}`,
     '-map', '0:v', '-map', '[a]', '-t', total.toFixed(3),
     '-c:v', 'libx264', '-preset', 'medium', '-crf', '21', '-pix_fmt', 'yuv420p', '-r', String(FPS),

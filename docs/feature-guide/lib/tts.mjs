@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -11,13 +12,14 @@ const VOICE = process.env.GUIDE_TTS_VOICE ?? 'T7yYq3WpB94yAuOXraRi'
  * 動画1本ぶんの原稿をまとめて音声にし、手順ごとの開始・終了時刻を返す。
  * 短い文を1つずつ送ると声の調子が揺れるため、1本は1回で合成する。
  * 原稿と声が同じなら前回の結果を使う（再課金しない）。
+ * audio は文の途中の長い間を詰めた音声、voiceStart・voiceEnd はその中で実際に声が鳴っている範囲。
  */
 export async function narrate(id, texts) {
   const spoken = texts.map((text) => toSpeech(text))
   const hash = createHash('sha1').update(JSON.stringify([MODEL, VOICE, spoken])).digest('hex').slice(0, 10)
   const mp3 = join(WORK, 'audio', `${id}.${hash}.mp3`)
   const meta = join(WORK, 'audio', `${id}.${hash}.json`)
-  if (existsSync(mp3) && existsSync(meta)) return { mp3, segments: JSON.parse(readFileSync(meta, 'utf8')) }
+  if (existsSync(mp3) && existsSync(meta)) return tighten(mp3, withVoiceRange(mp3, JSON.parse(readFileSync(meta, 'utf8'))), texts)
 
   const key = process.env.ELEVENLABS_API_KEY
   if (!key) throw new Error('ELEVENLABS_API_KEY が必要です')
@@ -33,12 +35,111 @@ export async function narrate(id, texts) {
     // まれに同じ言葉を繰り返したり、止まったりする。1文が不自然に長ければ録り直す
     const slow = segments.findIndex(({ start, end }, index) => end - start > spoken[index].length * 0.3 + 1.6)
     if (slow < 0) break
-    if (take >= 4) throw new Error(`${id}: 読み上げが不自然に長いままです「${texts[slow]}」`)
+    if (take >= 3) throw new Error(`${id}: 読み上げが不自然に長いままです「${texts[slow]}」`)
     console.log(`${id}: 録り直します（${(segments[slow].end - segments[slow].start).toFixed(1)}秒「${texts[slow]}」）`)
   }
   writeFileSync(mp3, Buffer.from(audio, 'base64'))
   writeFileSync(meta, JSON.stringify(segments))
-  return { mp3, segments, charged }
+  return { ...tighten(mp3, withVoiceRange(mp3, segments), texts), charged }
+}
+
+const RATE = 16000
+
+const decode = (file, rate) => {
+  const pcm = execFileSync(process.env.GUIDE_FFMPEG ?? 'ffmpeg', ['-v', 'error', '-i', file, '-ac', '1', '-ar', String(rate), '-f', 's16le', '-'], { maxBuffer: 1 << 28 })
+  return new Int16Array(pcm.buffer, pcm.byteOffset, pcm.length >> 1)
+}
+
+/** 10ミリ秒ごとに、声が鳴っているか（約 -45dB より大きいか）と、途切れている範囲を返す。 */
+function listen(samples, rate) {
+  const step = rate / 100
+  const loud = Array.from({ length: Math.floor(samples.length / step) }, (_, frame) => {
+    let sum = 0
+    for (let i = frame * step; i < (frame + 1) * step; i += 1) sum += samples[i] ** 2
+    return Math.sqrt(sum / step) > 180
+  })
+  const silences = []
+  for (let frame = 0, open = -1; frame <= loud.length; frame += 1) {
+    const quiet = frame < loud.length && !loud[frame]
+    if (quiet && open < 0) open = frame
+    if (!quiet && open >= 0) {
+      silences.push({ from: open, to: frame })
+      open = -1
+    }
+  }
+  return { loud, silences }
+}
+
+/**
+ * 文ごとに、声が鳴り始める時刻と鳴り終わる時刻を足す。
+ * ElevenLabs の時刻は、文の終わりが次の文の始まりと同じになる（間の無音が前の文に入る）。
+ * 時刻そのものが少しずれることもある。そのまま余裕を足して切ると、文末が欠けたり、
+ * 次の文の出だしが混ざったりして、つっかえて聞こえるため、音の途切れから求める。
+ */
+export function withVoiceRange(mp3, segments) {
+  const { loud, silences } = listen(decode(mp3, RATE), RATE)
+  const seconds = (frame) => frame / 100
+  const frameAt = (time) => Math.max(0, Math.min(loud.length, Math.round(time * 100)))
+  // 時刻データは 0.4 秒ほどずれることがある。文の境目の無音は長い（約1秒）ので、時刻にいちばん近い長い無音を選ぶ
+  const gaps = segments.slice(1).map(({ start }) => {
+    const at = frameAt(start)
+    const distance = ({ from, to }) => Math.max(from - at, at - to, 0)
+    const near = (least) => silences.filter((gap) => gap.to - gap.from >= least && distance(gap) <= 90).sort((a, b) => distance(a) - distance(b))[0]
+    const gap = near(70) ?? near(30)
+    if (!gap) throw new Error(`${mp3}: ${start.toFixed(2)}秒の近くに、文の切れ目の無音がありません`)
+    return gap
+  })
+  if (gaps.some((gap, index) => index > 0 && gap.from <= gaps[index - 1].from)) throw new Error(`${mp3}: 文の切れ目が重なりました`)
+  const first = loud.indexOf(true)
+  const last = loud.lastIndexOf(true) + 1
+  return segments.map((segment, index) => ({
+    ...segment,
+    voiceStart: seconds(index === 0 ? first : gaps[index - 1].to),
+    voiceEnd: seconds(index === segments.length - 1 ? last : gaps[index].from),
+  }))
+}
+
+const PAUSE = 40 // 読点・句点で止まる長さの上限（10ミリ秒単位）
+const BREATH = 12 // それ以外で止まる長さの上限
+
+/**
+ * 文の途中の長い間を詰める。かぎかっこの前後などで 0.3 秒ほど止まり、ぶつ切りに聞こえるため。
+ * 読点・句点の数だけ長い間を残し、ほかは短くする。文と文の間は変えない（動画の側で決める）。
+ */
+export function tighten(mp3, segments, texts) {
+  const rate = 44100
+  const samples = decode(mp3, rate)
+  const { silences } = listen(samples, rate)
+  const cuts = segments.flatMap(({ voiceStart, voiceEnd }, index) => {
+    const marks = (texts[index].replace(/[。、]$/, '').match(/[、。：]/g) ?? []).length
+    return silences
+      .filter(({ from, to }) => from > voiceStart * 100 + 2 && to < voiceEnd * 100 - 2 && to - from > BREATH)
+      .sort((a, b) => b.to - b.from - (a.to - a.from))
+      .map(({ from, to }, order) => {
+        const drop = Math.max(0, to - from - (order < marks ? PAUSE : BREATH))
+        const middle = from + Math.floor((to - from - drop) / 2)
+        return { from: middle, to: middle + drop }
+      })
+      .filter(({ from, to }) => to > from)
+  }).sort((a, b) => a.from - b.from)
+
+  const file = mp3.replace(/\.mp3$/, '.wav')
+  const step = rate / 100
+  const kept = []
+  let at = 0
+  for (const cut of cuts) {
+    kept.push(samples.subarray(at, cut.from * step))
+    at = cut.to * step
+  }
+  kept.push(samples.subarray(at))
+  const pcm = Buffer.concat(kept.map((part) => Buffer.from(part.buffer, part.byteOffset, part.byteLength)))
+  execFileSync(process.env.GUIDE_FFMPEG ?? 'ffmpeg', ['-y', '-v', 'error', '-f', 's16le', '-ar', String(rate), '-ac', '1', '-i', '-', file], { input: pcm })
+
+  const moved = (time) => time - cuts.reduce((sum, { from, to }) => sum + Math.max(0, Math.min(time * 100, to) - from), 0) / 100
+  return {
+    audio: file,
+    segments: segments.map((segment) => Object.fromEntries(Object.entries(segment).map(([key, time]) => [key, moved(time)]))),
+  }
 }
 
 async function request(key, text) {
