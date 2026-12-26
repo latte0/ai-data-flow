@@ -20,7 +20,8 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { KeyRound, LayoutGrid, Loader2, Maximize2, Minus, Plus, Table2 } from 'lucide-react';
+import { KeyRound, LayoutGrid, Loader2, Minus, Plus, Scan, Table2 } from 'lucide-react';
+import { FULL_SCREEN_CLASS, FullScreenButton, useFullScreen } from '@/components/ui/full-screen';
 import type { ErGraphDto, ErTableDto } from '@/lib/data-objects';
 import { CARDINALITY_STYLES } from '../../object-map/_components/object-map-shared';
 import {
@@ -184,6 +185,7 @@ export function ErCanvas({
       k,
     });
   }, [objectHulls, unassignedHull, tableRects]);
+  const fullScreen = useFullScreen(fitView);
 
   // 初回のみ全体フィット
   const didFitRef = useRef(false);
@@ -291,7 +293,10 @@ export function ErCanvas({
   // ===== 描画 =====
 
   return (
-    <div ref={containerRef} className="relative h-full w-full select-none overflow-hidden bg-gray-50">
+    <div
+      ref={containerRef}
+      className={`select-none overflow-hidden ${fullScreen.on ? FULL_SCREEN_CLASS : 'relative h-full w-full bg-gray-50'}`}
+    >
       <svg
         className="h-full w-full cursor-grab touch-none active:cursor-grabbing"
         onPointerDown={handleBackgroundPointerDown}
@@ -609,8 +614,9 @@ export function ErCanvas({
           className="rounded-md border border-gray-200 p-1 text-gray-600 hover:bg-gray-50"
           title="全体表示"
         >
-          <Maximize2 className="h-3.5 w-3.5" />
+          <Scan className="h-3.5 w-3.5" />
         </button>
+        <FullScreenButton {...fullScreen} className="h-7 px-2 text-xs" />
       </div>
 
       {/* 凡例＋保存状態 */}

@@ -1,0 +1,142 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { CheckCircle2, ChevronDown, Loader2, Plus } from 'lucide-react';
+import { createRisk, listRiskSigns, type Risk, type RiskSign } from '@/lib/risks';
+import { signToInput } from '@/lib/risk-view';
+
+/** 自動の点検。開くたびに記録を見直し、気になる所と最初の一歩を並べる（AI は使わない）。 */
+export function RiskSignsPanel({
+  projectId,
+  risks,
+  canEdit,
+  onRegistered,
+  onOpen,
+}: {
+  projectId: string;
+  /** 変わるたびに点検し直す */
+  risks: readonly Risk[];
+  canEdit: boolean;
+  onRegistered: () => Promise<void>;
+  onOpen: (riskId: string) => void;
+}) {
+  const [signs, setSigns] = useState<RiskSign[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    listRiskSigns(projectId)
+      .then((next) => {
+        if (cancelled) return;
+        setSigns(next);
+        setError(null);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : '自動の点検に失敗しました。');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, risks]);
+
+  const register = async (sign: RiskSign) => {
+    setBusy(sign.key);
+    setError(null);
+    try {
+      await createRisk(projectId, signToInput(sign, risks.length));
+      await onRegistered();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '登録に失敗しました。');
+    }
+    setBusy(null);
+  };
+
+  return (
+    <section aria-label="自動の点検" className="rounded-lg border border-gray-200 bg-white p-4">
+      <h2 className="text-sm font-semibold text-[#050f3e]">
+        自動の点検
+        {!!signs?.length && <span className="ml-2 text-xs font-normal text-gray-500">{signs.length}つ見つかりました</span>}
+      </h2>
+      <p className="mt-0.5 text-xs leading-5 text-gray-500">
+        開くたびに、確認事項・タスク・決定・画面などの記録を自動で見て、気になる所を並べます。片づくと消えます。
+      </p>
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-red-700">
+          {error}
+        </p>
+      )}
+      {!signs && !error && (
+        <p className="mt-3 flex items-center gap-2 text-sm text-gray-500">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          点検しています
+        </p>
+      )}
+      {signs?.length === 0 && (
+        <p className="mt-3 flex items-center gap-2 text-sm text-emerald-700">
+          <CheckCircle2 className="h-4 w-4" />
+          いまの記録に、気になる所はありません。
+        </p>
+      )}
+      <ul className="mt-3 space-y-1.5">
+        {signs?.map((sign) => (
+          <li key={sign.key}>
+            <details className="group rounded-md border border-gray-200">
+              <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm hover:bg-gray-50 [&::-webkit-details-marker]:hidden">
+                <ChevronDown className="h-4 w-4 shrink-0 -rotate-90 text-gray-400 transition-transform group-open:rotate-0" />
+                <span className="flex-1 text-gray-800">{sign.title}</span>
+                {sign.registeredRiskId && (
+                  <span className="whitespace-nowrap rounded-full bg-emerald-50 px-2 py-0.5 text-xs text-emerald-800">登録済み</span>
+                )}
+                {sign.count > 0 && <span className="font-bold tabular-nums text-gray-900">{sign.count}件</span>}
+              </summary>
+              <div className="space-y-3 border-t border-gray-100 px-4 py-3 text-sm">
+                {sign.items.length > 0 && (
+                  <ul className="list-disc space-y-1 pl-5 text-gray-700 marker:text-gray-300">
+                    {sign.items.map((item, i) => (
+                      <li key={i}>
+                        <Link href={`/dashboard/projects/${projectId}/${item.path}`} className="text-blue-700 hover:underline">
+                          {item.text}
+                        </Link>
+                      </li>
+                    ))}
+                    {sign.count > sign.items.length && (
+                      <li className="list-none text-xs text-gray-500">ほか{sign.count - sign.items.length}件</li>
+                    )}
+                  </ul>
+                )}
+                <p className="rounded-md bg-blue-50 px-3 py-2 leading-6 text-gray-800">
+                  <span className="mr-2 text-xs font-semibold text-blue-800">最初の一歩</span>
+                  {sign.firstStep}
+                </p>
+                {sign.registeredRiskId ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpen(sign.registeredRiskId!)}
+                    className="text-sm font-medium text-blue-700 hover:underline"
+                  >
+                    登録したリスクを開く
+                  </button>
+                ) : (
+                  canEdit && (
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() => void register(sign)}
+                      title={sign.risk.event ?? undefined}
+                      className="inline-flex items-center gap-1 rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                    >
+                      {busy === sign.key ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                      リスクに登録
+                    </button>
+                  )
+                )}
+              </div>
+            </details>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}

@@ -35,10 +35,12 @@ function isEmpty(v: string | number | null | undefined): boolean {
 
 export function useTableSort<T>(
   items: T[],
-  accessors: Record<string, (item: T) => string | number | null | undefined>
+  accessors: Record<string, (item: T) => string | number | null | undefined>,
+  /** 開いたときの並び（省略すると手動順） */
+  initial?: { key: string; dir: TableSortDir },
 ): UseTableSortResult<T> {
-  const [sortKey, setSortKey] = useState<string | null>(null);
-  const [sortDir, setSortDir] = useState<TableSortDir>('asc');
+  const [sortKey, setSortKey] = useState<string | null>(initial?.key ?? null);
+  const [sortDir, setSortDir] = useState<TableSortDir>(initial?.dir ?? 'asc');
 
   const toggleSort = (key: string) => {
     if (sortKey !== key) {

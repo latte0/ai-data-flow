@@ -11,8 +11,6 @@ vi.mock('@/lib/pmbok', () => ({
 vi.mock('@/lib/stakeholders', async (original) => ({
   ...(await original<typeof stakeholders>()),
   listStakeholders: vi.fn(),
-  createStakeholder: vi.fn(),
-  updateStakeholder: vi.fn(),
 }));
 
 const person = { id: 's1', projectId: 'p1', name: '田中', role: null, influence: null } as stakeholders.Stakeholder;
@@ -26,7 +24,6 @@ beforeEach(() => {
     return saved;
   });
   vi.mocked(stakeholders.listStakeholders).mockResolvedValue([person]);
-  vi.mocked(stakeholders.updateStakeholder).mockImplementation(async (_id, patch) => ({ ...person, ...patch }) as stakeholders.Stakeholder);
 });
 afterEach(() => vi.clearAllMocks());
 
@@ -107,14 +104,79 @@ describe('useBackgroundData', () => {
     ]);
   });
 
-  it('行を消したら、その行の保存待ちの入力は送らない（消した行が戻らない）', async () => {
+  it('まとめの文章を直しても、保存待ちの小項目の入力は消えない', async () => {
     const r = await setup();
     vi.mocked(charterApi.upsert).mockRejectedValueOnce(new Error('失敗'));
-    act(() => r.current.saveCharter('goals:g1:goal', { details: { purpose: { goals: [{ id: 'g1', goal: 'x' }] } } }));
+    act(() => r.current.saveCharter('background:trigger', { details: { background: { trigger: '小項目' } } }));
     await waitFor(() => expect(r.current.saving).toBe(false));
-    act(() => r.current.saveCharter('goals:g1', { details: { purpose: { goals: [{ id: 'g1', deleted: true }] } } }));
+    act(() => r.current.saveCharter('background', { background: 'まとめ' }));
     await waitFor(() => expect(r.current.unsavedCount).toBe(0));
-    expect(normalizeDetails(saved.details).purpose.goals).toEqual([]);
+    expect(saved.background).toBe('まとめ');
+    expect(normalizeDetails(saved.details).background.trigger).toBe('小項目');
+  });
+
+  describe('表', () => {
+    const goals = () => normalizeDetails(saved.details).purpose.goals;
+
+    it('何行まとめて変えても、1回で送る', async () => {
+      const r = await setup();
+      act(() =>
+        r.current.saveRows('goals', [
+          { id: 'g1', goal: 'A', due: '1月' },
+          { id: 'g2', goal: 'B' },
+        ]),
+      );
+      await waitFor(() => expect(r.current.saving).toBe(false));
+      expect(vi.mocked(charterApi.upsert).mock.calls.map((c) => c[1])).toEqual([
+        { details: { purpose: { goals: [{ id: 'g1', goal: 'A', due: '1月' }, { id: 'g2', goal: 'B' }] } } },
+      ]);
+      act(() => r.current.saveRows('criteria', [{ id: 'c1', judge: '', judgeIds: ['s1'] }]));
+      await waitFor(() => expect(r.current.saving).toBe(false));
+      expect(normalizeDetails(saved.details).success.criteria[0].judgeIds).toEqual(['s1']);
+    });
+
+    it('まとめて貼った保存に失敗しても、あとから直したセルを古い値で上書きしない', async () => {
+      const r = await setup();
+      vi.mocked(charterApi.upsert).mockRejectedValueOnce(new Error('失敗'));
+      act(() => r.current.saveRows('goals', [{ id: 'g1', goal: '古い', due: '1月' }]));
+      await waitFor(() => expect(r.current.saving).toBe(false));
+      expect(r.current.unsavedCount).toBe(2);
+      act(() => r.current.saveRows('goals', [{ id: 'g1', goal: '新しい' }]));
+      await waitFor(() => expect(r.current.unsavedCount).toBe(0));
+      expect(goals()).toMatchObject([{ id: 'g1', goal: '新しい', due: '1月' }]);
+    });
+
+    it('行を消したら、その行の保存待ちの入力は送らない（消した行が戻らない）', async () => {
+      const r = await setup();
+      vi.mocked(charterApi.upsert).mockRejectedValueOnce(new Error('失敗'));
+      act(() => r.current.saveRows('goals', [{ id: 'g1', goal: 'x' }]));
+      await waitFor(() => expect(r.current.saving).toBe(false));
+      act(() => r.current.deleteRows('goals', ['g1']));
+      await waitFor(() => expect(r.current.unsavedCount).toBe(0));
+      expect(goals()).toEqual([]);
+    });
+
+    it('何行消しても、1回で送る', async () => {
+      const r = await setup();
+      act(() => r.current.saveRows('goals', [{ id: 'g1', goal: 'A' }, { id: 'g2', goal: 'B' }, { id: 'g3', goal: 'C' }]));
+      await waitFor(() => expect(r.current.saving).toBe(false));
+      act(() => r.current.deleteRows('goals', ['g1', 'g3']));
+      await waitFor(() => expect(r.current.saving).toBe(false));
+      expect(charterApi.upsert).toHaveBeenCalledTimes(2);
+      expect(goals().map((g) => g.id)).toEqual(['g2']);
+    });
+
+    it('消すのに失敗した行を元に戻したら、あとから消さない', async () => {
+      const r = await setup();
+      act(() => r.current.saveRows('goals', [{ id: 'g1', goal: 'x' }]));
+      await waitFor(() => expect(r.current.saving).toBe(false));
+      vi.mocked(charterApi.upsert).mockRejectedValueOnce(new Error('失敗'));
+      act(() => r.current.deleteRows('goals', ['g1']));
+      await waitFor(() => expect(r.current.saving).toBe(false));
+      act(() => r.current.saveRows('goals', [{ id: 'g1', goal: 'x' }]));
+      await waitFor(() => expect(r.current.unsavedCount).toBe(0));
+      expect(goals()).toMatchObject([{ id: 'g1', goal: 'x' }]);
+    });
   });
 
   it('スポンサーの選択に失敗したら、表示を元に戻して知らせる', async () => {
@@ -126,15 +188,6 @@ describe('useBackgroundData', () => {
     expect(r.current.charter?.sponsorStakeholderId).toBeNull();
     expect(r.current.unsavedCount).toBe(0);
     expect(r.current.error).toBeTruthy();
-  });
-
-  it('ステークホルダーは既存の API で、変えた項目だけを保存する', async () => {
-    const r = await setup();
-    act(() => r.current.saveStakeholder('s1', { role: 'PM' }));
-    await waitFor(() => expect(r.current.saving).toBe(false));
-    expect(stakeholders.updateStakeholder).toHaveBeenCalledWith('s1', { role: 'PM' });
-    expect(charterApi.upsert).not.toHaveBeenCalled();
-    expect(r.current.stakeholders[0].role).toBe('PM');
   });
 
   it('保存できていない入力があるときだけ、ページを閉じる前に確かめる', async () => {

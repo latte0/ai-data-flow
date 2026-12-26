@@ -115,7 +115,19 @@ class CharterCriterionDto extends CharterRowDto {
   @DetailText('確かめ方')
   method?: string | null;
 
-  @DetailText('判定する人')
+  @ApiProperty({
+    description:
+      '判定する人（ステークホルダーの ID）。渡すと並びごと入れ替わる。空の配列か null で外す',
+    required: false,
+    nullable: true,
+    type: [String],
+  })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  judgeIds?: string[] | null;
+
+  @DetailText('判定する人のうち、ステークホルダーに登録していない相手')
   judge?: string | null;
 
   @DetailText('時期')
@@ -420,6 +432,20 @@ export class ProjectCharterController {
         dto.sponsorStakeholderId,
         projectId,
       );
+    }
+
+    const judgeIds = Array.from(
+      new Set((dto.details?.success?.criteria ?? []).flatMap((row) => row.judgeIds ?? [])),
+    );
+    if (judgeIds.length > 0) {
+      const found = await this.prisma.stakeholder.count({
+        where: { projectId, id: { in: judgeIds } },
+      });
+      if (found !== judgeIds.length) {
+        throw new ValidationError(
+          '判定する人に、このプロジェクトに登録されていない人が含まれています',
+        );
+      }
     }
 
     const data: {

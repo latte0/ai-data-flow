@@ -1,10 +1,12 @@
 import {
   charterContextLines,
+  charterPersonIds,
   countCharterBlocks,
   countResourceCells,
   fillEmptyCharterDetails,
   mergeCharterDetails,
   normalizeCharterDetails,
+  replaceCharterPersonIds,
 } from './charter-details';
 
 let seq = 0;
@@ -109,6 +111,51 @@ describe('mergeCharterDetails', () => {
     expect(
       mergeCharterDetails({ background: { trigger: 'x' } }, { background: { trigger: null } }, newId),
     ).toBeNull();
+  });
+});
+
+describe('判定する人（ステークホルダーの id）', () => {
+  const row = (over: object) => ({ success: { criteria: [{ id: 'c1', criterion: 'ミス2件以下', ...over }] } });
+  const first = (details: any) => details.success.criteria[0];
+
+  it('文字の id だけを重ならないように残し、無いときは項目を持たない', () => {
+    expect(first(normalizeCharterDetails(row({ judgeIds: ['s1', 's1', '', 3, 's2'] }))).judgeIds).toEqual(['s1', 's2']);
+    expect(first(normalizeCharterDetails(row({ judgeIds: 'x' })))).not.toHaveProperty('judgeIds');
+    expect(first(normalizeCharterDetails(row({})))).not.toHaveProperty('judgeIds');
+  });
+
+  it('渡したときだけ入れ替わり、空の並びや null で外れる', () => {
+    const now = row({ judgeIds: ['s1'] });
+    const save = (patch: object) => first(mergeCharterDetails(now, { success: { criteria: [{ id: 'c1', ...patch }] } }, () => 'new'));
+    expect(save({ timing: '3月' })).toMatchObject({ judgeIds: ['s1'], timing: '3月' });
+    expect(save({ judgeIds: ['s2', 's3'] }).judgeIds).toEqual(['s2', 's3']);
+    expect(save({ judgeIds: [] })).not.toHaveProperty('judgeIds');
+    expect(save({ judgeIds: null })).not.toHaveProperty('judgeIds');
+  });
+
+  it('新しい行にも付けられ、人だけの行も記入済みと数える', () => {
+    const saved = mergeCharterDetails(null, { success: { criteria: [{ judgeIds: ['s1'] }] } }, () => 'new');
+    expect(first(saved)).toMatchObject({ id: 'new', judgeIds: ['s1'] });
+    expect(countCharterBlocks({ details: saved })).toBe(1);
+  });
+
+  it('使われている id を集め、別の id に置き換え、見つからない人は外す', () => {
+    const details = normalizeCharterDetails({
+      success: { criteria: [{ id: 'c1', judgeIds: ['s1', 's2'] }, { id: 'c2', judgeIds: ['s2'] }, { id: 'c3' }] },
+    });
+    expect(charterPersonIds(details)).toEqual(['s1', 's2']);
+    const rows = replaceCharterPersonIds(details, new Map([['s1', 'n1']]))!.success!.criteria!;
+    expect(rows[0].judgeIds).toEqual(['n1']);
+    expect(rows[1]).not.toHaveProperty('judgeIds');
+    expect(charterPersonIds(null)).toEqual([]);
+  });
+
+  it('AI に渡す文では、登録されている名前と、自由に書いた相手を並べる', () => {
+    const lines = charterContextLines(
+      { details: row({ judgeIds: ['s1', 'gone'], judge: '外部の監査役' }) },
+      new Map([['s1', '田中 誠']]),
+    );
+    expect(lines).toEqual(['成功の判定: ミス2件以下（判定する人: 田中 誠、外部の監査役）']);
   });
 });
 

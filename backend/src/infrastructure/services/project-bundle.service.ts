@@ -19,8 +19,10 @@ import {
 } from './project-bundle-import';
 import {
   CHARTER_DETAILS_JSON_SCHEMA,
+  charterPersonIds,
   fillEmptyCharterDetails,
   normalizeCharterDetails,
+  replaceCharterPersonIds,
 } from '../../domain';
 import {
   KNOWLEDGE_DOCUMENT_RECORD,
@@ -736,6 +738,11 @@ export const SECTIONS: SectionSpec[] = [
           details: {
             normalize: normalizeCharterDetails,
             schema: CHARTER_DETAILS_JSON_SCHEMA,
+            refs: {
+              target: 'stakeholder',
+              collect: charterPersonIds,
+              replace: replaceCharterPersonIds,
+            },
           },
         },
       },

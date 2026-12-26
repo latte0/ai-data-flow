@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
-import { CheckCheck, ListTodo, Loader2, Plus, Trash2, X, Save, FileText, Search } from 'lucide-react';
+import { CheckCheck, ListTodo, Loader2, Plus, Trash2, X, Save, FileText, Search, ShieldAlert } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { GoogleShareGuide } from '@/components/google/GoogleShareGuide';
 import { HowToPanel } from '@/components/ui/how-to-panel';
@@ -17,6 +17,7 @@ import { EditGate } from '@/components/edit-gate';
 import { Card, CardContent } from '@/components/ui/card';
 import { useReadOnly } from '@/components/read-only-context';
 import { MeetingLinesDialog } from '@/components/decisions/meeting-lines-dialog';
+import { RiskSuggestDialog } from '@/components/risks/risk-suggest-dialog';
 import { toDateTimeLocal } from '@/lib/local-date';
 import { splitLines } from '@/lib/meeting-lines';
 import { listMeetings, type Meeting } from '@/lib/stakeholders';
@@ -92,8 +93,12 @@ export default function MeetingOccurrencesPage() {
   const [draft, setDraft] = useState<Draft>(occToDraft(null));
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  // この会議から登録したリスクの件数（登録できたことを知らせる）
+  const [picked, setPicked] = useState<{ id: string; count: number } | null>(null);
+  const editing = occurrences.find((o) => o.id === editId);
+  const saved = editing && occToDraft(editing);
   // 決定事項・ネクストアクションを、決定の記録・タスクに変える画面
-  const [converting, setConverting] = useState<'decision' | 'task' | null>(null);
+  const [converting, setConverting] = useState<'decision' | 'task' | 'risk' | null>(null);
 
   // 会議帯（選択肢）は一度だけ取得。失敗しても一覧は壊さない。
   useEffect(() => {
@@ -460,6 +465,16 @@ export default function MeetingOccurrencesPage() {
                     placeholder="議論の内容・経緯"
                     className="w-full resize-y rounded-md border border-gray-300 px-2.5 py-1.5 text-sm focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                   />
+                  {/* 保存した文を AI が読むので、直している途中は使えない */}
+                  <ConvertButton text={draft.minutes} saved={!!saved && saved.minutes === draft.minutes} onClick={() => setConverting('risk')}>
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                    リスクを拾う
+                  </ConvertButton>
+                  {picked && picked.id === editId && (
+                    <p role="status" className="mt-1 text-xs text-emerald-700">
+                      {picked.count}件を「リスクマネジメント」に登録しました。
+                    </p>
+                  )}
                 </Field>
                 <Field label="決定事項">
                   <textarea
@@ -507,7 +522,15 @@ export default function MeetingOccurrencesPage() {
             </div>
           </div>
         )}
-        {converting && editId && (
+        {converting === 'risk' && editId && (
+          <RiskSuggestDialog
+            projectId={projectId}
+            meeting={{ id: editId, title: draft.title, heldAt: draft.heldAt || null }}
+            onRegistered={(count) => setPicked({ id: editId, count })}
+            onClose={() => setConverting(null)}
+          />
+        )}
+        {converting && converting !== 'risk' && editId && (
           <MeetingLinesDialog
             mode={converting}
             projectId={projectId}

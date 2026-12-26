@@ -442,7 +442,7 @@ const SECTIONS: GuideSection[] = [
     features: [
       {
         name: '背景・目的',
-        description: '背景・目的・成功基準、会社の人・もの・金、関わる人、範囲と予算を1ページにまとめます',
+        description: '背景・目的・成功基準、会社の人・もの・金、範囲と予算を1ページにまとめます',
         icon: ScrollText,
       },
       {

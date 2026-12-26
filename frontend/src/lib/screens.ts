@@ -171,5 +171,14 @@ export const screenApi = {
   },
 }
 
+/** 全画面のビューアに渡す形。画面の URL でまとめる。 */
+export const screenViewerImages = (screen: Pick<ScreenSpec, 'code' | 'name' | 'path' | 'images'>) =>
+  screen.images.map((image) => ({
+    id: image.id,
+    url: image.url,
+    title: `${screen.code} ${screen.name}${image.caption ? `（${image.caption}）` : ''}`,
+    group: screen.path ?? undefined,
+  }))
+
 export const screenHref = (projectId: string, screenId: string) =>
   `/dashboard/projects/${projectId}/screens/${screenId}`

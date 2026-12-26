@@ -47,6 +47,7 @@ describe('serializeSnapshot', () => {
               imageUrl: 'https://example.com/a.png',
               figmaUrl: null,
               hasScreenshot: true,
+              images: [],
             },
           ],
         },

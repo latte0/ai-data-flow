@@ -40,6 +40,8 @@ export class RiskRepositoryImpl implements IRiskRepository {
     contingencyPlan: string | null;
     trigger: string | null;
     lifecycle: string | null;
+    reviewedAt: Date | null;
+    signKey: string | null;
     createdAt: Date;
     updatedAt: Date;
   }): Risk {
@@ -73,6 +75,8 @@ export class RiskRepositoryImpl implements IRiskRepository {
       contingencyPlan: data.contingencyPlan,
       trigger: data.trigger,
       lifecycle: data.lifecycle,
+      reviewedAt: data.reviewedAt,
+      signKey: data.signKey,
       createdAt: data.createdAt,
       updatedAt: data.updatedAt,
     });
@@ -122,6 +126,8 @@ export class RiskRepositoryImpl implements IRiskRepository {
       contingencyPlan: risk.contingencyPlan,
       trigger: risk.trigger,
       lifecycle: risk.lifecycle,
+      reviewedAt: risk.reviewedAt,
+      signKey: risk.signKey,
     };
 
     await this.prisma.risk.upsert({

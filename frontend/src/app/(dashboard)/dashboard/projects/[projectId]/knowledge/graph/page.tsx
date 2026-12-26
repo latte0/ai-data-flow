@@ -29,6 +29,7 @@ import {
   FileText,
   X,
 } from 'lucide-react'
+import { FULL_SCREEN_CLASS, FullScreenButton, useFullScreen } from '@/components/ui/full-screen'
 import { cn } from '@/lib/utils'
 import type {
   KnowledgeNode,
@@ -157,6 +158,7 @@ export default function KnowledgeGraphPage() {
   const [searching, setSearching] = useState(false)
 
   const [fitSignal, setFitSignal] = useState(0)
+  const fullScreen = useFullScreen(() => setFitSignal((n) => n + 1))
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -336,7 +338,7 @@ export default function KnowledgeGraphPage() {
           </span>
         }
         description="取り込んだ文書から抽出したタグ・実体・関係をグラフで可視化します。"
-        help="ノード/文書クリックで詳細。ドラッグで配置を保存。Ctrl+ホイールでズーム、背景ドラッグでパン。"
+        help="ノード/文書クリックで詳細。ドラッグで配置を保存。Ctrl+ホイールでズーム、背景ドラッグでパン。「全画面」で画面いっぱいに広げられます（Esc で解除）。"
         actions={
           <Button variant="outline" size="sm" onClick={load}>
             <RefreshCw className="h-4 w-4 mr-1.5" />
@@ -351,6 +353,8 @@ export default function KnowledgeGraphPage() {
         </div>
       )}
 
+      {/* 全画面では、検索と絞り込みごと広げる */}
+      <div className={fullScreen.on ? `${FULL_SCREEN_CLASS} flex flex-col gap-3 p-3` : 'contents'}>
       {/* ツールバー: 検索＋フィルタ */}
       {!isEmpty && (
         <div className="flex flex-wrap items-center gap-2">
@@ -434,6 +438,7 @@ export default function KnowledgeGraphPage() {
               ))}
             </>
           )}
+          <FullScreenButton {...fullScreen} className="ml-auto" />
         </div>
       )}
 
@@ -506,6 +511,7 @@ export default function KnowledgeGraphPage() {
             )}
           </>
         )}
+      </div>
       </div>
     </div>
   )

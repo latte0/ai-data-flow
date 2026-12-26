@@ -5,7 +5,7 @@
  * brain-pro バックエンド（NestJS, /api 以下の全ルート）を APIキー認証で叩く MCP サーバ。
  * IPLoT 方法論パイプライン（Ph.0〜7 / ASIS・TOBEフロー / イシューツリー / GAP / DFD /
  * データカタログ / タスク / リスク / KPI / 導入状況）を curated ツールとして公開し、
- * 単純な更新・削除は record_*、それ以外の操作は list_capabilities + api_request で行える。
+ * 単純な一覧・作成・更新・削除は record_* で行える。道具にしないルートとその理由は excluded_routes.mjs。
  *
  * 環境変数:
  *   AIDATAFLOW_API_URL  バックエンドのベースURL（既定 http://localhost:5021）
@@ -26,6 +26,8 @@ import * as projects from './tools/projects.mjs';
 import * as projectBundle from './tools/project_bundle.mjs';
 import * as featureIo from './tools/feature_io.mjs';
 import * as flows from './tools/flows.mjs';
+import * as flowSnapshots from './tools/flow_snapshots.mjs';
+import * as diagrams from './tools/diagrams.mjs';
 import * as issuesGaps from './tools/issues_gaps.mjs';
 import * as tobeRequirements from './tools/tobe_requirements.mjs';
 import * as tasks from './tools/tasks.mjs';
@@ -44,6 +46,9 @@ import * as shareLinks from './tools/share_links.mjs';
 import * as dailyDigest from './tools/daily_digest.mjs';
 import * as aiSettings from './tools/ai_settings.mjs';
 import * as inquiries from './tools/inquiries.mjs';
+import * as chatHistory from './tools/chat_history.mjs';
+import * as connections from './tools/connections.mjs';
+import * as files from './tools/files.mjs';
 
 const API_URL = (process.env.AIDATAFLOW_API_URL || 'http://localhost:5021').replace(/\/$/, '');
 const API_KEY = process.env.AIDATAFLOW_API_KEY;
@@ -66,6 +71,8 @@ const modules = [
   projectBundle,
   featureIo,
   flows,
+  flowSnapshots,
+  diagrams,
   issuesGaps,
   tobeRequirements,
   tasks,
@@ -84,6 +91,9 @@ const modules = [
   dailyDigest,
   aiSettings,
   inquiries,
+  chatHistory,
+  connections,
+  files,
 ];
 
 for (const mod of modules) {

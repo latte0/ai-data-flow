@@ -4,6 +4,8 @@
 // 専用テーブル Risk を直接 CRUD する。
 // 既存の他ページと同じく API_URL + /api への raw fetch（localStorage の accessToken）を使う。
 
+import { responseMessage } from './response-message';
+
 export const API_URL =
   process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
@@ -68,6 +70,10 @@ export interface Risk {
   trigger?: string | null;
   /** ライフサイクル（IDENTIFIED/ANALYZED/RESPONDING/MONITORING/OCCURRED/CLOSED） */
   lifecycle?: string | null;
+  /** 最後に見直した日時 */
+  reviewedAt?: string | null;
+  /** 自動の点検から登録したときの、兆しの種類 */
+  signKey?: string | null;
 }
 
 /** RBS（リスク・ブレークダウン・ストラクチャー）カテゴリ（RiskCategory テーブル） */
@@ -129,6 +135,108 @@ export async function deleteRisk(id: string): Promise<void> {
     headers: getHeaders(),
   });
   if (!res.ok) throw new Error('リスクの削除に失敗しました');
+}
+
+/** AI が出したリスクの候補（まだ登録していない）。 */
+export interface RiskSuggestion {
+  event: string;
+  reason: string | null;
+  /** 根拠にした記録。source は記録がある画面の種類 */
+  evidence: { source: string; label: string; text: string }[];
+  riskType: RiskType;
+  categoryId: string | null;
+  probabilityScore: number | null;
+  impactScore: number | null;
+  strategy: string | null;
+  responsePlan: string | null;
+  contingencyPlan: string | null;
+  trigger: string | null;
+  ownerStakeholderId: string | null;
+}
+
+export interface RiskSuggestResult {
+  suggestions: RiskSuggestion[];
+  sources: { label: string; count: number }[];
+}
+
+/** 洗い出しで読むもの。会議を指定しなければ、プロジェクトの記録すべてを読む。 */
+export interface RiskSuggestOptions {
+  focus?: string;
+  meetingOccurrenceId?: string;
+  meetingText?: string;
+}
+
+/** プロジェクトの記録から、リスクの候補を AI で洗い出す（登録はしない）。 */
+export async function suggestRisks(
+  projectId: string,
+  options: RiskSuggestOptions,
+  signal?: AbortSignal,
+): Promise<RiskSuggestResult> {
+  const body = Object.fromEntries(
+    Object.entries(options).filter(([, value]) => value?.trim()).map(([key, value]) => [key, value.trim()]),
+  );
+  const res = await fetch(`${API_URL}/api/projects/${projectId}/risks/suggest`, {
+    method: 'POST',
+    headers: getHeaders(),
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok) throw new Error(await responseMessage(res, '洗い出しに失敗しました。もう一度お試しください。'));
+  return res.json();
+}
+
+/** 自動の点検で見つけた、リスクの兆し。 */
+export interface RiskSign {
+  key: string;
+  title: string;
+  /** 当てはまった件数。「まだない」ことを知らせる兆しは 0 */
+  count: number;
+  /** 先頭の数件だけ。path はプロジェクトの中の場所 */
+  items: { text: string; path: string }[];
+  firstStep: string;
+  risk: RiskInput;
+  registeredRiskId: string | null;
+}
+
+/** 自動の点検。開くたびに今の記録で見直す（AI は使わない）。 */
+export async function listRiskSigns(projectId: string): Promise<RiskSign[]> {
+  const res = await fetch(`${API_URL}/api/projects/${projectId}/risks/signs`, { headers: getHeaders() });
+  if (!res.ok) throw new Error(await responseMessage(res, '自動の点検に失敗しました。'));
+  return res.json();
+}
+
+export interface RiskFill {
+  riskId: string;
+  reason: string | null;
+  /** いま空欄の項目だけが入る */
+  patch: RiskInput;
+}
+
+/** 登録済みのリスクの空欄に、AI が案を出す（保存はしない）。 */
+export async function fillRisks(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<{ fills: RiskFill[]; remaining: number }> {
+  const res = await fetch(`${API_URL}/api/projects/${projectId}/risks/fill`, {
+    method: 'POST',
+    headers: getHeaders(),
+    signal,
+  });
+  if (!res.ok) throw new Error(await responseMessage(res, '案を出せませんでした。もう一度お試しください。'));
+  return res.json();
+}
+
+export type RiskReviewResult = 'SAME' | 'GREW' | 'CLOSED';
+
+/** 見直しの結果を残す。GREW は大きさを1つ上げ、CLOSED は終わりにする。 */
+export async function reviewRisk(id: string, result: RiskReviewResult): Promise<Risk> {
+  const res = await fetch(`${API_URL}/api/risks/${id}/review`, {
+    method: 'POST',
+    headers: getHeaders(),
+    body: JSON.stringify({ result }),
+  });
+  if (!res.ok) throw new Error(await responseMessage(res, '見直しを残せませんでした。もう一度お試しください。'));
+  return res.json();
 }
 
 // ---------------------------------------------------------------------------
@@ -234,12 +342,12 @@ export const riskLifecycleMeta: Record<
   RiskLifecycle,
   { label: string; chip: string }
 > = {
-  IDENTIFIED: { label: '特定', chip: 'bg-gray-100 text-gray-700 border-gray-200' },
-  ANALYZED: { label: '分析済', chip: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
+  IDENTIFIED: { label: '見つけた', chip: 'bg-gray-100 text-gray-700 border-gray-200' },
+  ANALYZED: { label: '見積もった', chip: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
   RESPONDING: { label: '対応中', chip: 'bg-blue-50 text-blue-700 border-blue-200' },
-  MONITORING: { label: '監視中', chip: 'bg-amber-50 text-amber-700 border-amber-200' },
-  OCCURRED: { label: '顕在化', chip: 'bg-red-50 text-red-700 border-red-200' },
-  CLOSED: { label: '終結', chip: 'bg-slate-100 text-slate-600 border-slate-200' },
+  MONITORING: { label: '見守り中', chip: 'bg-amber-50 text-amber-700 border-amber-200' },
+  OCCURRED: { label: '起きた', chip: 'bg-red-50 text-red-700 border-red-200' },
+  CLOSED: { label: '終わり', chip: 'bg-slate-100 text-slate-600 border-slate-200' },
 };
 
 /** 未知のライフサイクル値でも落ちないようフォールバック付きで参照する。 */
@@ -266,7 +374,7 @@ const LIFECYCLE_BY_STATUS: Record<string, RiskLifecycle> = {
 
 /**
  * リスクのライフサイクル。未設定の古いリスクは旧ステータスから読み替え、
- * それも無ければ「特定」とみなす。純粋関数（テスト可能）。
+ * それも無ければ「見つけた」とみなす。純粋関数（テスト可能）。
  */
 export function riskLifecycle(risk: Pick<Risk, 'lifecycle' | 'status'>): string {
   return (

@@ -45,6 +45,10 @@ describe('findSectionMatches（検索語のある章）', () => {
     expect(m.snippet.length).toBeLessThan(140);
   });
 
+  it('空白で区切った言葉は、どれかがある章を返す', () => {
+    expect(findSectionMatches(DOC, '電話　自動').map((m) => m.line)).toEqual([7, 18]);
+  });
+
   it('件数の上限と、空の検索語', () => {
     const many = Array.from({ length: 30 }, (_, i) => `## ${i}\n\n語`).join('\n');
     expect(findSectionMatches(many, '語')).toHaveLength(5);

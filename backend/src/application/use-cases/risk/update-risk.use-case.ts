@@ -55,6 +55,8 @@ export interface UpdateRiskInput {
   contingencyPlan?: string | null;
   trigger?: string | null;
   lifecycle?: string | null;
+  /** 見直しを取り消して、前の日時に戻すときに使う */
+  reviewedAt?: string | null;
 }
 
 /**
@@ -150,6 +152,7 @@ export class UpdateRiskUseCase {
       contingencyPlan: input.contingencyPlan,
       trigger: input.trigger,
       lifecycle: input.lifecycle,
+      reviewedAt: input.reviewedAt ? new Date(input.reviewedAt) : (input.reviewedAt as null | undefined),
     });
 
     // 5. 永続化

@@ -3,19 +3,39 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { applyCharterPatch } from '@/lib/charter-details';
 import { charterApi, type ProjectCharter, type ProjectCharterInput } from '@/lib/pmbok';
-import {
-  createStakeholder,
-  listStakeholders,
-  updateStakeholder,
-  type Stakeholder,
-  type StakeholderInput,
-} from '@/lib/stakeholders';
+import { listStakeholders, type Stakeholder } from '@/lib/stakeholders';
+
+export type CharterTable = 'goals' | 'criteria';
+type RowChange = { id: string } & Record<string, unknown>;
 
 /** 保存待ちの1件。key が同じ入力は、新しいほうだけを送る。 */
-type Entry = { revertOnError?: boolean } & (
-  | { patch: ProjectCharterInput }
-  | { stakeholderId: string; change: Partial<StakeholderInput> }
-);
+interface Entry {
+  patch: ProjectCharterInput;
+  revertOnError?: boolean;
+  /** 表の1セルの変更か、1行の削除。ほかの変更とまとめて送る。 */
+  cell?: { table: CharterTable; change: RowChange };
+  /** 表の、どの行への変更か（行を消すことと、その行の入力は、新しいほうだけが残る）。 */
+  row?: string;
+}
+
+/** 表の変更を、行ごとにまとめて1つの保存内容にする。 */
+function tablePatch(cells: NonNullable<Entry['cell']>[]): ProjectCharterInput {
+  const rowsOf = (table: CharterTable) => {
+    const rows = new Map<string, RowChange>();
+    for (const { change } of cells.filter((cell) => cell.table === table)) {
+      rows.set(change.id, { ...rows.get(change.id), ...change });
+    }
+    return Array.from(rows.values());
+  };
+  const goals = rowsOf('goals');
+  const criteria = rowsOf('criteria');
+  return {
+    details: {
+      ...(goals.length ? { purpose: { goals } } : {}),
+      ...(criteria.length ? { success: { criteria } } : {}),
+    },
+  };
+}
 
 export interface SaveOptions {
   /** 失敗したら入力を残さず、保存されている値に戻す（選ぶだけの欄に使う）。 */
@@ -32,6 +52,7 @@ const messageOf = (e: unknown) => {
  * 「背景・目的」ページの読み込みと自動保存。
  *
  *  - 変えた項目だけを、1件ずつ順番に送る（後から送った古い内容で上書きしないため）。
+ *    表のセルは、たまっている分をまとめて1回で送る（貼り付けで何十回も送らないため）。
  *  - 送る前・送信中・失敗した入力も画面に重ねて見せる。失敗した文章は消さず、
  *    次の保存か「もう一度保存」で送り直す。
  *  - 保存できていない入力があるときは、ページを閉じる前に確かめる。
@@ -40,7 +61,7 @@ export function useBackgroundData(projectId: string) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [savedCharter, setSavedCharter] = useState<ProjectCharter | null>(null);
-  const [savedPeople, setSavedPeople] = useState<Stakeholder[]>([]);
+  const [stakeholders, setStakeholders] = useState<Stakeholder[]>([]);
   const [stakeholderError, setStakeholderError] = useState<string | null>(null);
 
   // 送信の処理は ref を正とし、画面用に写しを state に持つ。
@@ -60,7 +81,7 @@ export function useBackgroundData(projectId: string) {
       if (cancelled) return;
       if (charter.status === 'fulfilled') setSavedCharter(charter.value);
       else setLoadError(messageOf(charter.reason));
-      if (people.status === 'fulfilled') setSavedPeople(people.value);
+      if (people.status === 'fulfilled') setStakeholders(people.value);
       else setStakeholderError(messageOf(people.reason));
       setLoading(false);
     })();
@@ -76,24 +97,22 @@ export function useBackgroundData(projectId: string) {
     setError(null);
     const tried = new Set<Entry>();
     for (;;) {
-      const next = Array.from(queue.current).find(([, entry]) => !tried.has(entry));
-      if (!next) break;
-      const [key, entry] = next;
-      tried.add(entry);
-      let done = true;
+      const waiting = Array.from(queue.current).filter(([, entry]) => !tried.has(entry));
+      if (waiting.length === 0) break;
+      const batch = waiting[0][1].cell ? waiting.filter(([, entry]) => entry.cell) : waiting.slice(0, 1);
+      batch.forEach(([, entry]) => tried.add(entry));
+      const cells = batch.flatMap(([, entry]) => entry.cell ?? []);
+      let failed = false;
       try {
-        if ('patch' in entry) {
-          setSavedCharter(await charterApi.upsert(projectId, entry.patch));
-        } else {
-          const person = await updateStakeholder(entry.stakeholderId, entry.change);
-          setSavedPeople((prev) => prev.map((s) => (s.id === person.id ? person : s)));
-        }
+        setSavedCharter(await charterApi.upsert(projectId, cells.length ? tablePatch(cells) : batch[0][1].patch));
       } catch (e) {
         setError(messageOf(e));
-        done = !!entry.revertOnError;
+        failed = true;
       }
-      // 送っている間に同じ項目が直されていたら、新しいほうを残す。
-      if (done && queue.current.get(key) === entry) queue.current.delete(key);
+      for (const [key, entry] of batch) {
+        // 送っている間に同じ項目が直されていたら、新しいほうを残す。
+        if ((!failed || entry.revertOnError) && queue.current.get(key) === entry) queue.current.delete(key);
+      }
       setUnsaved(Array.from(queue.current.values()));
     }
     running.current = false;
@@ -101,12 +120,15 @@ export function useBackgroundData(projectId: string) {
   }, [projectId]);
 
   const enqueue = useCallback(
-    (key: string, entry: Entry) => {
-      // 同じ項目（行を消すときは、その行の列すべて）の古い入力は送らない。
-      for (const old of Array.from(queue.current.keys())) {
-        if (old === key || old.startsWith(`${key}:`)) queue.current.delete(old);
+    (entries: [string, Entry][]) => {
+      for (const [key, entry] of entries) {
+        // 同じ項目の古い入力は送らない。行を消すことと、その行の入力は、あとのほうだけを残す。
+        for (const [oldKey, old] of Array.from(queue.current)) {
+          const replaced = !!entry.row && old.row === entry.row && (oldKey === entry.row || key === entry.row);
+          if (oldKey === key || replaced) queue.current.delete(oldKey);
+        }
+        queue.current.set(key, entry);
       }
-      queue.current.set(key, entry);
       setUnsaved(Array.from(queue.current.values()));
       void flush();
     },
@@ -115,26 +137,33 @@ export function useBackgroundData(projectId: string) {
 
   const saveCharter = useCallback(
     (key: string, patch: ProjectCharterInput, options: SaveOptions = {}) =>
-      enqueue(key, { patch, ...options }),
+      enqueue([[key, { patch, ...options }]]),
     [enqueue],
   );
 
-  const saveStakeholder = useCallback(
-    (id: string, change: Partial<StakeholderInput>, options: SaveOptions = {}) =>
-      enqueue(`stakeholder:${id}:${Object.keys(change).join()}`, {
-        stakeholderId: id,
-        change,
-        ...options,
-      }),
+  /** 表の変更。行ごとに、変えた列だけを渡す（何行でも1回で送る）。 */
+  const saveRows = useCallback(
+    (table: CharterTable, changes: RowChange[]) =>
+      enqueue(
+        changes.flatMap(({ id, ...values }) =>
+          Object.entries(values).map(([column, value]): [string, Entry] => {
+            const cell = { table, change: { id, [column]: value } };
+            return [`${table}/${id}/${column}`, { cell, row: `${table}/${id}`, patch: tablePatch([cell]) }];
+          }),
+        ),
+      ),
     [enqueue],
   );
 
-  const addStakeholder = useCallback(
-    async (input: StakeholderInput) => {
-      const person = await createStakeholder(projectId, input);
-      setSavedPeople((prev) => [...prev, person]);
-    },
-    [projectId],
+  const deleteRows = useCallback(
+    (table: CharterTable, ids: string[]) =>
+      enqueue(
+        ids.map((id): [string, Entry] => {
+          const cell = { table, change: { id, deleted: true } };
+          return [`${table}/${id}`, { cell, row: `${table}/${id}`, patch: tablePatch([cell]) }];
+        }),
+      ),
+    [enqueue],
   );
 
   useEffect(() => {
@@ -150,25 +179,8 @@ export function useBackgroundData(projectId: string) {
   }, []);
 
   const charter = useMemo(
-    () =>
-      unsaved.reduce(
-        (now, entry) => ('patch' in entry ? applyCharterPatch(now, entry.patch) : now),
-        savedCharter,
-      ),
+    () => unsaved.reduce((now, entry) => applyCharterPatch(now, entry.patch), savedCharter),
     [savedCharter, unsaved],
-  );
-  const stakeholders = useMemo(
-    () =>
-      savedPeople.map((person) =>
-        unsaved.reduce(
-          (now, entry) =>
-            'stakeholderId' in entry && entry.stakeholderId === now.id
-              ? { ...now, ...entry.change }
-              : now,
-          person,
-        ),
-      ),
-    [savedPeople, unsaved],
   );
 
   return {
@@ -182,7 +194,7 @@ export function useBackgroundData(projectId: string) {
     unsavedCount: unsaved.length,
     retry: () => void flush(),
     saveCharter,
-    saveStakeholder,
-    addStakeholder,
+    saveRows,
+    deleteRows,
   };
 }

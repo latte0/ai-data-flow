@@ -6,7 +6,13 @@ import { screenApi, type ScreenImage } from '@/lib/screens'
 import { cn } from '@/lib/utils'
 
 /** 画面の画像。URL のない画像（サーバーに保存したもの）は、ログインの情報を付けて読む。 */
-export function ScreenImageView({ image, className }: { image: ScreenImage; className?: string }) {
+export function ScreenImageView({
+  image,
+  className,
+}: {
+  image: Pick<ScreenImage, 'id' | 'url' | 'caption'> & { filename?: string }
+  className?: string
+}) {
   const [src, setSrc] = useState(image.url)
   const [failed, setFailed] = useState(false)
 
@@ -42,7 +48,7 @@ export function ScreenImageView({ image, className }: { image: ScreenImage; clas
     // eslint-disable-next-line @next/next/no-img-element
     <img
       src={src}
-      alt={image.caption || image.filename}
+      alt={image.caption || image.filename || ''}
       loading="lazy"
       onError={() => setFailed(true)}
       className={className}

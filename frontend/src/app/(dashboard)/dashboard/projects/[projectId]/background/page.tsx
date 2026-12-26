@@ -5,12 +5,12 @@
  *
  * - 背景 / 目的 / 成功基準の文章（前からある列）は「まとめ」の欄としてそのまま残し、
  *   その下に小項目と表を置く。小項目・表・人もの金の9マスは ProjectCharter.details（JSON）。
- * - ステークホルダーは前からあるマスタを直接編集する（ここには二重に持たない）。
+ * - 人はステークホルダー管理のマスタだけで持つ。ここでは、スポンサー・承認者・判定する人を
+ *   その中から選ぶだけにし、登録と編集はしない。
  * - 要求・制約・リスクなどは、それぞれの画面への案内と件数だけを出す。
  * - 保存は入力欄から離れたときに、変えた項目だけを送る（useBackgroundData）。
  */
 
-import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { Landmark, Loader2 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
@@ -21,12 +21,13 @@ import { useReadOnly } from '@/components/read-only-context';
 import { EditGate } from '@/components/edit-gate';
 import { ProjectBundleIo } from '@/components/io/ProjectBundleIo';
 import { Card, CardContent } from '@/components/ui/card';
+import { SheetTable, type SheetColumn, type SheetRow } from '@/components/ui/sheet-table';
 import { AutosaveText } from '@/components/background/autosave-text';
-import { EditableRows } from '@/components/background/editable-rows';
+import { DeciderSection } from '@/components/background/decider-section';
+import { JudgeDialog } from '@/components/background/judge-dialog';
 import { RelatedFiles } from '@/components/background/related-files';
 import { RelatedLinks } from '@/components/background/related-links';
 import { ResourceGrid } from '@/components/background/resource-grid';
-import { StakeholderSection } from '@/components/background/stakeholder-section';
 import { useBackgroundData } from '@/components/background/use-background-data';
 import {
   BACKGROUND_FIELDS,
@@ -36,18 +37,54 @@ import {
   SCOPE_FIELDS,
   SUMMARY_FIELDS,
   charterProgress,
+  judgeNames,
+  judgeText,
   normalizeDetails,
+  parseJudges,
+  type CharterCriterion,
   type CharterDetailsPatch,
   type CharterField,
   type Progress,
 } from '@/lib/charter-details';
-import { listRoles } from '@/lib/stakeholders';
+import type { Stakeholder } from '@/lib/stakeholders';
 
-const GOAL_COLUMNS = GOAL_FIELDS.map((f) => ({ ...f, width: f.key === 'goal' ? 'minmax(0,1.8fr)' : undefined }));
-const CRITERION_COLUMNS = CRITERION_FIELDS.map((f) => ({
-  ...f,
-  width: f.key === 'criterion' ? 'minmax(0,1.8fr)' : f.key === 'method' ? 'minmax(0,1.5fr)' : undefined,
-}));
+const GOAL_WIDTHS = { goal: '30%', metric: '20%', current: '16%', target: '18%', due: '16%' };
+const GOAL_COLUMNS: SheetColumn[] = GOAL_FIELDS.map((f) => ({ ...f, width: GOAL_WIDTHS[f.key] }));
+
+const CRITERION_WIDTHS = { criterion: '36%', method: '26%', judge: '22%', timing: '16%' };
+
+/** 成功基準の列。判定する人は、ステークホルダー管理に登録した人（people）から選ぶ。 */
+function criterionColumns(people: Stakeholder[] | null, stakeholderPage: string): SheetColumn[] {
+  return CRITERION_FIELDS.map((f) => {
+    const column = { ...f, width: CRITERION_WIDTHS[f.key] };
+    // 人の一覧が読めないときに選び直すと、選んであった人を消してしまう。文字の欄だけを扱う。
+    if (f.key !== 'judge' || !people) return column;
+    const judges = ({ judgeIds = [], judge = '' }: SheetRow & Partial<CharterCriterion>) => ({ judgeIds, judge });
+    return {
+      ...column,
+      custom: {
+        text: (row) => judgeText(judges(row), people),
+        fromText: (text) => ({ ...parseJudges(text, people) }),
+        render: (row) => {
+          const { judgeIds, judge } = judges(row);
+          return (
+            <span className="flex flex-wrap gap-1">
+              {judgeNames(judgeIds, people).map((name, i) => (
+                <span key={i} className="rounded bg-blue-100 px-1.5 text-blue-900">
+                  {name}
+                </span>
+              ))}
+              {judge && <span>{judge}</span>}
+            </span>
+          );
+        },
+        editor: ({ row, ...props }) => (
+          <JudgeDialog {...props} value={judges(row)} people={people} stakeholderPage={stakeholderPage} />
+        ),
+      },
+    };
+  });
+}
 
 export default function BackgroundPage() {
   const params = useParams();
@@ -60,14 +97,7 @@ function BackgroundContent({ projectId }: { projectId: string }) {
   const { canEdit } = useReadOnly();
   const data = useBackgroundData(projectId);
   const { charter, saveCharter } = data;
-  const [roleNames, setRoleNames] = useState<string[]>([]);
-
-  useEffect(() => {
-    // 役割の候補。取れなくても自由に書けるので、失敗は知らせない。
-    listRoles(projectId)
-      .then((roles) => setRoleNames(Array.from(new Set(roles.map((r) => r.name)))))
-      .catch(() => {});
-  }, [projectId]);
+  const stakeholderPage = `/dashboard/projects/${projectId}/stakeholder-management`;
 
   const details = normalizeDetails(charter?.details);
   const progress = charterProgress(charter);
@@ -90,7 +120,7 @@ function BackgroundContent({ projectId }: { projectId: string }) {
     { id: 'purpose', label: '目的', progress: progress.purpose },
     { id: 'success', label: '成功基準', progress: progress.success },
     { id: 'resources', label: '人・もの・金', progress: progress.resources },
-    { id: 'stakeholders', label: 'ステークホルダー', text: `${data.stakeholders.length}人` },
+    { id: 'deciders', label: 'スポンサー・承認者', progress: progress.deciders },
     { id: 'scope', label: '範囲・予算', progress: progress.scope },
   ];
 
@@ -103,7 +133,7 @@ function BackgroundContent({ projectId }: { projectId: string }) {
             背景・目的
           </span>
         }
-        description="なぜやるのか・何を達成するのか・何をもって成功とするかを書きます。会社の人・もの・金のいまと目標、関わる人もここにまとめます。"
+        description="なぜやるのか・何を達成するのか・何をもって成功とするかを書きます。会社の人・もの・金のいまと目標もここにまとめます。"
         help="プロジェクトの土台になる項目を1ページにまとめた画面です。すべて埋める必要はありません。分かるところから書き、分かったら足してください。入力欄から離れると自動で保存されます。"
         backHref={`/dashboard/projects/${projectId}`}
         backLabel="プロジェクトへ戻る"
@@ -112,9 +142,10 @@ function BackgroundContent({ projectId }: { projectId: string }) {
             <HowToPanel
               steps={[
                 '「背景」「目的」「成功基準」は、上の「まとめ」に全体の文章を、下の小さな欄に中身を分けて書きます。入力欄から離れると自動保存されます。',
-                '「測れる目標」と「成功基準の表」は、「追加」で行を足し、数字・期限・判定する人まで書きます。',
+                '「測れる目標」と「成功基準の表」は、Excel のように使えます。セルを選んで打つと書き換わり、Enter で下、Tab で右へ動きます。Excel からまとめて貼り付けでき、Ctrl（Mac は ⌘）＋ Z で元に戻せます。',
+                '「判定する人」は、セルの右の「▼」を押して、ステークホルダー管理に登録した人から選びます。',
                 '「人・もの・金」は、会社のいま（ASIS）・めざす状態（TOBE）・その差（GAP）を9つの欄に書きます。',
-                '「ステークホルダー」で、スポンサーと承認者を選び、関わる人を追加します。ステークホルダー管理の画面と同じデータです。',
+                '「スポンサー・承認者」も、登録した人から選びます。人の追加と編集は、ステークホルダー管理の画面でします。',
                 '「範囲・予算」に、やること・やらないこと・予算を書きます。1件ずつの管理は、下の「ほかの画面で管理している項目」から開きます。',
                 '「関連資料」に企画書・現状資料などのファイルをドラッグ＆ドロップで添付します（全形式・複数可）。',
               ]}
@@ -190,15 +221,12 @@ function BackgroundContent({ projectId }: { projectId: string }) {
                   />
                 ))}
               </div>
-              <EditableRows
+              <SheetTable
                 title="測れる目標"
-                addLabel="目標を追加"
                 columns={GOAL_COLUMNS}
                 rows={details.purpose.goals}
-                onChange={(id, change) =>
-                  saveDetails(`goals:${id}:${Object.keys(change).join()}`, { purpose: { goals: [{ id, ...change }] } })
-                }
-                onDelete={(id) => saveDetails(`goals:${id}`, { purpose: { goals: [{ id, deleted: true }] } })}
+                onChange={(changes) => data.saveRows('goals', changes)}
+                onDelete={(ids) => data.deleteRows('goals', ids)}
               />
             </Section>
 
@@ -208,17 +236,12 @@ function BackgroundContent({ projectId }: { projectId: string }) {
               help="何をもって成功とするかを書きます。だれが・いつ・どう確かめるかまで決めておくと、あとで意見が割れません。"
             >
               {summary('successCriteria')}
-              <EditableRows
+              <SheetTable
                 title="成功基準の表"
-                addLabel="基準を追加"
-                columns={CRITERION_COLUMNS}
+                columns={criterionColumns(data.stakeholderError ? null : data.stakeholders, stakeholderPage)}
                 rows={details.success.criteria}
-                onChange={(id, change) =>
-                  saveDetails(`criteria:${id}:${Object.keys(change).join()}`, {
-                    success: { criteria: [{ id, ...change }] },
-                  })
-                }
-                onDelete={(id) => saveDetails(`criteria:${id}`, { success: { criteria: [{ id, deleted: true }] } })}
+                onChange={(changes) => data.saveRows('criteria', changes)}
+                onDelete={(ids) => data.deleteRows('criteria', ids)}
               />
             </Section>
 
@@ -232,21 +255,17 @@ function BackgroundContent({ projectId }: { projectId: string }) {
             </Section>
 
             <Section
-              id="stakeholders"
-              title="ステークホルダー"
-              hint="関わる人と、決める人"
-              help="ステークホルダー管理の画面と同じデータです。どちらで直しても、もう一方に反映されます。"
+              id="deciders"
+              title="スポンサー・承認者"
+              hint="ステークホルダー管理に登録した人から選びます"
+              help="関わる人の登録・編集は、ステークホルダー管理の画面でします。ここでは、その中からスポンサーと承認者を選びます。"
             >
-              <StakeholderSection
-                projectId={projectId}
+              <DeciderSection
                 stakeholders={data.stakeholders}
-                roleNames={roleNames}
-                sponsorId={charter?.sponsorStakeholderId ?? null}
-                approverId={charter?.approverStakeholderId ?? null}
+                value={charter ?? {}}
                 loadError={data.stakeholderError}
+                stakeholderPage={stakeholderPage}
                 onSelect={(key, id) => saveCharter(key, { [key]: id }, { revertOnError: true })}
-                onChange={data.saveStakeholder}
-                onCreate={data.addStakeholder}
               />
             </Section>
 
@@ -309,12 +328,10 @@ function ProgressLink({
   id,
   label,
   progress,
-  text,
 }: {
   id: string;
   label: string;
-  progress?: Progress;
-  text?: string;
+  progress: Progress;
 }) {
   return (
     <a
@@ -324,19 +341,14 @@ function ProgressLink({
       <span className="whitespace-nowrap">
         {label}
         <span className="ml-1.5 font-semibold tabular-nums text-[#050f3e]">
-          {progress ? `${progress.filled}/${progress.total}` : text}
+          {`${progress.filled}/${progress.total}`}
         </span>
       </span>
-      <span
-        className={`mt-1 block h-1 overflow-hidden rounded-full ${progress ? 'bg-gray-100' : ''}`}
-        aria-hidden="true"
-      >
-        {progress && (
-          <span
-            className="block h-full rounded-full bg-primary"
-            style={{ width: `${(progress.filled / progress.total) * 100}%` }}
-          />
-        )}
+      <span className="mt-1 block h-1 overflow-hidden rounded-full bg-gray-100" aria-hidden="true">
+        <span
+          className="block h-full rounded-full bg-primary"
+          style={{ width: `${(progress.filled / progress.total) * 100}%` }}
+        />
       </span>
     </a>
   );

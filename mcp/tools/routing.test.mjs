@@ -1,36 +1,17 @@
 /** 引数によって送り先や本文の形が変わるツールの確認。 */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { z } from 'zod';
+import { only, run } from '../lib/test-tools.mjs';
 import * as aiSettings from './ai_settings.mjs';
 import * as catalog from './catalog.mjs';
 import * as flows from './flows.mjs';
 import * as issuesGaps from './issues_gaps.mjs';
+import * as jobs from './jobs.mjs';
 import * as knowledge from './knowledge.mjs';
 import * as meetingDocuments from './meeting_documents.mjs';
+import * as pm from './pm.mjs';
 import * as tasks from './tasks.mjs';
 import * as tobeRequirements from './tobe_requirements.mjs';
-
-async function run(mod, name, args) {
-  const calls = [];
-  let tool;
-  mod.registerTools(
-    { tool: (n, _d, schema, handler) => n === name && (tool = { schema: z.object(schema), handler }) },
-    async (...call) => {
-      calls.push(call);
-      return {};
-    },
-  );
-  assert.ok(tool, `${name} がありません`);
-  const result = await tool.handler(tool.schema.parse(args));
-  return { calls, result };
-}
-
-const only = async (...args) => {
-  const { calls } = await run(...args);
-  assert.equal(calls.length, 1);
-  return calls[0];
-};
 
 test('AI設定: キー省略で一覧、更新は渡した項目だけを送る', async () => {
   assert.deepEqual(await only(aiSettings, 'ai_prompt_get', { projectId: 'p1' }), ['GET', '/projects/p1/prompts']);
@@ -129,5 +110,56 @@ test('ナレッジ: 取り込みの再開・中止、ライブラリの絞り込
   ]);
   assert.deepEqual(await only(knowledge, 'knowledge_library_search', { projectId: 'p1', itemTypes: ['RAG', 'CHAT'], limit: 5 }), [
     'GET', '/projects/p1/knowledge-library/search', { query: { itemTypes: 'RAG,CHAT', limit: 5 } },
+  ]);
+});
+
+test('フロー: 一覧の見方と、工程ごとの情報', async () => {
+  assert.deepEqual(await only(flows, 'flow_list', { projectId: 'p1' }), ['GET', '/business-flows/project/p1/all']);
+  assert.deepEqual(await only(flows, 'flow_list', { projectId: 'p1', view: 'ROOT' }), ['GET', '/business-flows/project/p1']);
+  assert.deepEqual(await only(flows, 'flow_list', { projectId: 'p1', view: 'TREE' }), ['GET', '/business-flows/project/p1/tree']);
+  assert.deepEqual(await only(flows, 'flow_info_get', { flowId: 'f1', kind: 'NODE_IO', nodeId: 'n1' }), [
+    'GET', '/business-flows/f1/nodes/n1/information-links',
+  ]);
+  assert.deepEqual(await only(flows, 'flow_info_get', { flowId: 'f1', kind: 'CRUD_MAPPINGS', nodeId: 'n1' }), [
+    'GET', '/business-flows/f1/nodes/n1/crud-mappings',
+  ]);
+  for (const args of [{ kind: 'NODE_IO' }, { kind: 'CRUOA', nodeId: 'n1' }]) {
+    const { calls, result, text } = await run(flows, 'flow_info_get', { flowId: 'f1', ...args });
+    assert.deepEqual(calls, []);
+    assert.equal(result.isError, true);
+    assert.match(text, /nodeId/);
+  }
+});
+
+test('カタログ: カラムを指定すると、そのカラムの CRUD を返す', async () => {
+  assert.deepEqual(await only(catalog, 'table_get', { id: 't1' }), ['GET', '/tables/t1']);
+  assert.deepEqual(await only(catalog, 'table_get', { id: 't1', columnId: 'c1' }), ['GET', '/tables/t1/columns/c1/crud-mappings']);
+});
+
+test('AI の提案と自動作成', async () => {
+  assert.deepEqual(
+    await only(issuesGaps, 'issue_node_suggest', { treeId: 't1', nodeId: 'n1', context: '直近3か月', ideationLenses: ['代用できないか'] }),
+    ['POST', '/issue-trees/t1/nodes/n1/ai-suggest', { body: { context: '直近3か月', ideationLenses: ['代用できないか'] } }],
+  );
+  assert.deepEqual(
+    await only(pm, 'kpi_generate', { projectId: 'p1', category: 'BUSINESS', informationTypeIds: ['i1'], count: 3 }),
+    ['POST', '/projects/p1/kpis/generate', { body: { category: 'BUSINESS', informationTypeIds: ['i1'], count: 3 } }],
+  );
+});
+
+test('ジョブ: 試行の記録つきの一覧は、送った中身と内部の情報を返さない', async () => {
+  assert.deepEqual(await only(jobs, 'ai_jobs_list', { projectId: 'p1', limit: 5 }), ['GET', '/projects/p1/jobs', { query: { limit: 5 } }]);
+  const { calls, text } = await run(jobs, 'ai_jobs_list', { projectId: 'p1', status: 'FAILED', limit: 5 }, async () => [
+    {
+      id: 'j1',
+      status: 'FAILED',
+      payload: { url: 'https://secret.example/hook' },
+      error: '送れませんでした\nError: 送れませんでした\n    at run (/app/x.ts:1)',
+      attemptRecords: [{ attemptNo: 1, error: '時間切れ\n    at y (/app/y.ts:2)' }],
+    },
+  ]);
+  assert.deepEqual(calls, [['GET', '/projects/p1/batch-jobs', { query: { status: 'FAILED', limit: 5 } }]]);
+  assert.deepEqual(JSON.parse(text), [
+    { id: 'j1', status: 'FAILED', error: '送れませんでした', attemptRecords: [{ attemptNo: 1, error: '時間切れ' }] },
   ]);
 });

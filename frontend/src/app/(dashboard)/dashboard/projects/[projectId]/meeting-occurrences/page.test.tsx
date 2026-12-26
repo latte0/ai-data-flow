@@ -8,11 +8,15 @@ vi.mock('@/components/google/GoogleShareGuide', () => ({ GoogleShareGuide: () =>
 vi.mock('@/lib/stakeholders', () => ({ listMeetings: async () => [] }));
 vi.mock('@/lib/meeting-occurrences', () => ({
   listMeetingOccurrences: async () => [
-    { id: 'm1', title: '第3回 定例会', heldAt: '2026-04-10T01:00:00.000Z', decisions: '・締め時間は16時', nextActions: '・見本を送る' },
+    { id: 'm1', title: '第3回 定例会', heldAt: '2026-04-10T01:00:00.000Z', decisions: '・締め時間は16時', nextActions: '・見本を送る', minutes: '担当が足りない' },
   ],
 }));
 vi.mock('@/components/decisions/meeting-lines-dialog', () => ({
   MeetingLinesDialog: ({ mode, text, meeting }: { mode: string; text: string; meeting: { id: string } }) => <p>{`${meeting.id}/${mode}/${text}`}</p>,
+}));
+
+vi.mock('@/components/risks/risk-suggest-dialog', () => ({
+  RiskSuggestDialog: ({ meeting }: { meeting: { id: string; title: string } }) => <p>{`リスク/${meeting.id}/${meeting.title}`}</p>,
 }));
 
 const openMeeting = async (canEdit: boolean) => {
@@ -34,9 +38,17 @@ describe('実会議から決定の記録・タスクを作る', () => {
     expect(screen.getByText('m1/task/・見本を送る')).toBeTruthy();
   });
 
+  it('議事録からリスクを拾える。直した文は、保存してから使う', async () => {
+    await openMeeting(true);
+    fireEvent.click(screen.getByRole('button', { name: 'リスクを拾う' }));
+    expect(screen.getByText('リスク/m1/第3回 定例会')).toBeTruthy();
+    fireEvent.change(screen.getByDisplayValue('担当が足りない'), { target: { value: '担当が足りない。急ぐ' } });
+    expect((screen.getByRole('button', { name: 'リスクを拾う' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('閲覧だけの人には、作るボタンを出さない', async () => {
     await openMeeting(false);
     expect(screen.getByDisplayValue('・締め時間は16時')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /決定の記録にする|タスクにする/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /決定の記録にする|タスクにする|リスクを拾う/ })).toBeNull();
   });
 });

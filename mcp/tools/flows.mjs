@@ -4,6 +4,7 @@
 
 import { z } from 'zod';
 import { wrap } from '../lib/api.mjs';
+import { fillRoute } from '../lib/route.mjs';
 
 const nodeType = z
   .enum([
@@ -40,14 +41,30 @@ export const FLOW_INFO_KINDS = {
   SNAPSHOTS: 'snapshots',
 };
 
+/** 工程（ノード）1つ分の情報。 */
+export const FLOW_NODE_INFO_ROUTES = {
+  NODE_IO: 'GET /business-flows/:flowId/nodes/:nodeId/information-links',
+  CRUD_MAPPINGS: 'GET /business-flows/:flowId/nodes/:nodeId/crud-mappings',
+};
+
+export const FLOW_LIST_ROUTES = {
+  ALL: 'GET /business-flows/project/:projectId/all',
+  ROOT: 'GET /business-flows/project/:projectId',
+  TREE: 'GET /business-flows/project/:projectId/tree',
+};
+
 export function registerTools(server, call) {
   server.tool(
     'flow_list',
     'プロジェクトの全業務フロー一覧を取得する（親子階層・ASIS/TOBE 種別を含む）。',
     {
       projectId: z.string().describe('プロジェクトID'),
+      view: z
+        .enum(Object.keys(FLOW_LIST_ROUTES))
+        .optional()
+        .describe('ALL=子フローも含めた全件（既定） / ROOT=いちばん上の階層だけ / TREE=親子を入れ子にした形'),
     },
-    wrap(({ projectId }) => call('GET', `/business-flows/project/${projectId}/all`)),
+    wrap(({ projectId, view = 'ALL' }) => call(...fillRoute(FLOW_LIST_ROUTES[view], { projectId }))),
   );
 
   server.tool(
@@ -303,7 +320,8 @@ export function registerTools(server, call) {
 
   server.tool(
     'page_screenshot_list',
-    'プロジェクトの画面（ページ別スクリーンショット）一覧を取得する。slug が flow_node_screens_set で使う画面のパス。',
+    'プロジェクトの画面（ページ別スクリーンショット）一覧を取得する。slug が flow_node_screens_set で使う画面のパス。' +
+      '同じ URL の画面一覧の画面と画像（screens）、その URL を使っている工程（usedIn）も返る。',
     {
       projectId: z.string().describe('プロジェクトID'),
     },
@@ -363,21 +381,28 @@ export function registerTools(server, call) {
 
   server.tool(
     'flow_info_get',
-    'フローに付いている情報を種類ごとに取得する。工程と矢印そのものは flow_get。',
+    'フローに付いている情報を種類ごとに取得する。工程と矢印そのものは flow_get。nodeId を渡すと工程1つ分だけを返す。',
     {
       flowId: z.string().describe('フローID'),
       kind: z
-        .enum(Object.keys(FLOW_INFO_KINDS))
+        .enum([...Object.keys(FLOW_INFO_KINDS), 'NODE_IO'])
         .describe(
           'DEFINITION=業務定義（目的・入出力・例外処理など） / CRUOA=CRUOA 情報の地図 / ' +
             'IO_SUMMARY=入出力の情報種別のまとめ / CRUD_MAPPINGS=このフローの CRUD の登録 / ' +
-            'MERMAID=Mermaid 形式の図 / SNAPSHOTS=変更の履歴（各時点の図を含むので大きい）',
+            'MERMAID=Mermaid 形式の図 / SNAPSHOTS=図の控え（各時点の図を含むので大きい。戻すのは flow_snapshot） / ' +
+            'NODE_IO=工程1つの入出力（nodeId が必須）',
         ),
+      nodeId: z.string().optional().describe('工程（ノード）のID。NODE_IO と CRUD_MAPPINGS で使える'),
       limit: z.number().int().optional().describe('SNAPSHOTS の件数（新しいものから）'),
     },
-    wrap(({ flowId, kind, limit }) =>
-      call('GET', `/business-flows/${flowId}/${FLOW_INFO_KINDS[kind]}`, { query: { limit } }),
-    ),
+    wrap(({ flowId, kind, nodeId, limit }) => {
+      if (nodeId || kind === 'NODE_IO') {
+        const route = FLOW_NODE_INFO_ROUTES[kind];
+        if (!route) throw new Error('nodeId を使えるのは NODE_IO と CRUD_MAPPINGS だけです');
+        return call(...fillRoute(route, { flowId, nodeId }));
+      }
+      return call('GET', `/business-flows/${flowId}/${FLOW_INFO_KINDS[kind]}`, { query: { limit } });
+    }),
   );
 
   server.tool(

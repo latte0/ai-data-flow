@@ -91,6 +91,19 @@ describe('PUT charter', () => {
     expect(prisma.projectCharter.upsert.mock.calls[0][0].update.details).toBe(Prisma.DbNull);
   });
 
+  it('判定する人は、この案件に登録された人だけを選べる', async () => {
+    const { controller, prisma } = setup({ id: 'c1', details: null });
+    prisma.stakeholder.count = jest.fn(async ({ where }: any) =>
+      where.id.in.filter((id: string) => where.projectId === 'p1' && ['s1', 's2'].includes(id)).length,
+    );
+    const save = (judgeIds: string[]) =>
+      controller.upsert(user, 'p1', { details: { success: { criteria: [{ id: 'c1', judgeIds }] } } } as any);
+    await save(['s1', 's2', 's1']);
+    expect(prisma.projectCharter.upsert.mock.calls[0][0].update.details.success.criteria[0].judgeIds).toEqual(['s1', 's2']);
+    await expect(save(['s1', 'other'])).rejects.toBeInstanceOf(ValidationError);
+    expect(prisma.projectCharter.upsert).toHaveBeenCalledTimes(1);
+  });
+
   it('別の案件の人はスポンサーに選べない', async () => {
     const { controller } = setup();
     await expect(
@@ -109,7 +122,7 @@ describe('details の形の検証', () => {
       details: {
         background: { trigger: 'a', whyNow: null },
         purpose: { strategy: 'b', goals: [{ id: 'g1', goal: 'c' }, { id: 'g2', deleted: true }] },
-        success: { criteria: [{ criterion: 'd', timing: 'e' }] },
+        success: { criteria: [{ criterion: 'd', timing: 'e', judgeIds: ['s1'] }, { id: 'c2', judgeIds: null }] },
         resources: { people: { asis: 'f' }, assets: { tobe: 'g' }, money: { gap: null } },
       },
     };
@@ -125,6 +138,7 @@ describe('details の形の検証', () => {
     ['知らない小項目', { background: { reason: 'x' } }],
     ['文字でない値', { background: { trigger: { a: 1 } } }],
     ['表が配列でない', { purpose: { goals: {} } }],
+    ['判定する人が文字の並びでない', { success: { criteria: [{ judgeIds: [1] }] } }],
     ['表の行が知らない列を持つ', { purpose: { goals: [{ owner: 'x' }] } }],
     ['人・もの・金 以外', { resources: { time: { asis: 'x' } } }],
   ])('%s は受け付けない', async (_name, details) => {

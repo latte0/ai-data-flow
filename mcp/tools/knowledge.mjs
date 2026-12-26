@@ -16,11 +16,11 @@
  *   knowledge_library_search   RAG・文書・ノード・チャット・資料の横断検索
  *   knowledge_item_folders_set 項目を入れるフォルダの設定
  *
- * ノード・関係・文書・フォルダの更新と削除は records.mjs（record_*）。
+ * ノード・関係・文書・フォルダの更新と削除、設定、フォルダのひな形、読み取りのやり直しは records.mjs（record_*）。
  *
- * 注意: ファイルの原本 bytes をアップロードする操作（multipart → Blob）は MCP では扱わない。
- *   UPLOAD ソースは事前に blobUrl を取得済みであること。素材を溜めるだけで Claude を呼ばない
- *   運用は options.aiExtractionEnabled=false で（課金ガード, spec §6）。
+ * 手元のファイルを取り込むときは、file_upload（target=INGESTION。files.mjs）で先に送り、その戻り値を
+ *   UPLOAD ソースとして渡す。素材を溜めるだけで Claude を呼ばない運用は
+ *   options.aiExtractionEnabled=false で（課金ガード, spec §6）。
  */
 
 import { z } from 'zod';
@@ -43,7 +43,7 @@ const sourceFileSchema = z.object({
   blobUrl: z
     .string()
     .optional()
-    .describe('原本の Blob URL。UPLOAD ソースでは必須（事前アップロード済の URL）'),
+    .describe('原本の URL。UPLOAD では必須（file_upload の戻り値の blobUrl）'),
 });
 
 const libraryItemType = z
@@ -57,7 +57,7 @@ export function registerTools(server, call) {
       'ソース＋ファイルを指定して IngestionBatch を作成し、各 IngestionFile に取り込みジョブ（KG_INGEST_FILE / ' +
       'ZIP は KG_EXPAND_ARCHIVE）を投入する。戻り値は files 込みのバッチ詳細（各ファイルの status を持つ）。' +
       '進捗は knowledge_batch_status でポーリングする。' +
-      'ソース種別: UPLOAD（事前に blobUrl を取得済みのファイル）/ ATTACHMENT（既存添付。sourceRef=attachmentId）/ ' +
+      'ソース種別: UPLOAD（file_upload の target=INGESTION で送ったファイル。戻り値をそのまま渡す）/ ATTACHMENT（既存添付。sourceRef=attachmentId）/ ' +
       'DRIVE（Google Drive。sourceRef=driveFileId）。' +
       'options でプロジェクトの課金ガード設定をバッチ単位に上書きできる（料金抑制）: ' +
       '{ aiExtractionEnabled?: boolean（Claude による抽出。false で素材だけ溜める）, ' +

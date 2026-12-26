@@ -63,7 +63,12 @@ const charterDetails = z
         criteria: rows('成功基準の表', {
           criterion: text('基準'),
           method: text('確かめ方'),
-          judge: text('判定する人'),
+          judgeIds: z
+            .array(z.string())
+            .nullable()
+            .optional()
+            .describe('判定する人（stakeholder_list の id）。渡すと並びごと入れ替わる。[] か null で外す'),
+          judge: text('判定する人のうち、ステークホルダーに登録していない相手'),
           timing: text('時期'),
         }),
       })
@@ -181,6 +186,22 @@ export function registerTools(server, call) {
       ...kpiFields,
     },
     wrap(({ id, ...body }) => call('PATCH', `/kpis/${id}`, { body })),
+  );
+
+  server.tool(
+    'kpi_generate',
+    'KPI の案を AI に作らせて、下書き（DRAFT）として保存する。直すのは kpi_update、いらないものは record_delete の type=kpi。' +
+      'AI の料金がかかる。',
+    {
+      projectId: z.string().describe('プロジェクトID'),
+      category: z.enum(['BUSINESS', 'AI_QUALITY']).describe('BUSINESS=業務の改善を測る / AI_QUALITY=AI の精度や品質を測る'),
+      informationTypeIds: z.array(z.string()).describe('測る対象の情報種別ID（information_type_list で調べる）'),
+      flowId: z.string().optional().describe('対象の業務フローID'),
+      systemId: z.string().optional().describe('対象のシステムID'),
+      instructions: z.string().optional().describe('AI への指示'),
+      count: z.number().int().min(1).max(20).optional().describe('作る数（既定 5）'),
+    },
+    wrap(({ projectId, ...body }) => call('POST', `/projects/${projectId}/kpis/generate`, { body })),
   );
 
   server.tool(

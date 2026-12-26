@@ -54,7 +54,8 @@ export interface FkSpec {
  *  - keepOnReplace: replace でも行を削除しない
  *  - updateOmit: 既存行を更新するときに触れない列
  *  - keyRemap: 「キーが id の JSON」列（例: BusinessFlow.laneHeights = { [roleId]: 高さ }）
- *  - jsonShapes: 形が決まっている JSON 列。normalize で決めた形だけを残し、schema を JSON Schema に載せる
+ *  - jsonShapes: 形が決まっている JSON 列。normalize で決めた形だけを残し、schema を JSON Schema に載せる。
+ *              中に他モデルの id を持つなら refs に書く（collect で集め、replace で読み替える）
  *  - fillEmptyOnMerge: merge で既存行があったとき、その行の空いている列だけをファイルの値で埋める。
  *              記入済みの列は変えない。値は列ごとのまとめ方（JSON 列など。無い列は「空なら入れる」）。
  *              1 案件 1 行のモデルは、行があるだけで取り込みを丸ごと捨てると中身が黙って消えるため。
@@ -80,7 +81,15 @@ export interface ModelSpec {
   keyRemap?: Array<{ field: string; target: string }>;
   jsonShapes?: Record<
     string,
-    { normalize: (raw: unknown) => unknown; schema: Record<string, unknown> }
+    {
+      normalize: (raw: unknown) => unknown;
+      schema: Record<string, unknown>;
+      refs?: {
+        target: string;
+        collect: (value: unknown) => string[];
+        replace: (value: unknown, ids: ReadonlyMap<string, string>) => unknown;
+      };
+    }
   >;
   fillEmptyOnMerge?: Record<
     string,
@@ -1085,6 +1094,16 @@ export class BundleImporter {
         : shape
           ? shape.normalize(value)
           : value;
+      if (shape?.refs) {
+        const { target: model, collect, replace } = shape.refs;
+        const ids = new Map<string, string>();
+        for (const oldId of collect(data[key])) {
+          const id = await this.resolveId(model, oldId);
+          if (id) ids.set(oldId, id);
+          else this.warnUnresolved(input, key);
+        }
+        data[key] = replace(data[key], ids);
+      }
       if (combine) data[key] = combine(existing?.[key], data[key]);
     }
 

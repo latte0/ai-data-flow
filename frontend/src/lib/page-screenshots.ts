@@ -1,5 +1,5 @@
 // ページ別スクリーンショット API クライアント。
-// 1ページ(slug)に複数ソース（GitHub取り込み / アップロード / 画像URL / Figmaリンク）の参照を持てる。
+// 1つの URL（slug）に複数ソース（GitHub取り込み / アップロード / 画像URL / Figmaリンク）の参照を持てる。
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
 function authToken(): string | null {
@@ -40,7 +40,53 @@ export interface PageScreenshotList {
   repoFullName: string | null;
   branch: string | null;
   items: PageScreenshot[];
+  /** 画面一覧の画面（URL が入っているもの）。同じ URL の画像を並べて出す */
+  screens: PageScreen[];
+  /** その URL を使う業務フローの工程 */
+  usedIn: PageUsage[];
 }
+
+export interface PageScreen {
+  id: string;
+  code: string;
+  name: string;
+  slug: string;
+  images: Array<{ id: string; url: string | null; title: string }>;
+}
+
+export interface PageUsage {
+  slug: string;
+  nodeId: string;
+  nodeLabel: string;
+  flowId: string;
+  flowName: string;
+}
+
+/** 1つの URL にぶら下がるもの。 */
+export interface UrlGroup {
+  slug: string;
+  shots: PageScreenshot[];
+  screens: PageScreen[];
+  usedIn: PageUsage[];
+}
+
+/** 画像・画面一覧の画面・使っている工程を URL ごとにまとめる。画像の無い URL も出す。 */
+export function groupByUrl(list: Pick<PageScreenshotList, 'items' | 'screens' | 'usedIn'>): UrlGroup[] {
+  const groups = new Map<string, UrlGroup>();
+  const at = (slug: string) => {
+    const group = groups.get(slug) ?? { slug, shots: [], screens: [], usedIn: [] };
+    groups.set(slug, group);
+    return group;
+  };
+  for (const item of [...list.items].sort((a, b) => a.order - b.order)) at(item.slug).shots.push(item);
+  for (const screen of list.screens) at(screen.slug).screens.push(screen);
+  for (const usage of list.usedIn) at(usage.slug).usedIn.push(usage);
+  return Array.from(groups.values()).sort((a, b) => a.slug.localeCompare(b.slug));
+}
+
+/** 画像として表示できる URL（Figma は埋め込みなので画像ではない）。 */
+export const screenshotImageUrl = (s: Pick<PageScreenshot, 'source' | 'blobUrl' | 'linkUrl'>): string | null =>
+  s.blobUrl ?? (s.source === 'IMAGE_URL' ? s.linkUrl : null);
 
 export interface ScreenshotImportSummary {
   imported: number;

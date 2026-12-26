@@ -146,7 +146,8 @@ type Texts<K extends string> = Record<K, string>;
 type Row<K extends string> = { id: string } & Texts<K>;
 
 export type CharterGoal = Row<KeyOf<typeof GOAL_FIELDS>>;
-export type CharterCriterion = Row<KeyOf<typeof CRITERION_FIELDS>>;
+/** judgeIds: 判定する人（ステークホルダーの id）。judge は、登録していない相手を書く文字。 */
+export type CharterCriterion = Row<KeyOf<typeof CRITERION_FIELDS>> & { judgeIds: string[] };
 
 /** 画面で使う形。書かれていない項目は '' でそろえてある。 */
 export interface CharterDetails {
@@ -158,7 +159,9 @@ export interface CharterDetails {
 
 type TextsPatch<T> = { [K in keyof T]?: string | null };
 /** 表の行の変更。id で突き合わせ、渡した列だけ変わる。deleted で行ごと消す。 */
-type RowPatch<T extends { id: string }> = { id: string; deleted?: boolean } & TextsPatch<Omit<T, 'id'>>;
+type RowPatch<T extends { id: string }> = { id: string; deleted?: boolean } & {
+  [K in keyof Omit<T, 'id'>]?: T[K] | null;
+};
 
 /** 保存で送る形。渡した項目だけ変わる。 */
 export interface CharterDetailsPatch {
@@ -173,10 +176,18 @@ type Rec = Record<string, unknown>;
 const asRecord = (value: unknown): Rec =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Rec) : {};
 const asText = (value: unknown): string => (typeof value === 'string' ? value : '');
-const isFilled = (value: unknown): boolean => asText(value).trim() !== '';
+const isFilled = (value: unknown): boolean =>
+  Array.isArray(value) ? value.length > 0 : asText(value).trim() !== '';
+const asIds = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string' && id !== '') : [];
 
 const readTexts = <K extends string>(source: unknown, fields: readonly { key: K }[]) =>
   Object.fromEntries(fields.map(({ key }) => [key, asText(asRecord(source)[key])])) as Texts<K>;
+
+const readCriteria = (source: unknown): CharterCriterion[] => {
+  const ids = new Map((Array.isArray(source) ? source : []).map((raw) => [asRecord(raw).id, asIds(asRecord(raw).judgeIds)]));
+  return readRows(source, CRITERION_FIELDS).map((row) => ({ ...row, judgeIds: ids.get(row.id) ?? [] }));
+};
 
 const readRows = <K extends string>(source: unknown, fields: readonly { key: K }[]) =>
   (Array.isArray(source) ? source : []).flatMap((raw) => {
@@ -194,7 +205,7 @@ export function normalizeDetails(raw: unknown): CharterDetails {
       ...readTexts(d.purpose, PURPOSE_FIELDS),
       goals: readRows(asRecord(d.purpose).goals, GOAL_FIELDS),
     },
-    success: { criteria: readRows(asRecord(d.success).criteria, CRITERION_FIELDS) },
+    success: { criteria: readCriteria(asRecord(d.success).criteria) },
     resources: {
       people: readTexts(resources.people, RESOURCE_STATES),
       assets: readTexts(resources.assets, RESOURCE_STATES),
@@ -212,15 +223,15 @@ function applyTexts<T extends object>(now: T, patch: object | undefined): T {
   return { ...now, ...Object.fromEntries(changed.map(([key, value]) => [key, value ?? ''])) };
 }
 
-function applyRows<K extends string>(
-  now: Row<K>[],
+function applyRows<T extends { id: string }>(
+  now: T[],
   patches: { id: string; deleted?: boolean }[] | undefined,
-  fields: readonly { key: K }[],
-): Row<K>[] {
+  empty: Omit<T, 'id'>,
+): T[] {
   return (patches ?? []).reduce((rows, { deleted, ...patch }) => {
     if (deleted) return rows.filter((row) => row.id !== patch.id);
     const found = rows.some((row) => row.id === patch.id);
-    const next = found ? rows : [...rows, { ...readTexts({}, fields), id: patch.id } as Row<K>];
+    const next = found ? rows : [...rows, { ...empty, id: patch.id } as T];
     return next.map((row) => (row.id === patch.id ? applyTexts(row, patch) : row));
   }, now);
 }
@@ -253,9 +264,14 @@ export function applyCharterPatch(
     background: applyTexts(now.background, patch.background),
     purpose: {
       ...applyTexts(now.purpose, purposeTexts),
-      goals: applyRows(now.purpose.goals, goals, GOAL_FIELDS),
+      goals: applyRows(now.purpose.goals, goals, readTexts({}, GOAL_FIELDS)),
     },
-    success: { criteria: applyRows(now.success.criteria, patch.success?.criteria, CRITERION_FIELDS) },
+    success: {
+      criteria: applyRows(now.success.criteria, patch.success?.criteria, {
+        ...readTexts({}, CRITERION_FIELDS),
+        judgeIds: [],
+      }),
+    },
     resources: {
       people: applyTexts(now.resources.people, patch.resources?.people),
       assets: applyTexts(now.resources.assets, patch.resources?.assets),
@@ -263,6 +279,33 @@ export function applyCharterPatch(
     },
   };
   return { ...next, details };
+}
+
+// ---------------------------------------------------------------------------
+// 判定する人
+// ---------------------------------------------------------------------------
+
+type Person = { id: string; name: string };
+
+/** 選んだ人の、いまの登録名。登録から消えた人は出さない。 */
+export const judgeNames = (judgeIds: readonly string[], people: readonly Person[]): string[] =>
+  judgeIds.flatMap((id) => people.find((person) => person.id === id)?.name ?? []);
+
+export const judgeText = (
+  { judgeIds, judge }: Pick<CharterCriterion, 'judgeIds' | 'judge'>,
+  people: readonly Person[],
+): string => [...judgeNames(judgeIds, people), judge].filter(Boolean).join('、');
+
+/** 「田中、監査役」のような文字から、登録されている人を見つける。決められない名前は文字のまま残す。 */
+export function parseJudges(text: string, people: readonly Person[]): Pick<CharterCriterion, 'judgeIds' | 'judge'> {
+  const judgeIds: string[] = [];
+  const rest: string[] = [];
+  for (const name of text.split(/[、,，\n]/).map((part) => part.trim()).filter(Boolean)) {
+    const found = people.filter((person) => person.name.trim() === name);
+    if (found.length !== 1) rest.push(name);
+    else if (!judgeIds.includes(found[0].id)) judgeIds.push(found[0].id);
+  }
+  return { judgeIds, judge: rest.join('、') };
 }
 
 // ---------------------------------------------------------------------------
@@ -292,6 +335,7 @@ export function charterProgress(charter: ProjectCharter | null) {
     purpose: count([c.purpose, ...Object.values(purposeTexts), hasRows(goals)]),
     success: count([c.successCriteria, hasRows(d.success.criteria)]),
     resources: count(Object.values(d.resources).flatMap((cells) => Object.values(cells))),
+    deciders: count([c.sponsorStakeholderId, c.approverStakeholderId]),
     scope: count(SCOPE_FIELDS.map(({ key }) => c[key])),
   };
 }

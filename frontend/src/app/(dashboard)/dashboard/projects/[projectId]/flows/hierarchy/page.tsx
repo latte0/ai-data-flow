@@ -23,6 +23,8 @@ import {
   type Node,
   type Edge,
   type NodeProps,
+  Panel,
+  useReactFlow,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { Loader2, GitFork, Layers, CornerDownRight, AlertCircle } from 'lucide-react';
@@ -30,6 +32,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { HowToPanel } from '@/components/ui/how-to-panel';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { FULL_SCREEN_CLASS, FullScreenButton, useFullScreen } from '@/components/ui/full-screen';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
 
@@ -224,6 +227,8 @@ function FlowHierarchyMap() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const { fitView } = useReactFlow();
+  const fullScreen = useFullScreen(() => void fitView({ padding: 0.2, duration: 200 }));
 
   const getHeaders = useCallback(() => {
     const token = localStorage.getItem('accessToken');
@@ -365,7 +370,7 @@ function FlowHierarchyMap() {
         'フローのスイムレーン図でノードを右クリックし「詳細フロー作成」を選ぶと、そのノードの詳細フロー（子）が作られ、ここに親子としてぶら下がります。',
         'カードにマウスを乗せると、その親子系統がハイライトされます。矢印ラベルは「どのノードから派生したか」を表します。',
         'カードをクリックすると、そのフローのスイムレーン図（編集画面）を開きます。',
-        '右下のミニマップ・左下のコントロールで全体把握・ズーム・フィットができます。',
+        '右下のミニマップ・左下のコントロールで全体把握・ズーム・フィットができます。右上の「全画面」で画面いっぱいに広げられます（Esc で解除）。',
       ]}
       shortcuts={[{ keys: 'Shift+/（?）', desc: 'この操作方法を開く' }]}
     />
@@ -402,7 +407,7 @@ function FlowHierarchyMap() {
         </div>
       )}
 
-      <Card className="flex-1 overflow-hidden border-gray-200 bg-white">
+      <Card className={fullScreen.on ? `${FULL_SCREEN_CLASS} rounded-none border-0` : 'flex-1 overflow-hidden border-gray-200 bg-white'}>
         <CardContent className="h-full p-0">
           {items.length > 0 ? (
             <ReactFlow
@@ -421,6 +426,9 @@ function FlowHierarchyMap() {
               className="bg-gray-50"
             >
               <Background color="#e2e8f0" gap={22} />
+              <Panel position="top-right">
+                <FullScreenButton {...fullScreen} className="bg-white" />
+              </Panel>
               <Controls
                 showInteractive={false}
                 className="rounded-lg border border-gray-200 bg-white shadow-sm"

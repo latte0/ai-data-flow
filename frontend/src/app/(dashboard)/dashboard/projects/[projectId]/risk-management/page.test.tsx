@@ -1,0 +1,322 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ReadOnlyProvider } from '@/components/read-only-context';
+import RiskManagementPage from './page';
+
+vi.mock('next/navigation', () => ({ useParams: () => ({ projectId: 'p1' }) }));
+vi.mock('@/components/ui/manual-dialog', () => ({ ManualButton: () => null }));
+vi.mock('@/components/io/FeatureSectionIo', () => ({ FeatureSectionIo: () => null }));
+
+type Row = Record<string, unknown> & { id: string };
+const row = (id: string, patch = {}): Row => ({
+  id, projectId: 'p1', event: id, type: 'リスク', order: 0, lifecycle: 'RESPONDING', responsePlan: '手を打つ',
+  probabilityScore: 2, impactScore: 2, ownerStakeholderId: 's1', riskType: 'THREAT', ...patch,
+});
+const CANDIDATE = {
+  event: '回答が遅れ、移行が遅れるおそれがある', reason: '回答待ちのまま期限が近い',
+  evidence: [{ source: 'INQUIRY', label: '確認事項', text: '桁数は？（回答待ち）' }],
+  riskType: 'THREAT', categoryId: 'c1', probabilityScore: 4, impactScore: 5, strategy: '軽減',
+  responsePlan: '先に催促する', contingencyPlan: null, trigger: null, ownerStakeholderId: 's1',
+};
+
+let risks: Row[];
+let sent: Array<[string, string, Record<string, unknown>]>;
+let suggest: () => Response;
+let failCreate: string | null;
+let signs: unknown[];
+let fills: unknown;
+const SIGN = {
+  key: 'task-overdue', title: '期限を過ぎたタスクがある', count: 6, items: [{ text: '設計（期限 2026-12-20、進み 0%）', path: 'tasks/t1' }],
+  firstStep: '担当の人に、あと何日かかるかを聞く。', registeredRiskId: null,
+  risk: { event: '後ろの作業まで遅れるおそれがある', probabilityScore: 4, impactScore: 3, strategy: '軽減', responsePlan: '1件ずつ見る', contingencyPlan: '日程をずらす', trigger: '減らない', categoryId: 'c1' },
+};
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+beforeEach(() => {
+  risks = [];
+  sent = [];
+  failCreate = null;
+  signs = [];
+  fills = { fills: [], remaining: 0 };
+  suggest = () =>
+    json({
+      suggestions: [CANDIDATE, { ...CANDIDATE, event: '担当者が足りなくなるおそれがある', evidence: [{ source: 'TASK', label: 'タスク', text: '移行（担当が未定）' }] }],
+      sources: [{ label: '確認事項', count: 22 }, { label: 'タスク', count: 6 }],
+    });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const path = String(url).replace(/^.*\/api/, '');
+      const method = init?.method ?? 'GET';
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (method !== 'GET') sent.push([method, path, body]);
+      if (path.endsWith('/risks/suggest')) return suggest();
+      if (path.endsWith('/risks/signs')) return json(signs);
+      if (path.endsWith('/risks/fill')) return json(fills);
+      if (path.endsWith('/meeting-occurrences')) return json([{ id: 'm1', projectId: 'p1', title: '定例', heldAt: '2026-12-15T01:00:00Z', minutes: '担当が足りない' }]);
+      if (path.endsWith('/review')) {
+        const id = path.split('/')[2];
+        const grew = body.result === 'GREW' ? { probabilityScore: 3 } : {};
+        const closed = body.result === 'CLOSED' ? { lifecycle: 'CLOSED' } : {};
+        risks = risks.map((r) => (r.id === id ? { ...r, reviewedAt: new Date().toISOString(), ...grew, ...closed } : r));
+        return json(risks.find((r) => r.id === id));
+      }
+      if (path === '/projects/p1/risks' && method === 'POST') {
+        if (body.event === failCreate) return json({}, 500);
+        risks = [...risks, row(`n${risks.length}`, body)];
+        return json(risks[risks.length - 1]);
+      }
+      if (method === 'PATCH') {
+        const id = path.split('/').pop();
+        risks = risks.map((r) => (r.id === id ? { ...r, ...body } : r));
+        return json(risks.find((r) => r.id === id));
+      }
+      if (path === '/projects/p1/risks') return json(risks);
+      if (path.endsWith('/risk-categories')) return json([{ id: 'c1', projectId: 'p1', name: 'スケジュール', order: 0 }]);
+      if (path.endsWith('/stakeholders')) return json([{ id: 's1', projectId: 'p1', name: '田中', affiliation: '購買部', order: 0 }]);
+      if (path.includes('/tasks')) return json({ tasks: [], dependencies: [] });
+      return json([]);
+    }),
+  );
+});
+afterEach(() => vi.unstubAllGlobals());
+
+async function open(canEdit = true) {
+  const user = userEvent.setup();
+  render(
+    <ReadOnlyProvider value={{ canEdit } as never}>
+      <RiskManagementPage />
+    </ReadOnlyProvider>,
+  );
+  await waitFor(() => expect(screen.queryByText('読み込んでいます')).toBeNull());
+  return user;
+}
+const names = () =>
+  within(screen.getByRole('table', { name: 'リスクの一覧' })).getAllByRole('row').slice(1)
+    .map((r) => within(r).getByRole('button', { name: /を開く$/ }).textContent);
+
+describe('リスクマネジメント', () => {
+  it('まだ1件もないときは、AI での洗い出しと、自分で書くことを案内する', async () => {
+    const user = await open();
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'AIで洗い出す' }).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: '質問に答えて見つける' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '自分で書く' }));
+    expect(screen.getByRole('dialog', { name: 'リスクを追加' })).toBeTruthy();
+  });
+
+  it('大きいものから並べ、「いま見るもの」を押すとその分だけにする', async () => {
+    risks = [
+      row('小さい'),
+      row('大きいのに策がない', { probabilityScore: 5, impactScore: 4, responsePlan: null }),
+      row('担当がいない', { probabilityScore: 3, impactScore: 3, ownerStakeholderId: null }),
+    ];
+    const user = await open();
+    expect(names()).toEqual(['大きいのに策がない', '担当がいない', '小さい']);
+    const now = screen.getByRole('region', { name: 'いま見るもの' });
+    await user.click(within(now).getByRole('button', { name: /担当が決まっていない/ }));
+    expect(names()).toEqual(['担当がいない']);
+    await user.click(screen.getByRole('button', { name: '絞り込みを外す' }));
+    expect(names()).toHaveLength(3);
+    await user.type(screen.getByRole('searchbox'), '策が');
+    expect(names()).toEqual(['大きいのに策がない']);
+  });
+
+  it('洗い出した候補を根拠と一緒に見て、選んだものだけ登録する', async () => {
+    const user = await open();
+    await user.click(screen.getAllByRole('button', { name: 'AIで洗い出す' })[0]);
+    const dialog = screen.getByRole('dialog', { name: 'AIでリスクを洗い出す' });
+    await user.type(within(dialog).getByRole('textbox', { name: /特に見てほしいこと/ }), '移行');
+    await user.click(within(dialog).getByRole('button', { name: '洗い出す' }));
+    await within(dialog).findByText('桁数は？（回答待ち）', { exact: false });
+    expect(sent[0]).toEqual(['POST', '/projects/p1/risks/suggest', { focus: '移行' }]);
+    expect(within(dialog).getByText(/確認事項 22件・タスク 6件/)).toBeTruthy();
+    expect(sent).toHaveLength(1); // 選ぶまで登録しない
+
+    await user.click(within(dialog).getByRole('checkbox', { name: /担当者が足りなくなる/ }));
+    await user.click(within(dialog).getByRole('button', { name: '選んだ1件を登録' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(sent.slice(1).map(([, path, body]) => [path, body.event])).toEqual([['/projects/p1/risks', CANDIDATE.event]]);
+    expect(String(sent[1][2].note)).toContain('確認事項「桁数は？（回答待ち）」');
+    expect(names()).toEqual([CANDIDATE.event]);
+    expect(screen.getByRole('status').textContent).toContain('1件を登録しました');
+  });
+
+  it('洗い出しに失敗したら理由を出し、やり直せる。登録に失敗した候補は残す', async () => {
+    const ok = suggest;
+    suggest = () => json({ message: 'AI鍵が未設定です。' }, 400);
+    const user = await open();
+    await user.click(screen.getAllByRole('button', { name: 'AIで洗い出す' })[0]);
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: '洗い出す' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('AI鍵が未設定です。');
+    suggest = ok;
+    failCreate = CANDIDATE.event;
+    await user.click(within(dialog).getByRole('button', { name: '洗い出す' }));
+    await user.click(await within(dialog).findByRole('button', { name: '選んだ2件を登録' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('1件を登録できませんでした');
+    expect(within(dialog).getAllByRole('checkbox')).toHaveLength(1);
+    expect(risks.map((r) => r.event)).toEqual(['担当者が足りなくなるおそれがある']);
+  });
+
+  it('自動の点検は開いただけで並び、中身・最初の一歩を見て、そのまま登録できる', async () => {
+    signs = [SIGN, { ...SIGN, key: 'new-year', title: '年末年始に期限があるタスクがある', count: 1, registeredRiskId: 'old' }];
+    risks = [row('old')];
+    const user = await open();
+    const panel = await screen.findByRole('region', { name: '自動の点検' });
+    await within(panel).findByText('期限を過ぎたタスクがある');
+    const [first, second] = within(panel).getAllByRole('listitem').filter((li) => li.parentElement!.closest('li') === null);
+    expect(within(first).getByText('6件')).toBeTruthy();
+    expect(within(first).getByRole('link', { name: /設計（期限/ })).toHaveAttribute('href', '/dashboard/projects/p1/tasks/t1');
+    expect(first.textContent).toContain('担当の人に、あと何日かかるかを聞く。');
+    expect(first.textContent).toContain('ほか5件');
+    expect(within(second).queryByRole('button', { name: 'リスクに登録' })).toBeNull();
+
+    signs = [{ ...SIGN, registeredRiskId: 'n1' }];
+    await user.click(within(first).getByRole('button', { name: 'リスクに登録' }));
+    await waitFor(() => expect(within(panel).queryByRole('button', { name: 'リスクに登録' })).toBeNull());
+    expect(sent).toHaveLength(1);
+    expect(sent[0][2]).toMatchObject({ event: SIGN.risk.event, signKey: 'task-overdue', categoryId: 'c1', lifecycle: 'IDENTIFIED', type: 'リスク' });
+    expect(String(sent[0][2].note)).toContain('設計（期限 2026-12-20、進み 0%）');
+    await user.click(within(panel).getByRole('button', { name: '登録したリスクを開く' }));
+    expect(screen.getByRole('dialog', { name: 'リスクを編集' })).toBeTruthy();
+  });
+
+  it('空欄を AI で埋める: 案を確かめ、選んだものだけを保存する', async () => {
+    risks = [
+      row('a', { probabilityScore: null, impactScore: null }),
+      row('b', { responsePlan: null, strategy: '軽減' }),
+      row('c', { strategy: '軽減' }),
+    ];
+    fills = {
+      fills: [
+        { riskId: 'a', reason: '回答待ちが多い', patch: { probabilityScore: 5, impactScore: 4, strategy: '回避', ownerStakeholderId: 's1' } },
+        { riskId: 'b', reason: null, patch: { responsePlan: '先に聞く' } },
+      ],
+      remaining: 3,
+    };
+    const user = await open();
+    await user.click(screen.getByRole('button', { name: /空欄を AI で埋める（2件）/ }));
+    const dialog = screen.getByRole('dialog', { name: '空欄を AI で埋める' });
+    await within(dialog).findByText('回答待ちが多い');
+    expect(dialog.textContent).toContain('田中');
+    expect(dialog.textContent).toContain('残り3件');
+    expect(sent).toHaveLength(1); // 案を出しただけでは保存しない
+    await user.click(within(dialog).getByRole('checkbox', { name: /^b/ }));
+    await user.click(within(dialog).getByRole('button', { name: '選んだ1件に入れる' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(sent.slice(1)).toEqual([['PATCH', '/risks/a', { probabilityScore: 5, impactScore: 4, strategy: '回避', ownerStakeholderId: 's1' }]]);
+  });
+
+  it('週1回の見直し: 1件ずつ押すだけで進み、押しまちがいは戻せる', async () => {
+    const old = '2020-01-01T00:00:00Z';
+    risks = [
+      row('重い', { probabilityScore: 4, impactScore: 5, createdAt: old }),
+      row('軽い', { createdAt: old }),
+      row('今週見た', { createdAt: old, reviewedAt: new Date().toISOString() }),
+      row('終わり', { createdAt: old, lifecycle: 'CLOSED' }),
+    ];
+    const user = await open();
+    await user.click(screen.getByRole('button', { name: /見直しを始める（2件）/ }));
+    const dialog = screen.getByRole('dialog', { name: '週1回の見直し' });
+    expect(dialog.textContent).toContain('1 / 2件');
+    expect(within(dialog).getByText('重い')).toBeTruthy(); // 大きいものから
+    await user.click(within(dialog).getByRole('button', { name: /終わった/ }));
+    await within(dialog).findByText('2 / 2件');
+    expect(sent).toEqual([['POST', '/risks/重い/review', { result: 'CLOSED' }]]);
+
+    await user.click(within(dialog).getByRole('button', { name: '1つ前を取り消す' }));
+    await within(dialog).findByText('1 / 2件');
+    expect(sent[1]).toEqual(['PATCH', '/risks/重い', { probabilityScore: 4, impactScore: 5, lifecycle: 'RESPONDING', reviewedAt: null }]);
+
+    await user.click(within(dialog).getByRole('button', { name: /変わらない/ }));
+    await within(dialog).findByText('2 / 2件');
+    await user.click(within(dialog).getByRole('button', { name: /大きくなった/ }));
+    await within(dialog).findByText(/見直しが終わりました/);
+    expect(sent.slice(2).map(([, path, body]) => [path, body.result])).toEqual([['/risks/重い/review', 'SAME'], ['/risks/軽い/review', 'GREW']]);
+    await user.click(within(dialog).getByRole('button', { name: '閉じる' }));
+    expect(screen.queryByRole('button', { name: /見直しを始める/ })).toBeNull();
+  });
+
+  it('会議の記録から拾う: 会議を選ぶか、議事録を貼り付ける', async () => {
+    const user = await open();
+    await user.click(screen.getAllByRole('button', { name: 'AIで洗い出す' })[0]);
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('radio', { name: /登録した会議/ }));
+    expect(within(dialog).getByRole('button', { name: '洗い出す' })).toBeDisabled();
+    await user.selectOptions(await within(dialog).findByRole('combobox', { name: '会議' }), 'm1');
+    await user.click(within(dialog).getByRole('button', { name: '洗い出す' }));
+    await within(dialog).findByRole('button', { name: '選んだ2件を登録' });
+    await user.click(within(dialog).getByRole('radio', { name: /貼り付ける/ }));
+    await user.type(within(dialog).getByRole('textbox', { name: '議事録' }), '担当が足りない');
+    await user.click(within(dialog).getByRole('button', { name: 'もう一度洗い出す' }));
+    await within(dialog).findByRole('button', { name: '選んだ2件を登録' });
+    expect(sent.map(([, , body]) => body)).toEqual([{ meetingOccurrenceId: 'm1' }, { meetingText: '担当が足りない' }]);
+  });
+
+  it('質問に答えるだけで候補が出て、選んだものを登録できる', async () => {
+    const user = await open();
+    await user.click(screen.getByRole('button', { name: '質問に答えて見つける' }));
+    const dialog = screen.getByRole('dialog', { name: '質問に答えてリスクを見つける' });
+    const groups = within(dialog).getAllByRole('radiogroup');
+    const next = within(dialog).getByRole('button', { name: '候補を見る' });
+    expect(next).toBeDisabled();
+    for (const group of groups) {
+      await user.click(within(group).getByRole('radio', { name: group === groups[0] ? 'いいえ' : 'はい' }));
+    }
+    await user.click(next);
+    await user.click(within(dialog).getByRole('button', { name: '選んだ1件を登録' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(sent).toHaveLength(1);
+    expect(risks).toHaveLength(1);
+  });
+
+  it('編集は変えた内容を保存し、画面にない昔の項目も消さない', async () => {
+    risks = [row('r1', { event: '遅れる', needsMtg: '要', status: '対応中', note: 'メモ', deadline: '2027/1/15' })];
+    const user = await open();
+    await user.click(screen.getByRole('button', { name: '遅れるを開く' }));
+    const dialog = screen.getByRole('dialog', { name: 'リスクを編集' });
+    await user.selectOptions(within(dialog).getByRole('combobox', { name: '起きやすさ' }), '5');
+    await user.selectOptions(within(dialog).getByRole('combobox', { name: '影響の大きさ' }), '4');
+    expect(within(dialog).getByText(/大（5 × 4 = 20）/)).toBeTruthy();
+    await user.click(within(dialog).getByRole('radio', { name: /回避/ }));
+    await user.click(within(dialog).getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(sent).toHaveLength(1);
+    expect(sent[0][0]).toBe('PATCH');
+    expect(sent[0][2]).toMatchObject({
+      event: '遅れる', probabilityScore: 5, impactScore: 4, strategy: '回避', needsMtg: '要', status: '対応中',
+      note: 'メモ', deadline: '2027/1/15', ownerStakeholderId: 's1', responsePlan: '手を打つ',
+    });
+  });
+
+  it('前の画面や取り込みで入れた対応策と担当は、そのまま続きを書ける', async () => {
+    risks = [row('古いリスク', { responsePlan: null, countermeasure: '方式を打ち合わせる', ownerStakeholderId: null, owner: '情報システム部門', categoryId: 'c1' })];
+    const user = await open();
+    await user.click(screen.getByRole('button', { name: '古いリスクを開く' }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByLabelText(/対応策/)).toHaveValue('方式を打ち合わせる');
+    expect(within(dialog).getByRole('combobox', { name: '担当' })).toHaveDisplayValue('情報システム部門（名前だけ）');
+    await user.type(within(dialog).getByLabelText(/対応策/), '。決まったら再見積する');
+    await user.click(within(dialog).getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0][2]).toMatchObject({ responsePlan: '方式を打ち合わせる。決まったら再見積する', owner: '情報システム部門' });
+  });
+
+  it('閲覧だけの人は、開いて読めるが、追加・洗い出し・保存はできない', async () => {
+    risks = [row('r1', { probabilityScore: null, createdAt: '2020-01-01T00:00:00Z' })];
+    signs = [SIGN];
+    const user = await open(false);
+    await screen.findByText(SIGN.title);
+    expect(screen.queryByRole('button', { name: 'AIで洗い出す' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'リスクを追加' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /質問に答えて|空欄を AI|見直しを始める|リスクに登録/ })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'r1を開く' }));
+    const dialog = screen.getByRole('dialog');
+    expect((within(dialog).getByRole('combobox', { name: '起きやすさ' }) as HTMLSelectElement).matches(':disabled')).toBe(true);
+    expect(within(dialog).queryByRole('button', { name: '保存' })).toBeNull();
+    await user.click(within(dialog).getByRole('button', { name: '閉じる' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});

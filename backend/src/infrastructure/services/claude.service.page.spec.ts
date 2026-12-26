@@ -228,3 +228,59 @@ describe('ClaudeService page extraction', () => {
     expect(heartbeat).toHaveBeenCalledTimes(52);
   });
 });
+
+describe('ClaudeService.fillRisks', () => {
+  const context = {
+    evidence: [{ ref: 'E1', label: 'タスク', text: '移行' }],
+    risks: ['R1 遅れる'],
+    people: ['P1 田中'],
+  };
+  const reply = (text: string) => ({ text, model: 'm', usage: null }) as never;
+
+  it('空欄のあるリスクと記録を渡し、返事をそのまま返す。形の違う返事は失敗にする', async () => {
+    const { service } = makeService();
+    const runLlm = jest
+      .spyOn(service as never, 'runLlm' as never)
+      .mockResolvedValueOnce(reply('{"risks":[{"risk":"R1"}]}'))
+      .mockResolvedValueOnce(reply('{"x":1}'));
+    await expect(service.fillRisks(context, 'sk')).resolves.toEqual([{ risk: 'R1' }]);
+    const sent = runLlm.mock.calls[0][0] as unknown as { messages: { content: string }[] };
+    for (const part of ['E1 [タスク] 移行', '- R1 遅れる', '- P1 田中']) expect(sent.messages[0].content).toContain(part);
+    await expect(service.fillRisks(context, 'sk')).rejects.toThrow('解析に失敗');
+  });
+});
+
+describe('ClaudeService.suggestRisks', () => {
+  const context = {
+    evidence: [{ ref: 'E1', label: 'タスク', text: '移行（期限 2026-12-20・過ぎている）' }],
+    existing: ['登録済みのこと'],
+    categories: ['スケジュール'],
+    people: ['P1 田中'],
+    focus: '移行',
+    count: 5,
+  };
+  const reply = (text: string) => ({ text, model: 'm', usage: null }) as never;
+
+  it('番号付きの記録と登録済みのリスクを渡し、返事の候補をそのまま返す', async () => {
+    const { service } = makeService();
+    const runLlm = jest
+      .spyOn(service as never, 'runLlm' as never)
+      .mockResolvedValueOnce(reply('```json\n{"risks":[{"event":"x"}]}\n```'));
+    await expect(service.suggestRisks(context, 'sk')).resolves.toEqual([{ event: 'x' }]);
+    const sent = runLlm.mock.calls[0][0] as unknown as { system: string; messages: { content: string }[] };
+    expect(sent.system).toContain('最大 5 件');
+    for (const part of ['E1 [タスク] 移行', '- 登録済みのこと', '- スケジュール', '- P1 田中', '# 特に見てほしいこと\n移行']) {
+      expect(sent.messages[0].content).toContain(part);
+    }
+  });
+
+  it('0件は成功、形の違う返事は失敗にする', async () => {
+    const { service } = makeService();
+    jest
+      .spyOn(service as never, 'runLlm' as never)
+      .mockResolvedValueOnce(reply('{"risks":[]}'))
+      .mockResolvedValueOnce(reply('{"items":[]}'));
+    await expect(service.suggestRisks(context, 'sk')).resolves.toEqual([]);
+    await expect(service.suggestRisks(context, 'sk')).rejects.toThrow('解析に失敗');
+  });
+});

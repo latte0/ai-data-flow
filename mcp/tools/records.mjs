@@ -3,10 +3,12 @@
  *
  * 1ルート1ツールにすると、ツールの一覧だけで会話の枠を使ってしまう。
  * そこで「種類（type）→ ルート」の表を1つ持ち、5つのツール（list / get / create / update / delete）で共有する。
+ * 一覧でも更新でもない1回きりの操作（やり直し・適用など）は RECORD_ACTIONS に置き、record_action で行う。
  * 専用ツールがある操作はこの表に入れない（例: タスクの更新は task_update）。
  *
  * 入れてはいけないもの: 会社・プロジェクト・メンバー・招待・APIキー・トークン・個人/会社の設定・
- * 認証情報を持つ接続（GitHub / DB / 外部トラッカー / Webhook）。
+ * 認証情報を持つ接続（GitHub / DB / 外部トラッカー / Webhook。扱える操作だけ connections.mjs にある）。
+ * 道具にしないルートは、理由をつけて ../excluded_routes.mjs に書く。
  *
  * ルートの :projectId / :parentId / :id は、ツールの同名の引数で埋める。parentId の意味は parent に書く。
  */
@@ -14,6 +16,7 @@
 import { z } from 'zod';
 import { wrap } from '../lib/api.mjs';
 import { describeRoute } from '../lib/openapi.mjs';
+import { fillRoute } from '../lib/route.mjs';
 
 const ACTIONS = ['list', 'get', 'create', 'update', 'delete'];
 
@@ -37,6 +40,11 @@ export const RECORD_TYPES = {
   asis_memo: resource('ASISメモ', 'asis-memos', LIST_CREATE_EDIT),
   issue_tree: resource('イシューツリー', 'issue-trees', EDIT, 'PUT'),
   issue_node: resource('全ツリーのイシューノード', 'issue-nodes', ['list']),
+  issue_node_verification: {
+    label: 'イシューノードの検証結果と根拠',
+    parent: 'ツリーID',
+    update: 'PUT /issue-trees/:parentId/nodes/:id/verification',
+  },
   gap: resource('GAP', 'gap-items', ['get', 'delete']),
   overview_matrix: resource('俯瞰マトリクス', 'overview-matrices'),
 
@@ -65,7 +73,11 @@ export const RECORD_TYPES = {
   },
   page_screenshot: resource('画面のスクリーンショット', 'page-screenshots', EDIT),
   screen: resource('画面一覧の画面（目的・項目・操作・決まりごとなどの仕様）', 'screens'),
-  screen_image: resource('画面一覧の画像（登録は画面から）', 'screen-images', EDIT),
+  screen_image: resource('画面一覧の画像（登録は file_upload）', 'screen-images', EDIT),
+  screen_link_options: {
+    label: '画面につなげるロール・要求・フロー・テーブルの候補（id=プロジェクトID）',
+    get: 'GET /projects/:id/screens/link-options',
+  },
 
   // DFD・関係性マップ・図
   dfd_node: resource('DFDのノード', 'dfd-nodes', EDIT),
@@ -85,7 +97,13 @@ export const RECORD_TYPES = {
 
   // データカタログ
   table: resource('テーブル', 'tables', ['delete']),
-  column: { label: 'カラム', parent: 'テーブルID', delete: 'DELETE /tables/:parentId/columns/:id' },
+  column: {
+    label: 'カラム',
+    parent: 'テーブルID',
+    list: 'GET /tables/:parentId/columns',
+    delete: 'DELETE /tables/:parentId/columns/:id',
+  },
+  table_csv_template: { label: 'テーブルを取り込む CSV のひな形（引数なし）', list: 'GET /tables/import/csv/template' },
   crud_mapping: { label: 'CRUDの登録', delete: 'DELETE /tables/crud-mappings/:id' },
   table_status: {
     label: 'テーブルのステータス',
@@ -122,11 +140,16 @@ export const RECORD_TYPES = {
   daily_digest: resource('日次ダイジェスト', 'daily-digests', EDIT),
   kpi: resource('KPI', 'kpis', ['delete']),
   adoption_status: resource('導入状況', 'adoption-statuses', ['delete']),
-  phase: resource('方法論フェーズ', 'phases', ['delete']),
+  phase: resource('方法論フェーズ', 'phases', ['get', 'create', 'delete']),
+  charter_related: {
+    label: '背景・目的につながる要求・GAP・制約・リスク・KPI などの件数（id=プロジェクトID）',
+    get: 'GET /projects/:id/charter/related',
+  },
 
   // マスタ
   sub_project: resource('領域', 'sub-projects', EDIT, 'PUT'),
   role: resource('ロール', 'roles', EDIT),
+  role_lane_height: { label: 'フロー図のレーンの高さ（id=ロールID）', update: 'PUT /roles/:id/lane-height' },
   system: resource('システム', 'systems', EDIT),
   constraint: resource('制約・前提', 'constraints', EDIT),
   information_type: resource('情報種別', 'information-types', EDIT),
@@ -137,7 +160,7 @@ export const RECORD_TYPES = {
   supplier: resource('仕入先', 'suppliers', LIST_CREATE_EDIT),
   demand_data: resource('需要データ', 'demand-data', LIST_CREATE_EDIT),
 
-  // 添付（ファイル本体のアップロードは画面または multipart で行う）
+  // 添付（ファイル本体は file_upload / file_download）
   attachment: resource('プロジェクトの資料ファイル', 'attachments', ['list', ...EDIT], 'PUT'),
   phase_attachment: {
     label: 'フェーズの添付',
@@ -147,7 +170,7 @@ export const RECORD_TYPES = {
   task_attachment: { label: 'タスクの添付', parent: 'タスクID', list: 'GET /tasks/:parentId/attachments' },
   flow_attachment: { label: 'フローの添付', parent: 'フローID', list: 'GET /business-flows/:parentId/attachments' },
   information_type_attachment: {
-    label: '情報種別の帳票（登録は外部リンクのみ）',
+    label: '情報種別の帳票（create は外部リンクの登録。ファイルは file_upload）',
     parent: '情報種別ID',
     list: 'GET /information-types/:parentId/attachments',
     create: 'POST /information-types/:parentId/attachments/link',
@@ -165,6 +188,10 @@ export const RECORD_TYPES = {
     parent: 'ナレッジ文書ID',
     list: 'GET /knowledge-documents/:parentId/pages',
   },
+  knowledge_document_position: {
+    label: 'ナレッジ文書のグラフ上の位置（id=文書ID）',
+    update: 'PATCH /knowledge-documents/:id/position',
+  },
   knowledge_folder: {
     label: 'ナレッジライブラリのフォルダ',
     list: 'GET /projects/:projectId/knowledge-folders',
@@ -172,7 +199,81 @@ export const RECORD_TYPES = {
     update: 'PATCH /projects/:projectId/knowledge-folders/:id',
     delete: 'DELETE /projects/:projectId/knowledge-folders/:id',
   },
+  knowledge_folder_delete_preview: {
+    label: 'フォルダを消すと何が外れるか（projectId も必要）',
+    get: 'GET /projects/:projectId/knowledge-folders/:id/delete-preview',
+  },
+  knowledge_folder_item: {
+    label: 'フォルダに入れる項目（今ある項目は残る）',
+    parent: 'フォルダID',
+    create: 'POST /projects/:projectId/knowledge-folders/:parentId/items',
+  },
+  knowledge_folder_template: {
+    label: 'フォルダ構成のひな形（会社で共有。create は今のフォルダ構成を保存）',
+    list: 'GET /projects/:projectId/knowledge-folder-templates',
+    create: 'POST /projects/:projectId/knowledge-folder-templates',
+    update: 'PATCH /projects/:projectId/knowledge-folder-templates/:id',
+    delete: 'DELETE /projects/:projectId/knowledge-folder-templates/:id',
+  },
+  knowledge_settings: {
+    label: 'ナレッジの取り込み設定（AI抽出・OCRを使うかなど。id=プロジェクトID）',
+    get: 'GET /projects/:id/knowledge/settings',
+    update: 'PUT /projects/:id/knowledge/settings',
+  },
+  rag_document: { label: '検索用の索引（RAG）の文書', list: 'GET /projects/:projectId/rag/documents' },
+
+  // 取り込みの元と経過
   ingestion_batch: resource('取り込みバッチ', 'ingestion-batches', ['list']),
+  ingestion_source_attachment: {
+    label: '取り込みに使える資料ファイル',
+    list: 'GET /projects/:projectId/ingestion-sources/attachments',
+  },
+  drive_file: {
+    label: 'つないだ Google ドライブのファイル（外部へ通信する）',
+    list: 'GET /projects/:projectId/drive/files',
+  },
+  external_material: {
+    label: 'LINE・Slack から登録した資料の状態（projectId も必要）',
+    get: 'GET /projects/:projectId/external-materials/:id',
+  },
+};
+
+/** 一覧・作成・更新・削除のどれでもない、1回きりの操作。 */
+export const RECORD_ACTIONS = {
+  phase_transition: {
+    label: '方法論フェーズの状態を進める（data.status: NOT_STARTED|IN_PROGRESS|BLOCKED|APPROVED|DONE）',
+    route: 'POST /phases/:id/transition',
+  },
+  knowledge_folder_template_apply: {
+    label: 'フォルダ構成のひな形をプロジェクトに当てる（今あるフォルダは残る。projectId も必要）',
+    route: 'POST /projects/:projectId/knowledge-folder-templates/:id/apply',
+  },
+  knowledge_document_extract: {
+    label: 'ナレッジ文書を AI に読ませ直して、グラフに足す（AI の料金がかかる）',
+    route: 'POST /knowledge-documents/:id/extract',
+  },
+  knowledge_document_page_retry: {
+    label: '読み取りに失敗したナレッジ文書のページのやり直し（id=ページID。AI の料金がかかる）',
+    route: 'POST /knowledge-document-pages/:id/retry',
+  },
+  ingestion_file_skip: {
+    label: '取り込みファイルを飛ばす（data.reason に理由）',
+    route: 'POST /ingestion-files/:id/skip',
+  },
+  job_retry: {
+    label: '失敗したジョブのやり直し（AI を使うジョブなら料金がかかる）',
+    route: 'POST /jobs/:id/retry',
+  },
+  job_resume: {
+    label: '止まった資料の取り込みを、終わっていないページから再開（id=親ジョブID。projectId も必要。AI の料金がかかる）',
+    route: 'POST /projects/:projectId/jobs/:id/resume',
+  },
+  page_screenshot_import: {
+    label:
+      'GitHub の docs/screenshots/ から画面画像を取り込む（id=プロジェクトID。外部へ通信する。' +
+      '元のファイルが消えた画像は Brain Pro からも消える）',
+    route: 'POST /projects/:id/page-screenshots/import',
+  },
 };
 
 /** 関連付けをまるごと置き換えるルート。ids は field の名前で送る。 */
@@ -214,19 +315,7 @@ const typesFor = (action) => Object.keys(RECORD_TYPES).filter((type) => RECORD_T
 const typeList = (action) =>
   '種類: ' + typesFor(action).map((type) => `${type}=${RECORD_TYPES[type].label}`).join(' / ') + '。';
 
-/** "PATCH /constraints/:id" の :xxx を引数で埋める。ID に / が入っていても別のルートにはならない。 */
-function fillRoute(route, args, parent) {
-  const [method, template] = route.split(' ');
-  const path = template.replace(/:(\w+)/g, (_, name) => {
-    if (!args[name]) {
-      throw new Error(`この種類には ${name}${name === 'parentId' ? `（${parent}）` : ''} が必要です`);
-    }
-    return encodeURIComponent(args[name]);
-  });
-  return [method, path];
-}
-
-const projectId = z.string().optional().describe('プロジェクトID（一覧・作成、knowledge_folder で使う）');
+const projectId = z.string().optional().describe('プロジェクトID（一覧・作成と、knowledge_folder で始まる種類で使う）');
 const parentIdFor = (action) =>
   z
     .string()
@@ -251,15 +340,18 @@ export function registerTools(server, call, describe = describeRoute) {
   };
 
   /** 400 は項目名や値の誤りなので、使える項目を添えて返す。 */
-  const send = async (action, args, options) => {
-    const { [action]: route, parent } = RECORD_TYPES[args.type];
-    const [method, path] = fillRoute(route, args, parent);
+  const request = async (route, args, options, parent) => {
+    const [method, path] = fillRoute(route, args, { parentId: parent });
     try {
       return await call(method, path, ...(options ? [options] : []));
     } catch (error) {
       const hint = error?.status === 400 ? await inputs(route) : '';
       throw hint ? new Error(`${error.message}\n${hint}`) : error;
     }
+  };
+  const send = (action, args, options) => {
+    const { [action]: route, parent } = RECORD_TYPES[args.type];
+    return request(route, args, options, parent);
   };
 
   const write = (action, field) =>
@@ -282,7 +374,10 @@ export function registerTools(server, call, describe = describeRoute) {
       filter: z
         .record(z.union([z.string(), z.number(), z.boolean()]))
         .optional()
-        .describe('絞り込み。diagram_element は diagramId、node_attachment は nodeKind と nodeId が必須'),
+        .describe(
+          '絞り込み。必須: diagram_element は diagramKind（FLOW|DFD|OBJECT_MAP）と diagramId、node_attachment は nodeKind と nodeId。' +
+            '任意: rag_document は featureType / scopeLevel / limit、drive_file は folderId / q',
+        ),
     },
     wrap(({ filter, ...args }) => send('list', args, { query: filter })),
   );
@@ -290,7 +385,7 @@ export function registerTools(server, call, describe = describeRoute) {
   server.tool(
     'record_get',
     '専用の取得ツールが無い種類のレコードを 1 件取得する。' + typeList('get'),
-    { type: z.enum(typesFor('get')).describe('種類'), id: z.string().describe('レコードのID') },
+    { type: z.enum(typesFor('get')).describe('種類'), id: z.string().describe('レコードのID'), projectId },
     wrap((args) => send('get', args)),
   );
 
@@ -333,6 +428,20 @@ export function registerTools(server, call, describe = describeRoute) {
       parentId: parentIdFor('delete'),
     },
     wrap((args) => send('delete', args)),
+  );
+
+  server.tool(
+    'record_action',
+    'レコードに対する1回きりの操作（やり直し・適用・状態を進めるなど）を行う。種類: ' +
+      Object.entries(RECORD_ACTIONS).map(([type, { label }]) => `${type}=${label}`).join(' / ') +
+      '。',
+    {
+      type: z.enum(Object.keys(RECORD_ACTIONS)).describe('操作の種類'),
+      id: z.string().describe('対象のID'),
+      projectId,
+      data: z.record(z.any()).optional().describe('操作に添える項目（種類の説明に data. とあるもの）'),
+    },
+    wrap(({ data, ...args }) => request(RECORD_ACTIONS[args.type].route, args, data && { body: data })),
   );
 
   server.tool(

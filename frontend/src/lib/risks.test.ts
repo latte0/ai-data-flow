@@ -222,7 +222,7 @@ describe('lifecycleMeta', () => {
     expect(lifecycleMeta('IDENTIFIED')).toEqual(
       riskLifecycleMeta.IDENTIFIED,
     );
-    expect(lifecycleMeta('CLOSED').label).toBe('終結');
+    expect(lifecycleMeta('CLOSED').label).toBe('終わり');
   });
 
   it('unknown / null values fall back without throwing', () => {

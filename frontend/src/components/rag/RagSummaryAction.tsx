@@ -210,7 +210,7 @@ export function RagSummaryAction({
           <Button variant="outline" onClick={() => setOpen(false)}>閉じる</Button>
           <Button onClick={() => void start()} disabled={presentation.disabled}>
             {state === 'RUNNING' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
-            {status ? '概要を再生成' : '概要を生成'}
+            {status?.generatedAt ? '概要を再生成' : '概要を生成'}
           </Button>
         </DialogFooter>
       </DialogContent>

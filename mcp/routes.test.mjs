@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
+import { EXCLUDED_ROUTES } from './excluded_routes.mjs';
 import { FLOW_INFO_KINDS } from './tools/flows.mjs';
 import { ANALYSIS_KINDS } from './tools/issues_gaps.mjs';
-import { RECORD_LINKS, RECORD_TYPES } from './tools/records.mjs';
 
 /** バックエンドのコントローラから "PATCH /constraints/*" の形で全ルートを読む。 */
 function backendRoutes() {
@@ -26,40 +26,57 @@ function backendRoutes() {
 const normalize = (path) =>
   path.split('?')[0].replace(/\/+/g, '/').replace(/\/$/, '').replace(/:\w+|\$\{[^}]*\}+/g, '*');
 
-function assertExists(routes, method, path, where) {
-  assert.ok(routes.has(`${method} ${normalize(path)}`), `${where}: ${method} ${path} がバックエンドにありません`);
+/** 表の中の "PATCH /constraints/:id" の形の文字列を、入れ子をたどって集める。 */
+function tableRoutes(value) {
+  if (typeof value === 'string') return /^(GET|POST|PUT|PATCH|DELETE) \/\S*$/.test(value) ? [value] : [];
+  return value && typeof value === 'object' ? Object.values(value).flatMap(tableRoutes) : [];
 }
 
-test('ツールが呼ぶルートはすべてバックエンドにある', () => {
-  const routes = backendRoutes();
-  assert.ok(routes.size > 400, `ルートの読み取りに失敗: ${routes.size}件`);
-
+/** 道具が呼ぶルート。call('GET', `/...`) の直書きと、tools/ が export する表から読む。 */
+async function toolRoutes() {
   const dir = new URL('./tools/', import.meta.url);
-  let checked = 0;
+  const found = [];
   for (const file of readdirSync(dir)) {
     if (!file.endsWith('.mjs') || file.endsWith('.test.mjs')) continue;
     const source = readFileSync(new URL(file, dir), 'utf8');
     for (const [, method, path] of source.matchAll(/call\(\s*'(\w+)',\s*[`']([^`']+)[`']/g)) {
-      if (path.includes('_KINDS[')) continue; // 表で決まる送り先は下で確かめる
-      assertExists(routes, method, path, file);
-      checked += 1;
+      if (!path.includes('_KINDS[')) found.push([`${method} ${path}`, file]); // 表で決まる送り先は下で足す
     }
+    for (const route of tableRoutes({ ...(await import(new URL(file, dir))) })) found.push([route, file]);
   }
-  assert.ok(checked > 100);
-
-  for (const path of Object.values(FLOW_INFO_KINDS)) {
-    assertExists(routes, 'GET', `/business-flows/:flowId/${path}`, 'flow_info_get');
-  }
+  for (const path of Object.values(FLOW_INFO_KINDS)) found.push([`GET /business-flows/:id/${path}`, 'flow_info_get']);
   for (const path of Object.values(ANALYSIS_KINDS)) {
-    assertExists(routes, 'GET', `/projects/:projectId/${path}`, 'gap_analysis_get');
-    assertExists(routes, 'PUT', `/projects/:projectId/${path}`, 'gap_analysis_replace');
+    found.push([`GET /projects/:id/${path}`, 'gap_analysis_get'], [`PUT /projects/:id/${path}`, 'gap_analysis_replace']);
   }
-  for (const [type, def] of Object.entries(RECORD_TYPES)) {
-    for (const action of ['list', 'get', 'create', 'update', 'delete']) {
-      if (def[action]) assertExists(routes, ...def[action].split(' '), `record ${type}.${action}`);
-    }
-  }
-  for (const [type, link] of Object.entries(RECORD_LINKS)) {
-    assertExists(routes, ...link.route.split(' '), `link ${type}`);
-  }
+  return found.map(([route, where]) => [normalizeRoute(route), where]);
+}
+
+const normalizeRoute = (route) => {
+  const [method, path] = route.split(/ (.*)/s);
+  return `${method} ${normalize(path)}`;
+};
+const excluded = () => EXCLUDED_ROUTES.flatMap(({ routes }) => routes.map(normalizeRoute));
+
+test('道具が呼ぶルートは、すべてバックエンドにある', async () => {
+  const backend = backendRoutes();
+  assert.ok(backend.size > 400, `ルートの読み取りに失敗: ${backend.size}件`);
+  const used = await toolRoutes();
+  assert.ok(used.length > 300, `道具の読み取りに失敗: ${used.length}件`);
+  assert.deepEqual(used.filter(([route]) => !backend.has(route)), []);
+});
+
+test('バックエンドのルートは、道具・表・入れない一覧のどれかに必ず入っている', async () => {
+  const known = new Set([...(await toolRoutes()).map(([route]) => route), ...excluded()]);
+  const missing = [...backendRoutes()].filter((route) => !known.has(route));
+  assert.deepEqual(missing, [], '道具か表に足すか、理由をつけて excluded_routes.mjs に書いてください');
+});
+
+test('入れない一覧は、理由があり、実在するルートだけで、道具と重ならない', async () => {
+  const backend = backendRoutes();
+  const used = new Set((await toolRoutes()).map(([route]) => route));
+  const routes = excluded();
+  assert.ok(EXCLUDED_ROUTES.every(({ reason }) => reason));
+  assert.deepEqual(routes.filter((route) => !backend.has(route)), [], 'バックエンドに無い');
+  assert.deepEqual(routes.filter((route) => used.has(route)), [], '道具でも使っている');
+  assert.equal(new Set(routes).size, routes.length, '重複がある');
 });

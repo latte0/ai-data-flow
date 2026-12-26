@@ -17,6 +17,7 @@ import { Loader2, Boxes, Import, Plus, Spline, Database } from 'lucide-react';
 import { diagramElementApi, type DiagramElementDto } from '@/lib/diagram-elements';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { FULL_SCREEN_CLASS, useFullScreen } from '@/components/ui/full-screen';
 import { PageHeader } from '@/components/ui/page-header';
 import { HowToPanel } from '@/components/ui/how-to-panel';
 import { ManualButton } from '@/components/ui/manual-dialog';
@@ -68,6 +69,7 @@ export default function ObjectMapPage() {
   const { canEdit } = useReadOnly();
 
   const [graph, setGraph] = useState<ObjectGraphDto | null>(null);
+  const fullScreen = useFullScreen();
   const [tables, setTables] = useState<Table[]>([]);
   const [annotations, setAnnotations] = useState<DataObjectAnnotationDto[]>([]);
   const [subProjects, setSubProjects] = useState<SubProjectMaster[]>([]);
@@ -753,6 +755,7 @@ export default function ObjectMapPage() {
                 '関係線をクリックすると、カーディナリティ（1:1 / 1:多 / 多:多）・ラベルの編集と削除ができます。線の両端の 1/N 表記と線色で種類を確認できます。',
                 'カードをクリックすると右パネルが開き、詳細編集と「所属テーブル」の付け外し、ER図ページへの移動ができます。',
                 'キャンバス下の一覧ビューでも、オブジェクトとリレーションを表形式で編集できます。',
+                'キャンバスの「全画面」で画面いっぱいに広げられます（Esc で解除）。',
               ]}
             />
             <ManualButton feature="object-map" />
@@ -836,7 +839,7 @@ export default function ObjectMapPage() {
       ) : (
         <>
           {/* ===== 領域一覧パネル＋キャンバス＋右サイドパネル ===== */}
-          <div className="flex h-[calc(100vh-340px)] min-h-[420px] gap-3">
+          <div className={fullScreen.on ? `${FULL_SCREEN_CLASS} flex gap-3 p-3` : 'flex h-[calc(100vh-340px)] min-h-[420px] gap-3'}>
             <ScopeMembersPanel
               objects={objects}
               subProjects={subProjects}
@@ -848,6 +851,7 @@ export default function ObjectMapPage() {
             />
             <div className="min-w-0 flex-1 overflow-hidden rounded-lg border border-gray-200">
               <ObjectMapCanvas
+                fullScreen={fullScreen}
                 objects={objects}
                 relations={relations}
                 annotations={annotations}

@@ -16,15 +16,25 @@ import {
   ApiResponse,
   ApiBearerAuth,
   ApiParam,
+  ApiProperty,
   ApiPropertyOptional,
 } from '@nestjs/swagger';
-import { IsString, IsOptional, IsInt, Min, Max } from 'class-validator';
+import { IsDateString, IsIn, IsString, IsOptional, IsInt, MaxLength, Min, Max } from 'class-validator';
 import {
   CreateRiskUseCase,
   GetRisksUseCase,
   UpdateRiskUseCase,
   DeleteRiskUseCase,
   RiskOutput,
+  SuggestRisksOutput,
+  SuggestRisksUseCase,
+  GetRiskSignsUseCase,
+  RiskSignOutput,
+  FillRisksUseCase,
+  FillRisksOutput,
+  ReviewRiskUseCase,
+  RISK_REVIEW_RESULTS,
+  RiskReviewResult,
 } from '../../application';
 import {
   CurrentUser,
@@ -181,6 +191,12 @@ class CreateRiskDto {
   @IsOptional()
   @IsString()
   lifecycle?: string | null;
+
+  @ApiPropertyOptional({ description: '自動の点検の兆しから登録するときの、兆しの種類（signs の key）' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  signKey?: string | null;
 }
 
 class UpdateRiskDto {
@@ -329,6 +345,46 @@ class UpdateRiskDto {
   @IsOptional()
   @IsString()
   lifecycle?: string | null;
+
+  @ApiPropertyOptional({ description: '最後に見直した日時（見直しを取り消すときに戻す。ふだんは review を使う）' })
+  @IsOptional()
+  @IsDateString()
+  reviewedAt?: string | null;
+}
+
+class SuggestRisksDto {
+  @ApiPropertyOptional({ description: '特に見てほしいこと（なくてもよい）' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  focus?: string | null;
+
+  @ApiPropertyOptional({ description: '候補の上限（既定 8）', minimum: 1, maximum: 15 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(15)
+  count?: number;
+
+  @ApiPropertyOptional({ description: '実会議の id。指定すると、その会議の議事録・決定・宿題だけを読む' })
+  @IsOptional()
+  @IsString()
+  meetingOccurrenceId?: string | null;
+
+  @ApiPropertyOptional({ description: '貼り付けた議事録。登録していない会議のときに使う' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(300000)
+  meetingText?: string | null;
+}
+
+class ReviewRiskDto {
+  @ApiProperty({
+    enum: RISK_REVIEW_RESULTS,
+    description: 'SAME=変わらない / GREW=大きくなった（大きさを1つ上げる） / CLOSED=終わった',
+  })
+  @IsIn(RISK_REVIEW_RESULTS)
+  result: RiskReviewResult;
 }
 
 @ApiTags('リスク・ボトルネック')
@@ -340,7 +396,63 @@ export class RiskController {
   constructor(
     private readonly createRiskUseCase: CreateRiskUseCase,
     private readonly getRisksUseCase: GetRisksUseCase,
+    private readonly suggestRisksUseCase: SuggestRisksUseCase,
+    private readonly getRiskSignsUseCase: GetRiskSignsUseCase,
+    private readonly fillRisksUseCase: FillRisksUseCase,
   ) {}
+
+  @Get('signs')
+  @ApiOperation({
+    summary: '自動の点検（リスクの兆し）',
+    description:
+      '確認事項・タスク・日程・決定・成功基準・画面の記録から、リスクの兆しを決まった規則で見つける。AI は使わない。兆しごとに最初の一歩と、登録するときの中身が付く。',
+  })
+  @ApiParam({ name: 'projectId', description: 'プロジェクトID' })
+  async signs(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('projectId') projectId: string,
+  ): Promise<RiskSignOutput[]> {
+    return this.getRiskSignsUseCase.execute({ userId: user.id, projectId });
+  }
+
+  @Post('fill')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: '登録済みのリスクの空欄に AI が案を出す（保存はしない）',
+    description: '起きやすさ・影響・対応のしかた・対応策・起きたときの動き・気づくサイン・担当のうち、いま空欄の項目だけを返す。1回20件まで。',
+  })
+  @ApiParam({ name: 'projectId', description: 'プロジェクトID' })
+  @ApiResponse({ status: 400, description: 'AI鍵が未設定' })
+  async fill(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('projectId') projectId: string,
+  ): Promise<FillRisksOutput> {
+    return this.fillRisksUseCase.execute({ userId: user.id, projectId });
+  }
+
+  @Post('suggest')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'リスクの候補を AI で洗い出す（登録はしない）',
+    description:
+      '背景・目的、制約、GAP、要求、未回答の確認事項、決定、タスク、関係者の懸念、ナレッジの文書を読み、登録済みと重ならない候補を根拠つきで返す。',
+  })
+  @ApiParam({ name: 'projectId', description: 'プロジェクトID' })
+  @ApiResponse({ status: 400, description: '記録がない / AI鍵が未設定' })
+  async suggest(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('projectId') projectId: string,
+    @Body() dto: SuggestRisksDto,
+  ): Promise<SuggestRisksOutput> {
+    return this.suggestRisksUseCase.execute({
+      userId: user.id,
+      projectId,
+      focus: dto.focus,
+      count: dto.count,
+      meetingOccurrenceId: dto.meetingOccurrenceId,
+      meetingText: dto.meetingText,
+    });
+  }
 
   @Get()
   @ApiOperation({ summary: 'リスク一覧取得（プロジェクト内）' })
@@ -399,6 +511,7 @@ export class RiskController {
       contingencyPlan: dto.contingencyPlan,
       trigger: dto.trigger,
       lifecycle: dto.lifecycle,
+      signKey: dto.signKey,
     });
   }
 }
@@ -412,7 +525,21 @@ export class RiskByIdController {
   constructor(
     private readonly updateRiskUseCase: UpdateRiskUseCase,
     private readonly deleteRiskUseCase: DeleteRiskUseCase,
+    private readonly reviewRiskUseCase: ReviewRiskUseCase,
   ) {}
+
+  @Post(':id/review')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'リスクの見直しを残す（変わらない・大きくなった・終わった）' })
+  @ApiParam({ name: 'id', description: 'リスクID' })
+  @ApiResponse({ status: 404, description: 'リスクが見つかりません' })
+  async review(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('id') id: string,
+    @Body() dto: ReviewRiskDto,
+  ): Promise<RiskOutput> {
+    return this.reviewRiskUseCase.execute({ principal: user, id, result: dto.result });
+  }
 
   @Patch(':id')
   @ApiOperation({ summary: 'リスク更新' })
@@ -455,6 +582,7 @@ export class RiskByIdController {
       contingencyPlan: dto.contingencyPlan,
       trigger: dto.trigger,
       lifecycle: dto.lifecycle,
+      reviewedAt: dto.reviewedAt,
     });
   }
 

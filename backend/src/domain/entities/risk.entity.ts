@@ -31,6 +31,10 @@ export interface CreateRiskProps {
   contingencyPlan?: string | null;
   trigger?: string | null;
   lifecycle?: string | null;
+  /** 最後に見直した日時 */
+  reviewedAt?: Date | null;
+  /** 自動の点検から登録したときの、兆しの種類 */
+  signKey?: string | null;
 }
 
 export interface ReconstructRiskProps {
@@ -63,6 +67,8 @@ export interface ReconstructRiskProps {
   contingencyPlan: string | null;
   trigger: string | null;
   lifecycle: string | null;
+  reviewedAt: Date | null;
+  signKey: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -95,6 +101,10 @@ export interface UpdateRiskProps {
   contingencyPlan?: string | null;
   trigger?: string | null;
   lifecycle?: string | null;
+  /** 最後に見直した日時 */
+  reviewedAt?: Date | null;
+  /** 自動の点検から登録したときの、兆しの種類 */
+  signKey?: string | null;
 }
 
 /** エンティティ内部状態（コンストラクタ引数の肥大化を避けるため props 形式） */
@@ -127,6 +137,8 @@ interface RiskState {
   contingencyPlan: string | null;
   trigger: string | null;
   lifecycle: string | null;
+  reviewedAt: Date | null;
+  signKey: string | null;
 }
 
 /**
@@ -208,6 +220,8 @@ export class Risk extends BaseEntity {
         contingencyPlan: props.contingencyPlan?.trim() || null,
         trigger: props.trigger?.trim() || null,
         lifecycle: props.lifecycle?.trim() || null,
+        reviewedAt: props.reviewedAt ?? null,
+        signKey: props.signKey?.trim() || null,
       },
       now,
       now,
@@ -249,6 +263,8 @@ export class Risk extends BaseEntity {
         contingencyPlan: props.contingencyPlan,
         trigger: props.trigger,
         lifecycle: props.lifecycle,
+        reviewedAt: props.reviewedAt,
+        signKey: props.signKey,
       },
       props.createdAt,
       props.updatedAt,
@@ -344,6 +360,12 @@ export class Risk extends BaseEntity {
     }
     if (props.lifecycle !== undefined) {
       this._state.lifecycle = props.lifecycle?.trim() || null;
+    }
+    if (props.reviewedAt !== undefined) {
+      this._state.reviewedAt = props.reviewedAt;
+    }
+    if (props.signKey !== undefined) {
+      this._state.signKey = props.signKey?.trim() || null;
     }
     this.touch();
   }
@@ -460,5 +482,13 @@ export class Risk extends BaseEntity {
 
   get lifecycle(): string | null {
     return this._state.lifecycle;
+  }
+
+  get reviewedAt(): Date | null {
+    return this._state.reviewedAt;
+  }
+
+  get signKey(): string | null {
+    return this._state.signKey;
   }
 }

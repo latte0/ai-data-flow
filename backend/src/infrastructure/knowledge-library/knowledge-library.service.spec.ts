@@ -23,6 +23,17 @@ describe('KnowledgeLibraryService', () => {
     service = new KnowledgeLibraryService(prisma as never);
   });
 
+  it('空白で区切った言葉は、離れていても全部を含むものを探す', async () => {
+    prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'd1', title: '印版の決まり', summary: '', contentText: '在庫を確かめる', blobUrl: null, mimeType: null, updatedAt: now },
+    ]);
+    const result = await service.search('p1', { q: '印版　在庫', itemTypes: ['KNOWLEDGE_DOCUMENT'] });
+    const { AND } = prisma.knowledgeDocument.findMany.mock.calls[0][0].where;
+    expect(AND.map((c: { OR: Array<{ title?: { contains: string } }> }) => c.OR[0].title?.contains)).toEqual(['印版', '在庫']);
+    expect(result.items[0].score).toBeGreaterThan(0);
+    expect(result.items[0].matches).toHaveLength(1);
+  });
+
   it('merges RAG, documents, nodes, chats, and resources into one ranked result', async () => {
     prisma.ragDocument.findMany.mockResolvedValue([
       {

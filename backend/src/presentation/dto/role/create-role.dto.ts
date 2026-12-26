@@ -170,6 +170,9 @@ export class RoleResponseDto {
   @ApiProperty({ description: '所属サブ領域ID（共通マスタ基盤）', nullable: true })
   subProjectId?: string | null;
 
+  @ApiProperty({ description: 'このロールを使っている業務フローの数（一覧だけで返す）', required: false })
+  usageCount?: number;
+
   @ApiProperty()
   createdAt?: Date;
 

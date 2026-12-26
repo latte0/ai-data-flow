@@ -192,6 +192,16 @@ export interface ExtractInput {
   filename: string;
 }
 
+/** リスク洗い出しの入力。evidence は番号付きの記録。 */
+export interface RiskSuggestContext {
+  evidence: Array<{ ref: string; label: string; text: string }>;
+  existing: string[];
+  categories: string[];
+  people: string[];
+  focus: string | null;
+  count: number;
+}
+
 /**
  * プロジェクト充実度（Readiness）分析の入力。
  * 各セクションは方法論エリアの設定件数（count）と目安（target）と状態を持つ。
@@ -1201,6 +1211,97 @@ ${description}`,
       throw new Error('KPI候補の解析に失敗しました（候補配列が空または形式不正です）');
     }
     return raw as GeneratedKpiItem[];
+  }
+
+  /** 登録済みのリスクの空欄に、記録をもとに案を出す。返事の中身の確かめは呼び出し側で行う。 */
+  async fillRisks(
+    context: Pick<RiskSuggestContext, 'evidence' | 'people'> & { risks: string[] },
+    apiKey: string,
+    usage?: LlmUsageContext,
+  ): Promise<unknown[]> {
+    const prompt = await this.resolvePrompt('risk-fill', usage);
+    const usageCtx = this.withPromptVersion(usage, prompt);
+    const list = (items: string[]) =>
+      items.length ? items.map((item) => `- ${item}`).join('\n') : '（なし）';
+
+    const run = await this.runLlm({
+      apiKey,
+      model: prompt.model,
+      maxTokens: 12000,
+      system: prompt.systemPrompt,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            '# 記録',
+            ...context.evidence.map((e) => `${e.ref} [${e.label}] ${e.text}`),
+            '',
+            '# 空欄のあるリスク',
+            list(context.risks),
+            '',
+            '# 関係者',
+            list(context.people),
+          ].join('\n'),
+        },
+      ],
+      usage: usageCtx,
+    });
+    await this.settleRun(run, usageCtx);
+
+    const parsed = this.extractJsonObject(run.text ?? '');
+    if (!Array.isArray(parsed?.risks)) {
+      throw new Error('リスクの空欄の案の解析に失敗しました（risks の配列がありません）');
+    }
+    return parsed.risks;
+  }
+
+  /**
+   * プロジェクトの記録から、リスクの候補を出す。返り値は点検前の配列で、
+   * 根拠の確認などは呼び出し側（toRiskSuggestions）が行う。
+   */
+  async suggestRisks(
+    context: RiskSuggestContext,
+    apiKey: string,
+    usage?: LlmUsageContext,
+  ): Promise<unknown[]> {
+    const prompt = await this.resolvePrompt('risk-suggest', usage);
+    const usageCtx = this.withPromptVersion(usage, prompt);
+    const list = (items: string[]) =>
+      items.length ? items.map((item) => `- ${item}`).join('\n') : '（なし）';
+
+    const run = await this.runLlm({
+      apiKey,
+      model: prompt.model,
+      maxTokens: 12000,
+      system: renderPromptTemplate(prompt.systemPrompt, { count: String(context.count) }),
+      messages: [
+        {
+          role: 'user',
+          content: [
+            '# 記録',
+            ...context.evidence.map((e) => `${e.ref} [${e.label}] ${e.text}`),
+            '',
+            '# 登録済みのリスク',
+            list(context.existing),
+            '',
+            '# 種別',
+            list(context.categories),
+            '',
+            '# 関係者',
+            list(context.people),
+            ...(context.focus ? ['', '# 特に見てほしいこと', context.focus] : []),
+          ].join('\n'),
+        },
+      ],
+      usage: usageCtx,
+    });
+    await this.settleRun(run, usageCtx);
+
+    const parsed = this.extractJsonObject(run.text ?? '');
+    if (!Array.isArray(parsed?.risks)) {
+      throw new Error('リスク候補の解析に失敗しました（risks の配列がありません）');
+    }
+    return parsed.risks;
   }
 
   /**

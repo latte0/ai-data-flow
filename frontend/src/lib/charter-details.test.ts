@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyCharterPatch,
+  judgeText,
+  parseJudges,
   charterProgress,
   describeCharterChange,
   normalizeDetails,
@@ -77,6 +79,42 @@ describe('applyCharterPatch（送る前・送信中の入力を画面に重ね�
   });
 });
 
+describe('判定する人（ステークホルダー管理に登録した人）', () => {
+  const people = [
+    { id: 's1', name: '田中 誠' },
+    { id: 's2', name: '東京事業所 営業・設計' },
+    { id: 's3', name: '佐藤' },
+    { id: 's4', name: '佐藤' },
+  ];
+
+  it('選んだ人の並びを読み、無い・壊れた値は空の並びにする', () => {
+    const read = (judgeIds: unknown) =>
+      normalizeDetails({ success: { criteria: [{ id: 'c', judgeIds }] } }).success.criteria[0].judgeIds;
+    expect(read(['s1', 2, ''])).toEqual(['s1']);
+    expect(read(undefined)).toEqual([]);
+    expect(read('s1')).toEqual([]);
+  });
+
+  it('変更を重ねられ、人だけの行も記入済みと数える', () => {
+    const c = applyCharterPatch(null, { details: { success: { criteria: [{ id: 'c', judgeIds: ['s1'] }] } } });
+    expect(normalizeDetails(c.details).success.criteria[0]).toMatchObject({ judge: '', judgeIds: ['s1'] });
+    expect(charterProgress(c).success.filled).toBe(1);
+  });
+
+  it('いまの登録名と、自由に書いた相手を並べて見せる。登録から消えた人は出さない', () => {
+    expect(judgeText({ judgeIds: ['s1', 'gone'], judge: '監査役' }, people)).toBe('田中 誠、監査役');
+    expect(judgeText({ judgeIds: [], judge: '' }, people)).toBe('');
+  });
+
+  it('貼り付けた名前は、登録されている人なら紐づけ、ほかは文字で残す', () => {
+    expect(parseJudges('田中 誠、監査役', people)).toEqual({ judgeIds: ['s1'], judge: '監査役' });
+    expect(parseJudges('東京事業所 営業・設計\n田中 誠', people)).toEqual({ judgeIds: ['s2', 's1'], judge: '' });
+    // 同じ名前が2人いるときは、どちらか決められないので文字のまま残す
+    expect(parseJudges('佐藤', people)).toEqual({ judgeIds: [], judge: '佐藤' });
+    expect(parseJudges('', people)).toEqual({ judgeIds: [], judge: '' });
+  });
+});
+
 describe('charterProgress（記入のようす）', () => {
   it('何も無ければすべて 0', () => {
     expect(charterProgress(null)).toEqual({
@@ -84,6 +122,7 @@ describe('charterProgress（記入のようす）', () => {
       purpose: { filled: 0, total: 4 },
       success: { filled: 0, total: 2 },
       resources: { filled: 0, total: 9 },
+      deciders: { filled: 0, total: 2 },
       scope: { filled: 0, total: 3 },
     });
   });

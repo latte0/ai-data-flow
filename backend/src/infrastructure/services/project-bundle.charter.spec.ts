@@ -60,6 +60,24 @@ describe('案件まるごとの出し入れ（背景・目的）', () => {
     },
   );
 
+  it.each(['replace', 'merge'] as const)(
+    '別の案件へ入れても（%s）、判定する人は、取り込み先の同じ人を指す',
+    async (mode) => {
+      const { db, svc } = setup();
+      const bundle = viaJson(await svc.export(SRC));
+      bundle.entities.charter[0].details.success = {
+        criteria: [{ id: 'c1', criterion: '2件以下', method: '', judge: '監査役', timing: '', judgeIds: [uid(10), uid(99)] }],
+      };
+      const res = await svc.import(DST, bundle, mode, 'u');
+      const person = db.rows('stakeholder').find((r: any) => r.projectId === DST) as any;
+      expect(inTarget(db)[0].details.success.criteria).toEqual([
+        { id: 'c1', criterion: '2件以下', method: '', judge: '監査役', timing: '', judgeIds: [person.id] },
+      ]);
+      // ファイルにも取り込み先にもいない人は外し、そのことを知らせる
+      expect(res.warnings.join()).toContain('紐づけを外しました');
+    },
+  );
+
   it('details を知らない古いファイルと、details が null のファイルを読める', async () => {
     for (const change of [
       (r: any) => delete r.details,

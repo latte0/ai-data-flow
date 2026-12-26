@@ -1537,8 +1537,8 @@ async function main() {
         },
         success: {
           criteria: [
-            { id: 'demo-criterion-1', criterion: '発注ミスが月2件以下', method: '毎月の集計表で見る', judge: '購買部長', timing: jaYm('2027-03') },
-            { id: 'demo-criterion-2', criterion: '発注にかかる工数が40%減', method: 'トライアルの前後で作業時間を比べる', judge: '購買部長', timing: jaYm('2026-09') },
+            { id: 'demo-criterion-1', criterion: '発注ミスが月2件以下', method: '毎月の集計表で見る', judge: '', judgeIds: [stTanaka.id], timing: jaYm('2027-03') },
+            { id: 'demo-criterion-2', criterion: '発注にかかる工数が40%減', method: 'トライアルの前後で作業時間を比べる', judge: '', judgeIds: [stTanaka.id], timing: jaYm('2026-09') },
           ],
         },
         resources: {

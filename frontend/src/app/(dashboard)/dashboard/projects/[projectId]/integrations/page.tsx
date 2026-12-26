@@ -557,9 +557,10 @@ export default function IntegrationsPage() {
             open={howToOpen}
             onOpenChange={setHowToOpen}
             steps={[
-              '「リポジトリ連携」で owner/repo・ブランチ・Personal Access Token を入力して連携します。',
-              'PAT は repo 読み取り権限のあるトークンを使用します（プライベートリポジトリの読み取り用）。',
-              '「今すぐ同期」でコードを解析し、API・テーブル・ステータス・ロール（CRUD権限の元データ）を抽出します。',
+              'GitHub でトークン（読み取り用の鍵）を作ります。作り方は「リポジトリ連携」を押すと出ます。',
+              '「リポジトリ連携」で、リポジトリの名前・ブランチ・トークンを入れて「連携する」を押します。',
+              '画面の画像を取り込むだけなら、つないだあと「ページ別スクリーンショット」の「GitHub から取り込む」を押します。',
+              '「今すぐ同期」を押すと、AI がコードを読み、API・テーブル・ステータス・ロールを取り出します。docs/screenshots/ の画像も一緒に取り込みます。',
               '「自動同期」をONにすると、背景エージェントが指定間隔で commit を監視し、変更を検知するたびに同期します。',
               '「実行履歴」で過去の同期の状態（PENDING/RUNNING/SUCCESS/FAILED）や抽出結果を確認できます。',
             ]}
@@ -595,6 +596,13 @@ export default function IntegrationsPage() {
                 自動同期を有効にすると、背景エージェントが対象ブランチの commit
                 を監視して、変更を検知するたびに同期を実行します。
               </p>
+              <p className="mt-1">
+                つなぐと、リポジトリの docs/screenshots/ に置いた画面の画像も
+                <Link href={`/dashboard/projects/${projectId}/page-screenshots`} className="text-blue-700 underline">
+                  ページ別スクリーンショット
+                </Link>
+                に取り込めます。
+              </p>
             </div>
           </div>
         </CardContent>
@@ -620,7 +628,9 @@ export default function IntegrationsPage() {
                   onChange={(e) => setForm({ ...form, repoFullName: e.target.value })}
                   className="bg-white border-gray-300"
                 />
-                <p className="text-xs text-gray-400">例: my-org/backend-api</p>
+                <p className="text-xs text-gray-500">
+                  GitHub の URL の、github.com/ の後ろの部分です（例: my-org/backend-api）。
+                </p>
               </div>
               <div className="space-y-2">
                 <Label className="text-gray-700">ブランチ</Label>
@@ -635,19 +645,35 @@ export default function IntegrationsPage() {
 
             <div className="space-y-2">
               <Label className="text-gray-700 flex items-center gap-1.5">
-                Personal Access Token <span className="text-red-500">*</span>
-                <HelpTooltip text="GitHubの個人アクセストークン。リポジトリのコードを読み取るために使います。repo 読み取り権限のあるトークンを入力してください。" />
+                トークン（Personal Access Token） <span className="text-red-500">*</span>
+                <HelpTooltip text="BrainPro がリポジトリを読むための鍵です。読み取りだけができるものを作ってください。" />
               </Label>
               <Input
                 type="password"
-                placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
+                placeholder="github_pat_xxxxxxxxxxxx"
                 value={form.token}
                 onChange={(e) => setForm({ ...form, token: e.target.value })}
                 autoComplete="off"
                 className="bg-white border-gray-300 font-mono"
               />
-              <p className="text-xs text-gray-400">
-                プライベートリポジトリの読み取りに使用します。repo 読み取り権限のあるトークンを入力してください。
+              <ol className="list-decimal space-y-0.5 pl-5 text-xs text-gray-600">
+                <li>
+                  <a
+                    href="https://github.com/settings/personal-access-tokens/new"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-blue-700 underline"
+                  >
+                    GitHub のトークンを作る画面
+                  </a>
+                  を開き、名前と期限を決めます。
+                </li>
+                <li>「Repository access」で「Only select repositories」を選び、つなぐリポジトリを選びます。</li>
+                <li>「Permissions」の「Contents」を「Read-only」にします。</li>
+                <li>「Generate token」を押し、出てきた文字をここに貼ります。</li>
+              </ol>
+              <p className="text-xs text-gray-500">
+                会社のリポジトリは、GitHub の管理者の許可が要ることがあります。期限が切れたら、この連携を削除して、新しいトークンでつなぎ直します。
               </p>
             </div>
 

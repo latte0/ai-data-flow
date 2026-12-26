@@ -2653,6 +2653,8 @@ model Risk {
   contingencyPlan    String? @map("contingency_plan") @db.Text // コンティンジェンシー計画
   trigger            String? @db.Text // トリガー条件
   lifecycle          String? @default("IDENTIFIED") // IDENTIFIED / ANALYZED / RESPONDING / MONITORING / OCCURRED / CLOSED
+  reviewedAt         DateTime? @map("reviewed_at") // 最後に見直した日時
+  signKey            String? @map("sign_key") // 自動の点検から登録したときの、兆しの種類
 
   project          Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
   category         RiskCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)

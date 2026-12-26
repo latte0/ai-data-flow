@@ -4,7 +4,8 @@
  * details は JSON 1列に次をまとめて持つ。
  *  - background: 背景の小項目（きっかけ / 外部環境 / 困りごと / なぜ今）
  *  - purpose:    目的の小項目（会社の方針 / 実現すること）と、測れる目標の表
- *  - success:    成功基準の表
+ *  - success:    成功基準の表。判定する人は、ステークホルダーの id（judgeIds）と、
+ *                登録していない相手を書く文字（judge）の両方で持てる
  *  - resources:  会社としての 人・もの・金 × ASIS / TOBE / GAP の9マス
  *
  * 昔からある background / purpose / successCriteria（文章）はこの JSON に移さず、
@@ -42,7 +43,21 @@ type Texts<K extends string> = Partial<Record<K, string>>;
 type Row<K extends string> = { id: string } & Record<K, string>;
 
 export type CharterGoal = Row<(typeof CHARTER_GOAL_KEYS)[number]>;
-export type CharterCriterion = Row<(typeof CHARTER_CRITERION_KEYS)[number]>;
+/** judgeIds: 判定する人（ステークホルダーの id）。だれもいないときは項目ごと持たない。 */
+export type CharterCriterion = Row<(typeof CHARTER_CRITERION_KEYS)[number]> & {
+  judgeIds?: string[];
+};
+
+/** 表の行の形。texts=文字の列、people=ステークホルダーの id を並べて持つ列。 */
+interface RowShape {
+  texts: readonly string[];
+  people?: string;
+}
+const GOAL_ROW: RowShape = { texts: CHARTER_GOAL_KEYS };
+const CRITERION_ROW: RowShape = {
+  texts: CHARTER_CRITERION_KEYS,
+  people: 'judgeIds',
+};
 
 /** 保存する形。空の項目は持たない（表の行だけは空の列も '' で持つ）。 */
 export interface CharterDetails {
@@ -95,19 +110,33 @@ function pickTexts(source: unknown, keys: readonly string[]): Rec {
   );
 }
 
-function toRow(source: Rec, id: string, keys: readonly string[]): Rec {
+/** id の並び。文字でない値と重なりは落とす。 */
+const asIds = (value: unknown): string[] =>
+  Array.isArray(value)
+    ? Array.from(
+        new Set(
+          value.filter((v): v is string => typeof v === 'string' && !isBlank(v)),
+        ),
+      )
+    : [];
+
+function toRow(source: Rec, id: string, shape: RowShape): Rec {
+  const people = shape.people ? asIds(source[shape.people]) : [];
   return {
     id,
-    ...Object.fromEntries(keys.map((key) => [key, asText(source[key])])),
+    ...Object.fromEntries(
+      shape.texts.map((key) => [key, asText(source[key])]),
+    ),
+    ...(people.length ? { [shape.people!]: people } : {}),
   };
 }
 
 /** id のある行だけを、決めた列にそろえて取り出す。 */
-function pickRows(source: unknown, keys: readonly string[]): Rec[] {
+function pickRows(source: unknown, shape: RowShape): Rec[] {
   if (!Array.isArray(source)) return [];
   return source.flatMap((raw) => {
     const row = asRecord(raw);
-    return isBlank(row.id) ? [] : [toRow(row, asText(row.id), keys)];
+    return isBlank(row.id) ? [] : [toRow(row, asText(row.id), shape)];
   });
 }
 
@@ -144,14 +173,14 @@ function transform(
   current: unknown,
   other: unknown,
   mergeTexts: (now: Rec, other: Rec, keys: readonly string[]) => Rec,
-  mergeRows: (now: Rec[], other: unknown, keys: readonly string[]) => Rec[],
+  mergeRows: (now: Rec[], other: unknown, shape: RowShape) => Rec[],
 ): CharterDetails | null {
   const now = asRecord(current);
   const next = asRecord(other);
   const texts = (a: unknown, b: unknown, keys: readonly string[]) =>
     mergeTexts(pickTexts(a, keys), asRecord(b), keys);
-  const rows = (a: unknown, b: unknown, keys: readonly string[]) =>
-    mergeRows(pickRows(a, keys), b, keys);
+  const rows = (a: unknown, b: unknown, shape: RowShape) =>
+    mergeRows(pickRows(a, shape), b, shape);
 
   return build({
     background: texts(now.background, next.background, CHARTER_BACKGROUND_KEYS),
@@ -159,12 +188,12 @@ function transform(
     goals: rows(
       asRecord(now.purpose).goals,
       asRecord(next.purpose).goals,
-      CHARTER_GOAL_KEYS,
+      GOAL_ROW,
     ),
     criteria: rows(
       asRecord(now.success).criteria,
       asRecord(next.success).criteria,
-      CHARTER_CRITERION_KEYS,
+      CRITERION_ROW,
     ),
     resources: Object.fromEntries(
       CHARTER_RESOURCE_KEYS.map((key) => [
@@ -215,7 +244,7 @@ export function mergeCharterDetails(
       }
       return next;
     },
-    (now, change, keys) => {
+    (now, change, shape) => {
       if (!Array.isArray(change)) return now;
       let next = now;
       for (const raw of change) {
@@ -226,13 +255,15 @@ export function mergeCharterDetails(
           next = next.filter((r) => r.id !== id);
         } else if (exists) {
           const changed = Object.fromEntries(
-            keys
+            [...shape.texts, shape.people ?? '']
               .filter((key) => row[key] !== undefined)
-              .map((key) => [key, asText(row[key])]),
+              .map((key) => [key, row[key]]),
           );
-          next = next.map((r) => (r.id === id ? { ...r, ...changed } : r));
+          next = next.map((r) =>
+            r.id === id ? toRow({ ...r, ...changed }, id, shape) : r,
+          );
         } else {
-          next = [...next, toRow(row, id || newId(), keys)];
+          next = [...next, toRow(row, id || newId(), shape)];
         }
       }
       return next;
@@ -249,17 +280,40 @@ export function fillEmptyCharterDetails(
     current,
     incoming,
     (now, other, keys) => pickTexts({ ...pickTexts(other, keys), ...now }, keys),
-    (now, other, keys) => [
+    (now, other, shape) => [
       ...now,
-      ...pickRows(other, keys).filter(
+      ...pickRows(other, shape).filter(
         (row) => !now.some((r) => r.id === row.id),
       ),
     ],
   );
 }
 
+/** 表の中で選ばれている、ステークホルダーの id。 */
+export function charterPersonIds(rawDetails: unknown): string[] {
+  const criteria = normalizeCharterDetails(rawDetails)?.success?.criteria ?? [];
+  return asIds(criteria.flatMap((row) => row.judgeIds ?? []));
+}
+
+/** 取り込み: 選ばれている人の id を、取り込み先の id に読み替える。対応する人がいなければ外す。 */
+export function replaceCharterPersonIds(
+  rawDetails: unknown,
+  ids: ReadonlyMap<string, string>,
+): CharterDetails | null {
+  const details = normalizeCharterDetails(rawDetails);
+  if (!details?.success?.criteria) return details;
+  const criteria = details.success.criteria.map((row) => ({
+    ...row,
+    judgeIds: (row.judgeIds ?? []).flatMap((id) => ids.get(id) ?? []),
+  }));
+  return normalizeCharterDetails({ ...details, success: { criteria } });
+}
+
 const hasContent = (row: Rec): boolean =>
-  Object.entries(row).some(([key, value]) => key !== 'id' && !isBlank(value));
+  Object.entries(row).some(
+    ([key, value]) =>
+      key !== 'id' && (Array.isArray(value) ? value.length > 0 : !isBlank(value)),
+  );
 
 /** 背景・目的・成功基準のうち、文章か小項目のどちらかが書かれている数（0〜3）。 */
 export function countCharterBlocks(charter: CharterTexts | null): number {
@@ -295,8 +349,12 @@ const RESOURCE_LABELS = { people: '人', assets: 'もの', money: '金' } as con
 /**
  * 背景・目的を AI の前提情報に入れるための行。未記入の項目は出さない。
  * 長い文章で前提情報が埋まらないよう、1項目と全体の長さを抑える。
+ * peopleNames: 判定する人の id → 名前（charterPersonIds で集めて渡す）
  */
-export function charterContextLines(charter: CharterTexts | null): string[] {
+export function charterContextLines(
+  charter: CharterTexts | null,
+  peopleNames: ReadonlyMap<string, string> = new Map(),
+): string[] {
   if (!charter) return [];
   const details = normalizeCharterDetails(charter.details);
   const lines: string[] = [];
@@ -343,7 +401,12 @@ export function charterContextLines(charter: CharterTexts | null): string[] {
   for (const c of details?.success?.criteria ?? []) {
     addRow('成功の判定', c.criterion, [
       ['確かめ方', c.method],
-      ['判定する人', c.judge],
+      [
+        '判定する人',
+        [...(c.judgeIds ?? []).map((id) => peopleNames.get(id) ?? ''), c.judge]
+          .filter((name) => !isBlank(name))
+          .join('、'),
+      ],
       ['時期', c.timing],
     ]);
   }
@@ -363,11 +426,23 @@ export function charterContextLines(charter: CharterTexts | null): string[] {
 const textProps = (keys: readonly string[]) =>
   Object.fromEntries(keys.map((key) => [key, { type: 'string' }]));
 
-const rowsSchema = (keys: readonly string[]) => ({
+const rowsSchema = ({ texts, people }: RowShape) => ({
   type: 'array',
   items: {
     type: 'object',
-    properties: { id: { type: 'string' }, ...textProps(keys) },
+    properties: {
+      id: { type: 'string' },
+      ...textProps(texts),
+      ...(people
+        ? {
+            [people]: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Stakeholder ids',
+            },
+          }
+        : {}),
+    },
     required: ['id'],
   },
 });
@@ -385,12 +460,12 @@ export const CHARTER_DETAILS_JSON_SCHEMA: Record<string, unknown> = {
       type: 'object',
       properties: {
         ...textProps(CHARTER_PURPOSE_KEYS),
-        goals: rowsSchema(CHARTER_GOAL_KEYS),
+        goals: rowsSchema(GOAL_ROW),
       },
     },
     success: {
       type: 'object',
-      properties: { criteria: rowsSchema(CHARTER_CRITERION_KEYS) },
+      properties: { criteria: rowsSchema(CRITERION_ROW) },
     },
     resources: {
       type: 'object',

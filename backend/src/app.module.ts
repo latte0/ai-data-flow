@@ -217,6 +217,10 @@ import {
   // Risk
   CreateRiskUseCase,
   GetRisksUseCase,
+  SuggestRisksUseCase,
+  GetRiskSignsUseCase,
+  FillRisksUseCase,
+  ReviewRiskUseCase,
   UpdateRiskUseCase,
   DeleteRiskUseCase,
   // RiskCategory
@@ -1137,6 +1141,10 @@ import { PromptService } from './infrastructure/prompts/prompt.service';
     // Risk
     CreateRiskUseCase,
     GetRisksUseCase,
+    SuggestRisksUseCase,
+    GetRiskSignsUseCase,
+    FillRisksUseCase,
+    ReviewRiskUseCase,
     UpdateRiskUseCase,
     DeleteRiskUseCase,
     // RiskCategory

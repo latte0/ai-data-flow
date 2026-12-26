@@ -18,7 +18,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { Prisma } from '@prisma/client';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiConsumes } from '@nestjs/swagger';
 import { IsString, IsOptional, IsIn, IsNumber } from 'class-validator';
-import { normalizeScreenSlug } from '../../application';
+import { normalizeScreenSlug, screenPageImage } from '../../application';
 import { PrismaService } from '../../infrastructure/persistence/prisma/prisma.service';
 import { ProjectAccessService } from '../../infrastructure/services/project-access.service';
 import { ScreenshotImportService } from '../../infrastructure/services/screenshot-import.service';
@@ -113,9 +113,14 @@ export class PageScreenshotController {
   ) {}
 
   @Get()
-  @ApiOperation({ summary: 'ページ別スクリーンショット一覧（GitHub連携の有無も返す）' })
+  @ApiOperation({
+    summary: 'ページ別スクリーンショット一覧',
+    description:
+      'items（画像）のほかに、GitHub 連携の有無、同じ URL で結び付く画面一覧の画面と画像（screens）、' +
+      'その URL を使う業務フローの工程（usedIn）を返す。',
+  })
   async list(@Param('projectId') projectId: string) {
-    const [items, connection] = await Promise.all([
+    const [items, connection, screens, links] = await Promise.all([
       this.prisma.pageScreenshot.findMany({
         where: { projectId },
         orderBy: [{ slug: 'asc' }, { order: 'asc' }, { caption: 'asc' }],
@@ -124,12 +129,50 @@ export class PageScreenshotController {
         where: { projectId },
         orderBy: { createdAt: 'asc' },
       }),
+      this.prisma.screen.findMany({
+        where: { projectId, path: { not: null } },
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          path: true,
+          images: {
+            select: { id: true, blobUrl: true, caption: true },
+            orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
+          },
+        },
+        orderBy: [{ order: 'asc' }, { code: 'asc' }],
+      }),
+      this.prisma.flowNodeScreen.findMany({
+        where: { node: { flow: { projectId } } },
+        select: {
+          slug: true,
+          node: { select: { id: true, label: true, flow: { select: { id: true, name: true } } } },
+        },
+        orderBy: [{ node: { flow: { name: 'asc' } } }, { node: { order: 'asc' } }],
+      }),
     ]);
     return {
       connected: !!connection,
       repoFullName: connection?.repoFullName ?? null,
       branch: connection?.branch ?? null,
       items: items.map((i) => toResponse(i as Row)),
+      screens: screens
+        .filter((s) => s.path?.trim())
+        .map((s) => ({
+          id: s.id,
+          code: s.code,
+          name: s.name,
+          slug: normalizeScreenSlug(s.path),
+          images: s.images.map((image) => screenPageImage(s, image)),
+        })),
+      usedIn: links.map(({ slug, node }) => ({
+        slug,
+        nodeId: node.id,
+        nodeLabel: node.label,
+        flowId: node.flow.id,
+        flowName: node.flow.name,
+      })),
     };
   }
 

@@ -1,5 +1,5 @@
 import { PrismaService } from '../persistence/prisma/prisma.service';
-import { charterContextLines } from '../../domain';
+import { charterContextLines, charterPersonIds } from '../../domain';
 
 /**
  * 自然言語→図生成のプロンプトに注入するプロジェクト前提情報を組み立てる。
@@ -52,7 +52,17 @@ export async function buildProjectContextText(
   if (infoTypes.length)
     lines.push(`情報種別（INPUT/OUTPUT）: ${infoTypes.map((t) => t.name).join(' / ')}`);
   if (screens.length) lines.push(`画面: ${screens.map((s) => `${s.code} ${s.name}`).join(' / ')}`);
-  const charterLines = charterContextLines(charter);
+  const personIds = charterPersonIds(charter?.details);
+  const people = personIds.length
+    ? await prisma.stakeholder.findMany({
+        where: { projectId, id: { in: personIds } },
+        select: { id: true, name: true },
+      })
+    : [];
+  const charterLines = charterContextLines(
+    charter,
+    new Map(people.map((p) => [p.id, p.name])),
+  );
   if (charterLines.length)
     lines.push(
       'プロジェクトの背景・目的（参考。ここに書かれた目標や不足を、業務の手順として足さないこと）:',

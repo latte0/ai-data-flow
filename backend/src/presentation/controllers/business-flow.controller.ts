@@ -40,9 +40,11 @@ import {
   FLOW_ROLE_TYPES,
   ParsedFlowchart,
   checkFlowGraph,
+  loadPageImages,
   loadFlowGraphContext,
   mergeFlowchartEdges,
   normalizeNodeScreens,
+  type PageImages,
   parseMermaidFlowchart,
   toMermaidFlowchart,
   persistFlowGraph,
@@ -1035,13 +1037,6 @@ class UpdateFlowAnnotationDto {
   fillOpacity?: number | null;
 }
 
-type ScreenThumbnail = {
-  slug: string;
-  source: string;
-  blobUrl: string | null;
-  linkUrl: string | null;
-};
-
 @ApiTags('Business Flows')
 @ApiBearerAuth()
 @ProjectScopedAccess()
@@ -1209,12 +1204,11 @@ export class BusinessFlowController {
     const restoreRefsByNode = includeScreens
       ? await this.loadNodeRestoreRefs(nodes)
       : new Map<string, NodeRestoreRefs>();
-    const shotBySlug = includeScreens
-      ? await this.loadScreenThumbnails(
-          flow.projectId,
-          nodes.flatMap((n) => n.screens.map((s) => s.slug)),
-        )
-      : new Map<string, ScreenThumbnail>();
+    const pageImages = await loadPageImages(
+      this.prisma,
+      flow.projectId,
+      includeScreens ? nodes.flatMap((n) => n.screens.map((s) => s.slug)) : [],
+    );
 
     const edges = await this.prisma.flowEdge.findMany({
       where: { flowId: id },
@@ -1288,7 +1282,7 @@ export class BusinessFlowController {
             : null,
         })),
         screens: includeScreens
-          ? n.screens.map((s) => this.toScreenResponse(s, shotBySlug))
+          ? n.screens.map((s) => this.toScreenResponse(s, pageImages))
           : [],
         processingTime: n.processingTime,
         handledCount: n.handledCount,
@@ -1961,46 +1955,30 @@ export class BusinessFlowController {
       this.prisma.flowNodeScreen.deleteMany({ where: { nodeId } }),
       this.prisma.flowNodeScreen.createMany({ data: screens.map((s) => ({ ...s, nodeId })) }),
     ]);
-    const [rows, shots] = await Promise.all([
+    const [rows, pageImages] = await Promise.all([
       this.prisma.flowNodeScreen.findMany({ where: { nodeId }, orderBy: { order: 'asc' } }),
-      this.loadScreenThumbnails(
-        flow.projectId,
-        screens.map((s) => s.slug),
-      ),
+      loadPageImages(this.prisma, flow.projectId, screens.map((s) => s.slug)),
     ]);
-    return rows.map((s) => this.toScreenResponse(s, shots));
-  }
-
-  /** slug ごとの代表スクリーンショット（並び順の先頭）を引く。 */
-  private async loadScreenThumbnails(
-    projectId: string,
-    slugs: string[],
-  ): Promise<Map<string, ScreenThumbnail>> {
-    const bySlug = new Map<string, ScreenThumbnail>();
-    if (slugs.length === 0) return bySlug;
-    const shots = await this.prisma.pageScreenshot.findMany({
-      where: { projectId, slug: { in: Array.from(new Set(slugs)) } },
-      select: { slug: true, source: true, blobUrl: true, linkUrl: true },
-      orderBy: [{ order: 'asc' }, { caption: 'asc' }],
-    });
-    for (const shot of shots) if (!bySlug.has(shot.slug)) bySlug.set(shot.slug, shot);
-    return bySlug;
+    return rows.map((s) => this.toScreenResponse(s, pageImages));
   }
 
   private toScreenResponse(
     s: { id: string; slug: string; label: string | null; order: number },
-    shots: Map<string, ScreenThumbnail>,
+    pageImages: PageImages,
   ) {
-    const shot = shots.get(s.slug);
+    const shot = pageImages.shotOf(s.slug);
+    const images = pageImages.imagesOf(s.slug, s.label);
     return {
       id: s.id,
       slug: s.slug,
       label: s.label,
       order: s.order,
-      /** 画像として表示できる URL（Figma は埋め込みなので画像ではない）。 */
-      imageUrl: shot ? (shot.blobUrl ?? (shot.source === 'IMAGE_URL' ? shot.linkUrl : null)) : null,
+      /** 代表の1枚（そのまま表示できるもの）。Figma は埋め込みなので画像ではない。 */
+      imageUrl: images.find((i) => i.url)?.url ?? null,
       figmaUrl: shot?.source === 'FIGMA' ? shot.linkUrl : null,
-      hasScreenshot: !!shot,
+      hasScreenshot: !!shot || images.length > 0,
+      /** この URL にある画像の全部。1つの URL に画面が複数あってよい。 */
+      images,
     };
   }
 

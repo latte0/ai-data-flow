@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { KnowledgeLibraryItemType, Prisma } from '@prisma/client';
-import { findSectionMatches } from '../../domain';
+import { findSectionMatches, searchTerms } from '../../domain';
 import { PrismaService } from '../persistence/prisma/prisma.service';
 import {
   KnowledgeLibraryResultItem,
@@ -41,12 +41,16 @@ export class KnowledgeLibraryService {
       if (folderCount !== 1) throw new NotFoundException('フォルダが見つかりません');
     }
     const enabled = new Set(input.itemTypes?.length ? input.itemTypes : ALL_TYPES);
-    const textFilter = q
-      ? {
-          contains: q,
-          mode: Prisma.QueryMode.insensitive,
-        }
-      : undefined;
+    // 空白で区切った言葉は、離れた場所にあっても、全部を含むものだけを残す
+    const terms = searchTerms(q);
+    const textFilter = (...fields: string[]) =>
+      terms.length === 0
+        ? {}
+        : {
+            AND: terms.map((term) => ({
+              OR: fields.map((field) => ({ [field]: { contains: term, mode: Prisma.QueryMode.insensitive } })),
+            })),
+          };
 
     // フォルダ・未分類の絞り込みは、件数を切る前に DB 側で行う。
     // 新しい順の上位だけ取ってから絞ると、古い項目しか無いフォルダが空に見えてしまう。
@@ -78,9 +82,7 @@ export class KnowledgeLibraryService {
               ...folderFilter('RAG'),
               ...(input.ragFeatureType ? { featureType: input.ragFeatureType } : {}),
               ...(input.ragScopeLevel ? { scopeLevel: input.ragScopeLevel } : {}),
-              ...(textFilter
-                ? { OR: [{ title: textFilter }, { summary: textFilter }, { searchText: textFilter }] }
-                : {}),
+              ...textFilter('title', 'summary', 'searchText'),
             },
             include: { sourceReferences: { orderBy: { order: 'asc' } } },
             orderBy: { generatedAt: 'desc' },
@@ -113,9 +115,7 @@ export class KnowledgeLibraryService {
             where: {
               projectId,
               ...folderFilter('KNOWLEDGE_DOCUMENT'),
-              ...(textFilter
-                ? { OR: [{ title: textFilter }, { summary: textFilter }, { contentText: textFilter }] }
-                : {}),
+              ...textFilter('title', 'summary', 'contentText'),
             },
             orderBy: { updatedAt: 'desc' },
             take: limit * 3,
@@ -145,7 +145,7 @@ export class KnowledgeLibraryService {
             where: {
               projectId,
               ...folderFilter('KNOWLEDGE_NODE'),
-              ...(textFilter ? { OR: [{ label: textFilter }, { description: textFilter }] } : {}),
+              ...textFilter('label', 'description'),
             },
             orderBy: { updatedAt: 'desc' },
             take: limit * 3,
@@ -177,7 +177,7 @@ export class KnowledgeLibraryService {
               projectId,
               ...folderFilter('CHAT', 'RESOURCE'),
               source: { in: allowedSources },
-              ...(textFilter ? { OR: [{ title: textFilter }, { content: textFilter }] } : {}),
+              ...textFilter('title', 'content'),
             },
             orderBy: { occurredAt: 'desc' },
             take: limit * 3,
@@ -249,12 +249,13 @@ export class KnowledgeLibraryService {
   }
 
   private score(q: string, title: string, searchableText: string) {
-    if (!q) return 0;
-    const needle = q.toLocaleLowerCase('ja');
+    const terms = searchTerms(q);
+    if (terms.length === 0) return 0;
     const normalizedTitle = title.toLocaleLowerCase('ja');
-    if (normalizedTitle === needle) return 4;
-    return (normalizedTitle.includes(needle) ? 2 : 0) +
-      (searchableText.toLocaleLowerCase('ja').includes(needle) ? 1 : 0);
+    if (normalizedTitle === q.toLocaleLowerCase('ja')) return 4;
+    const text = searchableText.toLocaleLowerCase('ja');
+    const has = (where: string) => terms.filter((term) => where.includes(term)).length / terms.length;
+    return has(normalizedTitle) * 2 + has(text);
   }
 
   private metadataUrl(metadata: Prisma.JsonValue | null): string | null {

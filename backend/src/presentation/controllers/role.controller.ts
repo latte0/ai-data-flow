@@ -66,12 +66,14 @@ export class RoleController {
   async findByProject(
     @Param('projectId') projectId: string,
   ): Promise<RoleResponseDto[]> {
-    const result = await this.getRolesUseCase.execute({
-      projectId,
-    });
-    return result.map((r) => ({
+    const [roles, uses] = await Promise.all([
+      this.getRolesUseCase.execute({ projectId }),
+      this.prisma.flowNode.groupBy({ by: ['roleId', 'flowId'], where: { role: { projectId } } }),
+    ]);
+    return roles.map((r) => ({
       ...r,
       type: r.type as RoleTypeDto,
+      usageCount: uses.filter((use) => use.roleId === r.id).length,
     }));
   }
 

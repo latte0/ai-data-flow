@@ -14,6 +14,18 @@
 import { z } from 'zod';
 import { wrap } from '../lib/api.mjs';
 
+/** エラーの本文だけを残す（保存されている値は、本文のあとに本文の繰り返しと内部の情報が続く）。 */
+const firstLine = (error) => error?.split('\n', 1)[0] ?? null;
+
+/** 送った中身（送り先の URL などを含む）と内部の情報を落とす。 */
+function withoutInternals({ payload: _payload, error, attemptRecords = [], ...job }) {
+  return {
+    ...job,
+    error: firstLine(error),
+    attemptRecords: attemptRecords.map((attempt) => ({ ...attempt, error: firstLine(attempt.error) })),
+  };
+}
+
 export function registerTools(server, call) {
   server.tool(
     'ai_job_enqueue',
@@ -59,7 +71,8 @@ export function registerTools(server, call) {
 
   server.tool(
     'ai_jobs_list',
-    'プロジェクトの直近ジョブ一覧を新しい順で取得する。',
+    'プロジェクトの直近ジョブ一覧を新しい順で取得する。status を渡すと、その状態のジョブを試行の記録つきで返す（管理者だけ）。' +
+      '失敗したジョブのやり直しは record_action の type=job_retry。',
     {
       projectId: z.string().describe('プロジェクトID'),
       limit: z
@@ -67,9 +80,12 @@ export function registerTools(server, call) {
         .int()
         .optional()
         .describe('取得件数（1〜100、既定 20）'),
+      status: z.enum(['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED']).optional().describe('この状態のジョブだけを見る'),
     },
-    wrap(({ projectId, limit }) =>
-      call('GET', `/projects/${projectId}/jobs`, { query: { limit } }),
-    ),
+    wrap(async ({ projectId, limit, status }) => {
+      if (!status) return call('GET', `/projects/${projectId}/jobs`, { query: { limit } });
+      const jobs = await call('GET', `/projects/${projectId}/batch-jobs`, { query: { status, limit } });
+      return jobs.map(withoutInternals);
+    }),
   );
 }

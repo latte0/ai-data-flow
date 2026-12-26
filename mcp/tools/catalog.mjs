@@ -28,11 +28,14 @@ export function registerTools(server, call) {
 
   server.tool(
     'table_get',
-    'テーブル詳細を取得する（カラム含む）。',
+    'テーブル詳細を取得する（カラム含む）。columnId を渡すと、そのカラムの CRUD の登録だけを返す。',
     {
       id: z.string().describe('テーブルID'),
+      columnId: z.string().optional().describe('カラムID（そのカラムを、誰がどの工程で作成・参照・更新・削除するか）'),
     },
-    wrap(({ id }) => call('GET', `/tables/${id}`)),
+    wrap(({ id, columnId }) =>
+      columnId ? call('GET', `/tables/${id}/columns/${columnId}/crud-mappings`) : call('GET', `/tables/${id}`),
+    ),
   );
 
   server.tool(

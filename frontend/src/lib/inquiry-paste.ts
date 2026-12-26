@@ -5,6 +5,7 @@ import {
   type InquiryKind, type InquiryPriority, type InquiryStatus,
 } from '@/lib/inquiries';
 import { CONFIDENCE_LABELS, parseCodes, type Confidence, type RecordSource } from '@/lib/record-fields';
+import { splitDelimited } from './sheet';
 
 export type PasteField =
   | 'ref' | 'kind' | 'title' | 'body' | 'reason' | 'assumption' | 'category' | 'department' | 'person' | 'priority'
@@ -48,35 +49,9 @@ const FIELD_BY_HEADER = new Map(
 
 // ---- 表に分ける ----------------------------------------------------------------
 
-/** 引用符つきの区切り文字の表を読む（セルの中の改行と "" を扱う）。 */
-function parseDelimited(text: string, delimiter: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let cell = '';
-  let quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (quoted) {
-      if (ch !== '"') cell += ch;
-      else if (text[i + 1] === '"') cell += text[++i];
-      else quoted = false;
-    } else if (ch === '"' && cell === '') {
-      quoted = true;
-    } else if (ch === delimiter || ch === '\n') {
-      row.push(cell);
-      cell = '';
-      if (ch === '\n') {
-        rows.push(row);
-        row = [];
-      }
-    } else {
-      cell += ch;
-    }
-  }
-  row.push(cell);
-  rows.push(row);
-  return rows.map((r) => r.map((c) => c.trim())).filter((r) => r.some(Boolean));
-}
+/** 前後の空白と、空の行を落として読む。 */
+const parseDelimited = (text: string, delimiter: string): string[][] =>
+  splitDelimited(text, delimiter).map((r) => r.map((c) => c.trim())).filter((r) => r.some(Boolean));
 
 /** 貼り付けた文字を表にする。タブ → カンマ（列の数がそろうときだけ）→ 1 行 1 件 の順に試す。 */
 export function parseTable(raw: string, isCsv = false): string[][] {

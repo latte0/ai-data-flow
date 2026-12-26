@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ContentNode } from './SwimlaneCanvas';
@@ -53,5 +53,44 @@ describe('業務フローの工程の形', () => {
   it('選ぶと青い縁が付く', () => {
     show('DECISION', { selected: true });
     expect(screen.getByTestId('decision-diamond').querySelectorAll('polygon')).toHaveLength(2);
+  });
+});
+
+describe('画面の画像を横に並べた工程', () => {
+  const shots = [
+    { id: 'a', url: 'https://blob/a.png', title: 'S-01 注文一覧' },
+    { id: 'b', url: 'https://blob/b.png', title: 'S-01 注文一覧（空のとき）' },
+  ];
+  const showShots = (ntype: string, onOpenShots = vi.fn(), onClick = vi.fn()) => ({
+    onOpenShots,
+    onClick,
+    ...render(
+      <ReactFlowProvider>
+        <div data-testid="node" onClick={onClick}>
+          <ContentNode
+            id="n1"
+            data={{ label: '注文を見る', ntype, shots, boxSize: { width: 156, height: 52 }, onOpenShots } as never}
+          />
+        </div>
+      </ReactFlowProvider>,
+    ),
+  });
+
+  it('先頭の画像・画面名・枚数を出し、押すと工程を選ばずに全画面を開く', () => {
+    const { onOpenShots, onClick } = showShots('PROCESS');
+    expect(screen.getByText('注文を見る')).toBeInTheDocument();
+    expect(screen.getByRole('img')).toHaveAttribute('src', 'https://blob/a.png');
+    expect(screen.getByText('S-01 注文一覧')).toBeInTheDocument();
+    expect(screen.getByText('2枚')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /全画面で見る/ }));
+    expect(onOpenShots).toHaveBeenCalledWith('n1');
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it.each(['PROCESS', 'DECISION'])('%s の矢印は、箱ではなく箱と画像を合わせた外枠に付く', (ntype) => {
+    const { container } = showShots(ntype);
+    const frame = screen.getByTestId('node-with-shots');
+    expect(frame.querySelectorAll(':scope > .react-flow__handle')).toHaveLength(8);
+    expect(container.querySelectorAll('.react-flow__handle')).toHaveLength(8);
   });
 });

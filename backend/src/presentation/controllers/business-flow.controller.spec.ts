@@ -13,7 +13,7 @@ function makePrisma(overrides: Record<string, Record<string, jest.Mock>> = {}) {
   };
   const prisma: any = new Proxy(models, {
     get(target, name: string) {
-      if (name === '$transaction') return async (cb: any) => cb(prisma);
+      if (name === '$transaction') return async (cb: any) => (Array.isArray(cb) ? Promise.all(cb) : cb(prisma));
       target[name] ??= new Proxy({ ...(overrides[name] ?? {}) } as Record<string, any>, {
         get(model, method: string) {
           model[method] ??= jest.fn(async (args: any) =>
@@ -258,5 +258,31 @@ describe('BusinessFlowController: 存在しないフロー・ノード', () => {
     await expect(c.update(user, 'none', {})).rejects.toBeInstanceOf(EntityNotFoundError);
     await expect(c.exportMermaid(user, 'none')).rejects.toBeInstanceOf(EntityNotFoundError);
     await expect(c.unlinkChildFlow(user, 'none')).rejects.toBeInstanceOf(EntityNotFoundError);
+  });
+});
+
+describe('BusinessFlowController: 工程で使う画面', () => {
+  it('つなぎ直すと、同じ URL の画像を全部返す', async () => {
+    const prisma = makePrisma({
+      flowNodeScreen: { findMany: jest.fn(async () => [{ id: 's1', slug: '/orders', label: 'S-02 注文', order: 0 }]) },
+      pageScreenshot: {
+        findMany: jest.fn(async () => [
+          { id: 'a', slug: '/orders', caption: '一覧', source: 'UPLOAD', blobUrl: 'https://blob/a.png', linkUrl: null },
+        ]),
+      },
+      screen: {
+        findMany: jest.fn(async () => [
+          { code: 'S-02', name: '注文', path: '/orders', images: [{ id: 'i', blobUrl: '/uploads/i.png', caption: null, filename: 'i.png' }] },
+        ]),
+      },
+    });
+    const controller = makeController(prisma);
+    controller.assertNodeInFlow = jest.fn(async () => undefined);
+    const [screen] = await controller.replaceNodeScreens(user, 'f1', 'n1', { screens: [{ slug: 'orders', label: 'S-02 注文' }] });
+    expect(screen).toMatchObject({ slug: '/orders', imageUrl: 'https://blob/a.png', figmaUrl: null, hasScreenshot: true });
+    expect(screen.images.map((i: { id: string; url: string | null }) => [i.id, i.url])).toEqual([
+      ['i', null],
+      ['a', 'https://blob/a.png'],
+    ]);
   });
 });

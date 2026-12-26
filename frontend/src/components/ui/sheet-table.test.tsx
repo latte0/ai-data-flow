@@ -1,0 +1,270 @@
+import { useState } from 'react';
+import { createEvent, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ReadOnlyProvider } from '@/components/read-only-context';
+import { SheetTable, type SheetChange, type SheetColumn } from './sheet-table';
+
+const COLUMNS: SheetColumn[] = [
+  { key: 'goal', label: '目標', example: '例：ミスを減らす', width: '60%' },
+  { key: 'due', label: '期限', example: '例：3月末', width: '40%' },
+];
+type Row = { id: string; goal: string; due: string };
+const A = { id: 'a', goal: 'A', due: '1月' };
+const B = { id: 'b', goal: 'B', due: '2月' };
+
+/** 保存された行が画面に戻ってくるところまでを、本物の画面と同じにする。 */
+function setup(initial: Row[] = [], { canEdit = true, columns = COLUMNS } = {}) {
+  const onChange = vi.fn();
+  const onDelete = vi.fn();
+  function Host() {
+    const [rows, setRows] = useState<Row[]>(initial);
+    const apply = (changes: SheetChange[]) => {
+      onChange(changes);
+      setRows((now) =>
+        changes.reduce<Row[]>((list, c) => {
+          const found = list.some((r) => r.id === c.id);
+          return found
+            ? list.map((r) => (r.id === c.id ? ({ ...r, ...c } as Row) : r))
+            : [...list, { goal: '', due: '', ...c } as Row];
+        }, now),
+      );
+    };
+    return (
+      <SheetTable
+        title="測れる目標"
+        columns={columns}
+        rows={rows}
+        onChange={apply}
+        onDelete={(ids) => {
+          onDelete(ids);
+          setRows((now) => now.filter((r) => !ids.includes(r.id)));
+        }}
+      />
+    );
+  }
+  const user = userEvent.setup();
+  render(
+    <ReadOnlyProvider value={{ canEdit, level: canEdit ? 'EDIT' : 'VIEW', loading: false }}>
+      <Host />
+    </ReadOnlyProvider>,
+  );
+  return { user, onChange, onDelete };
+}
+
+const grid = () => screen.getByRole('grid', { name: '測れる目標' });
+const cell = (row: number, col: number) =>
+  within(within(grid()).getAllByRole('row')[row]).getAllByRole('gridcell')[col - 1];
+const table = () =>
+  within(grid())
+    .getAllByRole('row')
+    .slice(1)
+    .map((r) => within(r).getAllByRole('gridcell').slice(0, 2).map((c) => c.textContent))
+    .filter((r) => r.some(Boolean));
+const input = () => document.activeElement as HTMLTextAreaElement;
+const paste = (text: string) => fireEvent.paste(input(), { clipboardData: { getData: () => text } });
+const copy = (kind: 'copy' | 'cut' = 'copy') => {
+  let text = '';
+  const event = createEvent[kind](input());
+  Object.defineProperty(event, 'clipboardData', { value: { setData: (_: string, v: string) => { text = v; } } });
+  fireEvent(input(), event);
+  return text;
+};
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('SheetTable（Excel 風の表）', () => {
+  it('見出しと行番号があり、空いている行がいつも下にある', async () => {
+    const { user, onChange } = setup([A]);
+    expect(within(grid()).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(
+      expect.arrayContaining(['目標', '期限']),
+    );
+    const before = within(grid()).getAllByRole('row').length;
+    expect(before).toBe(1 + 5);
+    await user.click(cell(before - 1, 1));
+    await user.keyboard('最後の行{Enter}');
+    expect(within(grid()).getAllByRole('row').length).toBeGreaterThan(before);
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('セルを選んで打つと、中身が入れ替わる。Enter で決めて下へ、Tab で右へ動く', async () => {
+    const { user, onChange } = setup([A, B]);
+    await user.click(cell(1, 1));
+    expect(input()).toHaveAccessibleName('1行目の目標');
+    await user.keyboard('新しい{Enter}');
+    expect(onChange).toHaveBeenLastCalledWith([{ id: 'a', goal: '新しい' }]);
+    expect(input()).toHaveAccessibleName('2行目の目標');
+    await user.keyboard('{Tab}3月{Tab}');
+    expect(onChange).toHaveBeenLastCalledWith([{ id: 'b', due: '3月' }]);
+    expect(input()).toHaveAccessibleName('3行目の目標');
+    expect(table()).toEqual([['新しい', '1月'], ['B', '3月']]);
+  });
+
+  it('いちばん下の行に書いても、Enter と Tab で新しい行へ続けて書ける', async () => {
+    const { user } = setup([]);
+    await user.click(cell(5, 1));
+    await user.keyboard('五{Enter}六{Tab}{Tab}');
+    expect(input()).toHaveAccessibleName('7行目の目標');
+    await user.click(cell(within(grid()).getAllByRole('row').length - 1, 2));
+    const last = within(grid()).getAllByRole('row').length - 1;
+    await user.keyboard('月{Tab}');
+    expect(input()).toHaveAccessibleName(`${last + 1}行目の目標`);
+    expect(table()).toEqual([['五', ''], ['六', ''], ['', '月']]);
+  });
+
+  it('日本語の変換を決める Enter では、セルから出ない', async () => {
+    const { user, onChange } = setup([A]);
+    await user.click(cell(1, 1));
+    fireEvent.compositionStart(input());
+    fireEvent.change(input(), { target: { value: 'みす' } });
+    fireEvent.keyDown(input(), { key: 'Enter', keyCode: 229 });
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.change(input(), { target: { value: 'ミス' } });
+    fireEvent.compositionEnd(input());
+    await user.keyboard('{Enter}');
+    expect(onChange).toHaveBeenCalledWith([{ id: 'a', goal: 'ミス' }]);
+  });
+
+  it('ダブルクリックか F2 で、いまの文章を直せる。Esc でやめられる', async () => {
+    const { user, onChange } = setup([A]);
+    await user.dblClick(cell(1, 1));
+    expect(input()).toHaveValue('A');
+    await user.keyboard('の続き{Escape}');
+    expect(onChange).not.toHaveBeenCalled();
+    expect(table()).toEqual([['A', '1月']]);
+    await user.keyboard('{F2}{Shift>}{Enter}{/Shift}2行目{Enter}');
+    expect(onChange).toHaveBeenCalledWith([{ id: 'a', goal: 'A\n2行目' }]);
+  });
+
+  it('見ただけ・同じ内容なら保存しない。欄の外を押すと、書きかけを保存する', async () => {
+    const { user, onChange } = setup([A]);
+    await user.dblClick(cell(1, 1));
+    await user.click(document.body);
+    expect(onChange).not.toHaveBeenCalled();
+    await user.dblClick(cell(1, 2));
+    await user.keyboard('末');
+    await user.click(document.body);
+    expect(onChange).toHaveBeenCalledWith([{ id: 'a', due: '1月末' }]);
+  });
+
+  it('矢印キーで動き、Shift を足すと範囲を選べる。Delete で範囲を空にする', async () => {
+    const { user, onChange } = setup([A, B]);
+    await user.click(cell(1, 1));
+    await user.keyboard('{ArrowDown}{ArrowRight}{ArrowUp}{ArrowLeft}{Shift>}{ArrowDown}{ArrowRight}{/Shift}');
+    expect(within(grid()).getAllByRole('gridcell', { selected: true })).toHaveLength(4);
+    await user.keyboard('{Delete}');
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith([{ id: 'a', goal: '', due: '' }, { id: 'b', goal: '', due: '' }]);
+  });
+
+  it('Excel から複数のセルを貼ると、行を足しながら1回で保存する。見出しの行は入れない', async () => {
+    const { user, onChange } = setup([A]);
+    await user.click(cell(1, 1));
+    paste(`目標\t期限\n${Array.from({ length: 7 }, (_, i) => `目標${i + 1}\t${i + 4}月`).join('\n')}\n`);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0][0]).toHaveLength(7);
+    expect(onChange.mock.calls[0][0][0]).toEqual({ id: 'a', goal: '目標1', due: '4月' });
+    expect(table()).toEqual(Array.from({ length: 7 }, (_, i) => [`目標${i + 1}`, `${i + 4}月`]));
+  });
+
+  it('1つの値を貼ると、選んでいる範囲すべてに入る。右にはみ出した列は捨てる', async () => {
+    const { user } = setup([A, B]);
+    await user.click(cell(1, 2));
+    await user.keyboard('{Shift>}{ArrowDown}{/Shift}');
+    paste('3月');
+    expect(table()).toEqual([['A', '3月'], ['B', '3月']]);
+    await user.click(cell(1, 2));
+    paste('4月\tはみ出し');
+    expect(table()).toEqual([['A', '4月'], ['B', '3月']]);
+  });
+
+  it('範囲を Excel に貼れる形でコピーし、切り取りでは元を空にする', async () => {
+    const { user } = setup([A, B]);
+    await user.click(cell(1, 1));
+    await user.keyboard('{Control>}a{/Control}');
+    expect(copy()).toContain('A\t1月\nB\t2月');
+    await user.click(cell(2, 1));
+    expect(copy('cut')).toBe('B');
+    expect(table()).toEqual([['A', '1月'], ['', '2月']]);
+  });
+
+  it('Ctrl+Z で元に戻し、Ctrl+Y でやり直せる（貼り付けも1回で戻る）', async () => {
+    const { user } = setup([A, B]);
+    await user.click(cell(1, 1));
+    paste('X\t9月\nY\t9月');
+    await user.keyboard('{Control>}z{/Control}');
+    expect(table()).toEqual([['A', '1月'], ['B', '2月']]);
+    await user.keyboard('{Control>}y{/Control}');
+    expect(table()).toEqual([['X', '9月'], ['Y', '9月']]);
+  });
+
+  it('行を足した貼り付けを戻すと、足した行ごと1回で消える。やり直すと戻る', async () => {
+    const { user, onDelete } = setup([A]);
+    await user.click(cell(1, 1));
+    paste('X\t9月\nY\t9月\nZ\t9月');
+    await user.keyboard('{Control>}z{/Control}');
+    expect(onDelete).toHaveBeenCalledTimes(1);
+    expect(onDelete.mock.calls[0][0]).toHaveLength(2);
+    expect(table()).toEqual([['A', '1月']]);
+    expect(screen.queryByRole('button', { name: '2行目を削除' })).toBeNull();
+    await user.keyboard('{Control>}y{/Control}');
+    expect(table()).toEqual([['X', '9月'], ['Y', '9月'], ['Z', '9月']]);
+  });
+
+  it('書いてある行は確かめてから消す。消した行は Ctrl+Z で同じ場所に戻る', async () => {
+    const { user, onDelete } = setup([A, B]);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await user.click(screen.getByRole('button', { name: '1行目を削除' }));
+    expect(onDelete).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    await user.click(screen.getByRole('button', { name: '1行目を削除' }));
+    expect(onDelete).toHaveBeenCalledWith(['a']);
+    expect(table()).toEqual([['B', '2月']]);
+    await user.click(cell(1, 1));
+    await user.keyboard('{Control>}z{/Control}');
+    expect(table()).toEqual([['A', '1月'], ['B', '2月']]);
+  });
+
+  it('下の空いている行から書いても、行の順番は変わらない', async () => {
+    const { user } = setup([]);
+    await user.click(cell(2, 1));
+    await user.keyboard('2行目{Enter}');
+    await user.click(cell(1, 1));
+    await user.keyboard('1行目{Enter}');
+    expect(table()).toEqual([['1行目', ''], ['2行目', '']]);
+  });
+
+  it('文字でない列は、専用の画面を開いて選ぶ', async () => {
+    const columns: SheetColumn[] = [
+      COLUMNS[0],
+      {
+        ...COLUMNS[1],
+        custom: {
+          text: (row) => `[${row.due ?? ''}]`,
+          fromText: (text) => ({ due: text.replace(/[[\]]/g, '') }),
+          render: (row) => <b>{String(row.due ?? '')}</b>,
+          editor: ({ label, onSave, onClose }) => (
+            <div role="dialog" aria-label={label}>
+              <button onClick={() => { onSave({ due: '選んだ月' }); onClose(); }}>決める</button>
+            </div>
+          ),
+        },
+      },
+    ];
+    const { user, onChange } = setup([A], { columns });
+    await user.click(cell(1, 2));
+    await user.click(screen.getByRole('button', { name: '1行目の期限を選ぶ' }));
+    await user.click(within(screen.getByRole('dialog', { name: '1行目の期限' })).getByRole('button'));
+    expect(onChange).toHaveBeenCalledWith([{ id: 'a', due: '選んだ月' }]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(input()).toHaveAccessibleName('1行目の期限');
+    expect(copy()).toBe('[選んだ月]');
+  });
+
+  it('閲覧だけの権限では、書かれた行だけを見せ、入力も削除もできない', () => {
+    setup([A], { canEdit: false });
+    expect(within(grid()).getAllByRole('row')).toHaveLength(2);
+    expect(within(grid()).queryByRole('textbox')).toBeNull();
+    expect(within(grid()).queryByRole('button')).toBeNull();
+  });
+});

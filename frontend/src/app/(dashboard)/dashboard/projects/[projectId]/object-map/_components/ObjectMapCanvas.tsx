@@ -33,7 +33,7 @@ import {
   Plus,
   Import,
   Spline,
-  Maximize2,
+  Scan,
   ZoomIn,
   ZoomOut,
   Loader2,
@@ -49,6 +49,7 @@ import {
 } from 'lucide-react';
 import { AiModelSelect } from '@/components/prompts/ai-model-select';
 import { Button } from '@/components/ui/button';
+import { FullScreenButton } from '@/components/ui/full-screen';
 import { toast } from '@/components/ui/use-toast';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -278,6 +279,8 @@ export interface ObjectMapCanvasProps {
   // ===== Mermaidから生成 =====
   /** Mermaid 記法または自然言語説明から objects/relations を一括生成（生成後に親がグラフ再取得） */
   onImportMermaid: (input: { mermaid?: string; description?: string }) => Promise<void>;
+  /** 全画面の状態（左右のパネルごと広げるので、置いている側が持つ）。無ければボタンを出さない。 */
+  fullScreen?: { on: boolean; toggle: () => void };
   /** 閲覧専用。true のとき編集ツールバーを隠し、ドラッグ・接続・編集系操作を無効化する。 */
   readOnly?: boolean;
   // ===== 画像要素（ImageElement） =====
@@ -322,6 +325,7 @@ export function ObjectMapCanvas({
   onUpdateScope: onUpdateScopeRaw,
   onDeleteScope: onDeleteScopeRaw,
   onImportMermaid,
+  fullScreen,
   readOnly = false,
   imageElements = NO_IMAGES,
   projectId,
@@ -575,10 +579,24 @@ export function ObjectMapCanvas({
     }
   }, [objects, fitView]);
 
+  // 全画面の切り替えで大きさが変わったら、図を合わせ直す
+  const fullScreenOn = !!fullScreen?.on;
+  const fittedFullScreenRef = useRef(fullScreenOn);
+  useEffect(() => {
+    if (fittedFullScreenRef.current === fullScreenOn) return;
+    fittedFullScreenRef.current = fullScreenOn;
+    const timer = setTimeout(fitView, 60);
+    return () => clearTimeout(timer);
+  }, [fullScreenOn, fitView]);
+
   // ===== ESC で接続/編集を中断 =====
+  const busyRef = useRef(false);
+  busyRef.current = connectMode || !!connectSourceId || !!edgeEdit || !!editingAnnotationId || !!selectedScopeId;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      // 途中の操作をやめる Esc で、全画面まで一緒に戻さない
+      if (busyRef.current) e.preventDefault();
       setConnectSourceId(null);
       setConnectSourceHandle(null);
       setConnectMode(false);
@@ -1941,8 +1959,9 @@ export function ObjectMapCanvas({
           <ZoomIn className="h-4 w-4" />
         </Button>
         <Button size="icon" variant="ghost" className="h-7 w-7" onClick={fitView} title="全体表示">
-          <Maximize2 className="h-4 w-4" />
+          <Scan className="h-4 w-4" />
         </Button>
+        {fullScreen && <FullScreenButton {...fullScreen} className="h-7 px-2 text-xs" />}
       </div>
 
       {/* ===== 凡例（左下） ===== */}

@@ -222,8 +222,8 @@ AI を呼ぶ操作（同期・ジョブとも）には Anthropic APIキーの設
 | まるごと入出力（entity_json / project_bundle / feature_io） | `flow_get_json` / `flow_replace_json` / `project_export` / `project_import` / `feature_export` / `feature_import` |
 | 共有リンク（share_links） | `share_link_issue` / `share_link_get` / `share_link_revoke` — 図の閲覧URL（`https://brain-pro.iplot.jp/share/{flow\|dfd\|object-map\|issue-tree}/<token>`、scope=PUBLIC/ORG） |
 
-> どのツールにも無いのは、GitHub・DB・外部トラッカー・Webhook の接続、ナレッジの設定、図のノードの一括配置などです。
-> `list_capabilities` で探して `api_request` で叩きます（§7）。ファイル本体のアップロードは MCP からは行えません。
+> わざとツールにしていないのは、ログイン・鍵・招待・会社の設定・連携の新しい接続（鍵を渡すもの）・人がする承認などです。
+> 一覧と理由は `mcp/excluded_routes.mjs` にあります。ファイルは `file_upload` で送れます（1回 4MB まで）。
 
 ### 会議の資料（Google）を読むための準備
 

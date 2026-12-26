@@ -141,6 +141,20 @@ export function registerTools(server, call) {
   );
 
   server.tool(
+    'issue_node_suggest',
+    'イシューノードの下に足す候補（原因・打ち手・論点など）を AI に考えさせる。登録はしないので、採用するものだけ issue_node_add で足す。' +
+      'AI の料金がかかる。',
+    {
+      treeId: z.string().describe('イシューツリーID'),
+      nodeId: z.string().describe('ノードID（この下に足す候補を考える）'),
+      context: z.string().optional().describe('AI に伝える補足（例: 直近3か月の解約データを踏まえて）'),
+      ideationMethodName: z.string().optional().describe('使う発想法の名前（例: SCAMPER）'),
+      ideationLenses: z.array(z.string()).optional().describe('発想法の観点（例: 代用できないか）'),
+    },
+    wrap(({ treeId, nodeId, ...body }) => call('POST', `/issue-trees/${treeId}/nodes/${nodeId}/ai-suggest`, { body })),
+  );
+
+  server.tool(
     'gap_list',
     'GAP（ASIS↔TOBE の差分＝本当の課題）一覧を取得する。status / priority / phaseId でフィルタ可。',
     {

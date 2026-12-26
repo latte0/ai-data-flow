@@ -50,6 +50,8 @@ export interface CreateRiskInput {
   contingencyPlan?: string | null;
   trigger?: string | null;
   lifecycle?: string | null;
+  /** 自動の点検から登録したときの、兆しの種類 */
+  signKey?: string | null;
 }
 
 export interface RiskOutput {
@@ -82,6 +84,8 @@ export interface RiskOutput {
   contingencyPlan: string | null;
   trigger: string | null;
   lifecycle: string | null;
+  reviewedAt: Date | null;
+  signKey: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -117,6 +121,8 @@ export function toRiskOutput(risk: Risk): RiskOutput {
     contingencyPlan: risk.contingencyPlan,
     trigger: risk.trigger,
     lifecycle: risk.lifecycle,
+    reviewedAt: risk.reviewedAt,
+    signKey: risk.signKey,
     createdAt: risk.createdAt,
     updatedAt: risk.updatedAt,
   };
@@ -206,6 +212,7 @@ export class CreateRiskUseCase {
         contingencyPlan: input.contingencyPlan,
         trigger: input.trigger,
         lifecycle: input.lifecycle,
+        signKey: input.signKey,
       },
       id,
     );

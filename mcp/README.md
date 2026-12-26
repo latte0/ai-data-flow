@@ -3,9 +3,14 @@
 brain-pro バックエンド（NestJS, `/api` 以下の全ルート）を **APIキー認証**で叩く MCP サーバ。
 Claude（Code / Desktop）から IPLoT 方法論パイプライン（Ph.0〜7・ASIS/TOBE業務フロー・イシューツリー・GAP・DFD・データカタログ・タスク・リスク・KPI・導入状況）を直接操作できる。
 
+ツールは全部で 217 個。画面でできることは、ほぼすべて次のどちらかでできる。
+
 - 専用ツール（モジュール別、下表）
-- 専用ツールの無い単純な一覧・作成・更新・削除は `record_*`
-- それ以外の操作は `list_capabilities` で探して `api_request` で叩く
+- 専用ツールの無い単純な一覧・作成・更新・削除と、やり直しなどの1回きりの操作は `record_*`
+
+ログイン・鍵の発行・会社とメンバーの管理・外部サービスをつなぐ操作など、わざと入れていないものは [excluded_routes.mjs](excluded_routes.mjs) に理由つきで並べてある。
+
+ファイルの受け渡しは `file_upload` と `file_download` で行う。MCP サーバーは手元で動くので、手元のファイルの場所をそのまま渡せる。
 
 ## セットアップ
 
@@ -112,15 +117,16 @@ AIDATAFLOW_API_KEY=sk_... node index.mjs
 
 専用ツールの無い、単純な一覧・作成・更新・削除を、種類（`type`）を指定して行う。
 項目が分からないときは、`patch`（作成なら `data`）を `{}` にして呼ぶと、送れる項目の一覧が返る（何も変わらない）。
-会社・プロジェクト・メンバー・招待・APIキー・トークン・設定・外部との接続は対象外。
+会社・プロジェクト・メンバー・招待・APIキー・トークン・外部との接続は対象外（接続は `connection_*`）。
 
 | ツール | 説明 |
 |---|---|
 | `record_list` | 一覧。種類によって `projectId` か `parentId` を渡す |
-| `record_get` | 1件取得 |
+| `record_get` | 1件取得。`knowledge_folder_delete_preview` と `external_material` は `projectId` も渡す |
 | `record_create` | 作成。`data` を `{}` にすると、登録できる項目の一覧を返す |
 | `record_update` | 部分更新。`patch` を `{}` にすると、変更できる項目の一覧を返す |
 | `record_delete` | 削除（取り消せない） |
+| `record_action` | 1回きりの操作（状態を進める・ひな形を当てる・やり直すなど。下の表） |
 | `record_links_set` | 関連付けの置き換え（会議の出席者・フローの担当者・KPIの測定対象・矢印のAPI・ロールの並び順） |
 
 種類の一覧（ルートの対応表は `tools/records.mjs`）:
@@ -130,6 +136,7 @@ AIDATAFLOW_API_KEY=sk_... node index.mjs
 | `asis_memo` | ASISメモ | 一覧・作成・更新・削除 |  |
 | `issue_tree` | イシューツリー | 更新・削除 |  |
 | `issue_node` | 全ツリーのイシューノード | 一覧 |  |
+| `issue_node_verification` | イシューノードの検証結果と根拠 | 更新 | ツリーID |
 | `gap` | GAP | 取得・削除 |  |
 | `overview_matrix` | 俯瞰マトリクス | 一覧・取得・作成・更新・削除 |  |
 | `flow_folder` | フローのフォルダ | 一覧・作成・更新・削除 |  |
@@ -139,7 +146,8 @@ AIDATAFLOW_API_KEY=sk_... node index.mjs
 | `flow_child_link` | 工程と子フローの紐付け（id はノードID。子フローは残る） | 削除 | フローID |
 | `page_screenshot` | 画面のスクリーンショット | 更新・削除 |  |
 | `screen` | 画面一覧の画面（目的・項目・操作・決まりごとなどの仕様） | 一覧・取得・作成・更新・削除 |  |
-| `screen_image` | 画面一覧の画像（登録は画面から） | 更新・削除 |  |
+| `screen_image` | 画面一覧の画像（登録は file_upload） | 更新・削除 |  |
+| `screen_link_options` | 画面につなげるロール・要求・フロー・テーブルの候補（id=プロジェクトID） | 取得 |  |
 | `dfd_node` | DFDのノード | 更新・削除 |  |
 | `dfd_dataflow` | DFDの矢印 | 更新・削除 |  |
 | `dfd_annotation` | DFDの付箋 | 一覧・作成・更新・削除 | DFD図ID |
@@ -150,7 +158,8 @@ AIDATAFLOW_API_KEY=sk_... node index.mjs
 | `node_attachment` | 図のノードに付けた添付 | 一覧・作成・更新・削除 |  |
 | `image_board` | 業務イメージボード | 一覧・取得・作成・更新・削除 |  |
 | `table` | テーブル | 削除 |  |
-| `column` | カラム | 削除 | テーブルID |
+| `column` | カラム | 一覧・削除 | テーブルID |
+| `table_csv_template` | テーブルを取り込む CSV のひな形（引数なし） | 一覧 |  |
 | `crud_mapping` | CRUDの登録 | 削除 |  |
 | `table_status` | テーブルのステータス | 一覧・作成・更新・削除 | テーブルID |
 | `api_endpoint` | システムのAPI | 一覧・更新・削除 |  |
@@ -171,9 +180,11 @@ AIDATAFLOW_API_KEY=sk_... node index.mjs
 | `daily_digest` | 日次ダイジェスト | 更新・削除 |  |
 | `kpi` | KPI | 削除 |  |
 | `adoption_status` | 導入状況 | 削除 |  |
-| `phase` | 方法論フェーズ | 削除 |  |
+| `phase` | 方法論フェーズ | 取得・作成・削除 |  |
+| `charter_related` | 背景・目的につながる要求・GAP・制約・リスク・KPI などの件数（id=プロジェクトID） | 取得 |  |
 | `sub_project` | 領域 | 更新・削除 |  |
 | `role` | ロール | 更新・削除 |  |
+| `role_lane_height` | フロー図のレーンの高さ（id=ロールID） | 更新 |  |
 | `system` | システム | 更新・削除 |  |
 | `constraint` | 制約・前提 | 更新・削除 |  |
 | `information_type` | 情報種別 | 更新・削除 |  |
@@ -187,13 +198,35 @@ AIDATAFLOW_API_KEY=sk_... node index.mjs
 | `phase_attachment` | フェーズの添付 | 一覧 | フェーズID |
 | `task_attachment` | タスクの添付 | 一覧 | タスクID |
 | `flow_attachment` | フローの添付 | 一覧 | フローID |
-| `information_type_attachment` | 情報種別の帳票（登録は外部リンクのみ） | 一覧・作成 | 情報種別ID |
+| `information_type_attachment` | 情報種別の帳票（create は外部リンクの登録。ファイルは file_upload） | 一覧・作成 | 情報種別ID |
 | `knowledge_node` | ナレッジノード | 取得・更新・削除 |  |
 | `knowledge_relation` | ナレッジの関係 | 更新・削除 |  |
 | `knowledge_document` | ナレッジ文書（全文は get の contentText） | 一覧・取得・更新・削除 |  |
 | `knowledge_document_page` | ナレッジ文書のページ | 一覧 | ナレッジ文書ID |
+| `knowledge_document_position` | ナレッジ文書のグラフ上の位置（id=文書ID） | 更新 |  |
 | `knowledge_folder` | ナレッジライブラリのフォルダ | 一覧・作成・更新・削除 |  |
+| `knowledge_folder_delete_preview` | フォルダを消すと何が外れるか（projectId も必要） | 取得 |  |
+| `knowledge_folder_item` | フォルダに入れる項目（今ある項目は残る） | 作成 | フォルダID |
+| `knowledge_folder_template` | フォルダ構成のひな形（会社で共有。create は今のフォルダ構成を保存） | 一覧・作成・更新・削除 |  |
+| `knowledge_settings` | ナレッジの取り込み設定（AI抽出・OCRを使うかなど。id=プロジェクトID） | 取得・更新 |  |
+| `rag_document` | 検索用の索引（RAG）の文書 | 一覧 |  |
 | `ingestion_batch` | 取り込みバッチ | 一覧 |  |
+| `ingestion_source_attachment` | 取り込みに使える資料ファイル | 一覧 |  |
+| `drive_file` | つないだ Google ドライブのファイル（外部へ通信する） | 一覧 |  |
+| `external_material` | LINE・Slack から登録した資料の状態（projectId も必要） | 取得 |  |
+
+`record_action` の種類:
+
+| type | 内容 | ルート |
+|---|---|---|
+| `phase_transition` | 方法論フェーズの状態を進める（data.status: NOT_STARTED\|IN_PROGRESS\|BLOCKED\|APPROVED\|DONE） | POST /phases/:id/transition |
+| `knowledge_folder_template_apply` | フォルダ構成のひな形をプロジェクトに当てる（今あるフォルダは残る。projectId も必要） | POST /projects/:projectId/knowledge-folder-templates/:id/apply |
+| `knowledge_document_extract` | ナレッジ文書を AI に読ませ直して、グラフに足す（AI の料金がかかる） | POST /knowledge-documents/:id/extract |
+| `knowledge_document_page_retry` | 読み取りに失敗したナレッジ文書のページのやり直し（id=ページID。AI の料金がかかる） | POST /knowledge-document-pages/:id/retry |
+| `ingestion_file_skip` | 取り込みファイルを飛ばす（data.reason に理由） | POST /ingestion-files/:id/skip |
+| `job_retry` | 失敗したジョブのやり直し（AI を使うジョブなら料金がかかる） | POST /jobs/:id/retry |
+| `job_resume` | 止まった資料の取り込みを、終わっていないページから再開（id=親ジョブID。projectId も必要。AI の料金がかかる） | POST /projects/:projectId/jobs/:id/resume |
+| `page_screenshot_import` | GitHub の docs/screenshots/ から画面画像を取り込む（id=プロジェクトID。外部へ通信する。元のファイルが消えた画像は Brain Pro からも消える） | POST /projects/:id/page-screenshots/import |
 
 ### RAG索引（tools/rag.mjs）
 
@@ -235,7 +268,7 @@ URLをチャットに貼るとOGPで図のプレビューが展開される（PU
 
 | ツール | エンドポイント |
 |---|---|
-| `flow_list` | GET /business-flows/project/:projectId/all |
+| `flow_list` | GET /business-flows/project/:projectId[/all\|/tree]（`view`: ALL=全件 / ROOT=いちばん上だけ / TREE=入れ子） |
 | `flow_get` | GET /business-flows/:id（ノード・エッジ同梱） |
 | `flow_create` | POST /business-flows（`kind`: ASIS\|TOBE） |
 | `flow_update` | PUT /business-flows/:id |
@@ -255,9 +288,22 @@ URLをチャットに貼るとOGPで図のプレビューが展開される（PU
 | `page_screenshot_add` | POST /projects/:projectId/page-screenshots/link（画像URL / Figma リンクで登録） |
 | `flow_mermaid_import` | POST /business-flows/:id/import-mermaid（Mermaid か業務の説明文から。説明文はAIを使う） |
 | `flow_definition_upsert` | PUT /business-flows/:flowId/definition（業務定義シート③） |
-| `flow_info_get` | GET /business-flows/:flowId/{definition\|cruoa\|io-summary\|crud-mappings\|mermaid\|snapshots}（`kind` で種類を選ぶ） |
+| `flow_info_get` | GET /business-flows/:flowId/{definition\|cruoa\|io-summary\|crud-mappings\|mermaid\|snapshots}（`kind` で種類を選ぶ。`nodeId` を渡すと工程1つ分の入出力か CRUD） |
 | `flow_cruoa_replace` | PUT /business-flows/:flowId/cruoa（CRUOA 情報の地図・全置換） |
 | `flow_child_create` | POST /business-flows/:flowId/nodes/:nodeId/child-flow（PROCESS / DECISION の工程だけ） |
+
+### 業務フローの控え（tools/flow_snapshots.mjs）
+
+| ツール | エンドポイント |
+|---|---|
+| `flow_snapshot` | `SAVE`: POST /business-flows/:flowId/snapshots（いまの図を控えに残す） / `RESTORE`: PUT /business-flows/:flowId/restore（控えの時点に戻す。戻す直前の図も自動で控えに残す） |
+
+### 図の位置と、図に置いた画像（tools/diagrams.mjs）
+
+| ツール | エンドポイント |
+|---|---|
+| `diagram_positions_save` | PUT で位置をまとめて保存。`kind`: FLOW=/business-flows/:id/nodes/positions / DFD=/dfd-diagrams/:id/positions / OBJECT_MAP=/projects/:id/data-objects/positions / ER=/projects/:id/er-positions |
+| `diagram_elements_apply` | POST /projects/:projectId/diagram-elements/ops（足す・変える・消すをまとめて）。`replaceImages` なら PUT …/restore（まるごと置き換え） |
 
 ### イシューツリー・GAP（tools/issues_gaps.mjs）
 
@@ -269,6 +315,7 @@ URLをチャットに貼るとOGPで図のプレビューが展開される（PU
 | `issue_node_add` | POST /issue-trees/:treeId/nodes |
 | `issue_node_update` | PUT /issue-trees/:treeId/nodes/:nodeId |
 | `issue_node_delete` | DELETE /issue-trees/:treeId/nodes/:nodeId |
+| `issue_node_suggest` | POST /issue-trees/:treeId/nodes/:nodeId/ai-suggest（下に足す候補を AI が考える。登録はしない。AI の料金がかかる） |
 | `gap_list` | GET /projects/:projectId/gap-items |
 | `gap_create` | POST /projects/:projectId/gap-items |
 | `gap_update` | PUT /gap-items/:id |
@@ -319,6 +366,10 @@ URLをチャットに貼るとOGPで図のプレビューが展開される（PU
 | `risk_create` | POST /projects/:projectId/risks |
 | `risk_update` | PATCH /risks/:id |
 | `risk_delete` | DELETE /risks/:id |
+| `risk_signs` | GET /projects/:projectId/risks/signs（自動の点検。決まった規則で兆しを見つける。AI は使わない） |
+| `risk_suggest` | POST /projects/:projectId/risks/suggest（記録や議事録を AI が読み、まだ無いリスクの候補を返す。登録はしない） |
+| `risk_fill` | POST /projects/:projectId/risks/fill（登録済みのリスクの空欄に AI が案を出す。保存はしない） |
+| `risk_review` | POST /risks/:id/review（見直しを残す。`result`: SAME=変わらない / GREW=大きくなった / CLOSED=終わった） |
 | `risk_category_list` | GET /projects/:projectId/risk-categories（0件なら PMBOK RBS をシード） |
 | `stakeholder_list` | GET /projects/:projectId/stakeholders |
 | `stakeholder_create` | POST /projects/:projectId/stakeholders |
@@ -408,7 +459,7 @@ Chat/メール/Drive更新などの生ログを、その日の要約として1�
 | ツール | エンドポイント |
 |---|---|
 | `table_list` | GET /tables/project/:projectId（`includeColumns` でカラムと CRUD の登録も） |
-| `table_get` | GET /tables/:id |
+| `table_get` | GET /tables/:id（`columnId` を渡すと GET /tables/:id/columns/:columnId/crud-mappings） |
 | `table_create` | POST /tables |
 | `table_update` | PUT /tables/:id |
 | `column_create` | POST /tables/:tableId/columns |
@@ -426,6 +477,7 @@ Chat/メール/Drive更新などの生ログを、その日の要約として1�
 | `kpi_list` | GET /projects/:projectId/kpis（category/flowId/systemId フィルタ可） |
 | `kpi_create` | POST /projects/:projectId/kpis（category: BUSINESS\|AI_QUALITY） |
 | `kpi_update` | PATCH /kpis/:id |
+| `kpi_generate` | POST /projects/:projectId/kpis/generate（KPI の案を AI が作り、下書きとして保存する。AI の料金がかかる） |
 | `adoption_status_list` | GET /projects/:projectId/adoption-statuses |
 | `adoption_status_upsert` | PUT /projects/:projectId/adoption-statuses/upsert |
 | `change_log_list` | GET /projects/:projectId/change-logs（操作履歴・body含む。`limit` 可。会社/全体管理者限定） |
@@ -455,7 +507,7 @@ APIキーで使うときは `COMPANY_ADMIN` ロールのキーが必要（`GENER
 
 | ツール | エンドポイント |
 |---|---|
-| `knowledge_ingest_start` | POST /projects/:projectId/ingestion-batches（文書の取り込みを開始） |
+| `knowledge_ingest_start` | POST /projects/:projectId/ingestion-batches（文書の取り込みを開始。手元のファイルは先に `file_upload` の `target=INGESTION` で送る） |
 | `knowledge_batch_status` | GET /ingestion-batches/:id（ファイルごとの進み具合） |
 | `knowledge_batch_control` | POST /ingestion-batches/:id/{resume\|cancel}（再開 / 中止） |
 | `knowledge_file_retry` | POST /ingestion-files/:id/retry（失敗したファイルだけやり直す） |
@@ -495,52 +547,77 @@ APIキーで使うときは `COMPANY_ADMIN` ロールのキーが必要（`GENER
 |---|---|
 | `ai_job_enqueue` | POST /projects/:projectId/ai-jobs（type: AI_MERMAID_OBJECTMAP\|AI_MERMAID_FLOW\|AI_KPI\|AI_ISSUE_SUGGEST、payload）。戻り `{jobId, status}`。MERMAID系は payload.mermaid（既存の Mermaid）か payload.description（説明文）のどちらか。OBJECTMAP は保存まで行う（再 import 不要）、FLOW は result に flow を返すだけ |
 | `ai_job_get` | GET /jobs/:id（status=SUCCEEDED で result を読む） |
-| `ai_jobs_list` | GET /projects/:projectId/jobs（直近一覧。`limit` 可） |
+| `ai_jobs_list` | GET /projects/:projectId/jobs（直近一覧。`limit` 可）。`status` を渡すと GET /projects/:projectId/batch-jobs（試行の記録つき。管理者だけ） |
+
+### ファイル（tools/files.mjs）
+
+手元のファイルの場所（`/` か `~/` から始める）を渡す。送れる大きさは 4MB まで（`INGESTION` は 50MB まで。本番では約4.5MB を超えると受け取れない）。
+隠しファイル（`.env` や `.ssh` の中など）は送らず、保存先にすでにファイルがあるときは上書きしない。
+
+| ツール | エンドポイント |
+|---|---|
+| `file_upload` | `target` で送り先を選ぶ。PROJECT / PHASE / TASK / FLOW / INFORMATION_TYPE=添付、SCREEN_IMAGE=画面一覧の画像、PAGE_SCREENSHOT=画面のスクリーンショット、INGESTION=ナレッジの取り込み用 |
+| `file_download` | GET /attachments/:id/file、/screen-images/:id/file、/projects/:projectId/external-materials/:id/download-url（`kind` で選ぶ） |
+| `task_import_excel_ai` | POST /projects/:projectId/tasks/import-excel-ai（Excel を AI が読んでタスクを作る。AI の料金がかかる） |
+| `external_material_import` | POST /projects/:projectId/external-materials/prepare → 保管場所へ送信 → POST …/:importId/finalize（LINE・Slack で受け取った PDF / PPTX） |
+
+### 外部サービスとの連携（tools/connections.mjs）
+
+つなぐ操作と設定の変更は、パスワードやトークンを渡すので画面で行う。一覧に鍵は出ない。通知（Webhook）の送り先は、URL が鍵を兼ねることがあるのでサイト名だけを返す。
+
+| ツール | エンドポイント |
+|---|---|
+| `connection_list` | GET /projects/:projectId/{github-connections\|database-connections\|tracker-connections\|webhooks\|ipro-webhook-sources}（`kind` で選ぶ。GITHUB は `historyOf` で同期の履歴） |
+| `connection_run` | 同期・全件の取り込み・接続テスト・受け取りの停止と再開（`action`）。外部のサービスと通信する。GITHUB の同期は AI の料金もかかる |
+| `connection_delete` | 連携の解除（鍵も消えるので元に戻せない）。GOOGLE_DRIVE も解除できる |
+
+### チャットの履歴（tools/chat_history.mjs）
+
+| ツール | エンドポイント |
+|---|---|
+| `chat_history_search` | GET /projects/:projectId/chat-history[/facets\|/messages/:id/context]（`view`: MESSAGES=発言の一覧 / FACETS=部屋・発言者ごとの件数 / CONTEXT=前後の会話） |
 
 ## 汎用 `api_request` の使い方
 
-専用ツールにも `record_*` にも無い操作（GitHub・DB・外部トラッカーとの接続、ナレッジの設定、図の一括配置など）は、
+ほとんどの操作は専用ツールか `record_*` でできる。新しく増えたルートを試すときや、生の応答を見たいときは、
 まず `list_capabilities` で探す。絞り込むと本文の項目も返る:
 
 ```
-list_capabilities { "domain": "GitHub" }
-→ { "method": "POST", "path": "/projects/{projectId}/github-connections", "body": "*repoFullName: string, branch: string, ..." } など
+list_capabilities { "domain": "GAP" }
+→ { "method": "GET", "path": "/projects/{projectId}/gap-items", "query": "phaseId, priority, status" } など
 ```
 
 見つけた method/path を `api_request` で叩く（path に `/api` は付けない）:
 
 ```
 api_request {
-  "method": "POST",
-  "path": "/github-connections/abc123/sync"
-}
-
-api_request {
   "method": "GET",
   "path": "/projects/xxx/gap-items",
   "query": { "status": "OPEN", "priority": "HIGH" }
 }
-
-api_request {
-  "method": "PUT",
-  "path": "/projects/xxx/knowledge/settings",
-  "body": { "aiExtractionEnabled": false }
-}
 ```
+
+ファイルの受け渡し（multipart）は `api_request` ではできない。`file_upload` と `file_download` を使う。
 
 ## ファイル構成
 
 ```
 mcp/
 ├── index.mjs                  # エントリ（McpServer + 全モジュール登録 + stdio）
+├── excluded_routes.mjs        # ツールにしないルートと、その理由
 ├── lib/
-│   ├── api.mjs                # fetch クライアント（x-api-key、エラー整形、ok/wrap）
-│   └── openapi.mjs            # /api/docs-json のキャッシュ（ルートの一覧・本文の項目）
+│   ├── api.mjs                # fetch クライアント（x-api-key、multipart、ファイルの取得、エラー整形、ok/wrap）
+│   ├── files.mjs              # 手元のファイルの読み書き（大きさ・種類・隠しファイル・上書きの確認）
+│   ├── route.mjs              # "PATCH /xxx/:id" の :id を引数で埋める
+│   ├── openapi.mjs            # /api/docs-json のキャッシュ（ルートの一覧・本文の項目）
+│   └── test-*.mjs             # テスト用の補助
 └── tools/
     ├── generic.mjs            # list_capabilities / api_request / whoami
     ├── records.mjs            # record_*（種類 → ルートの表。単純な操作はここに1行足す）
     ├── projects.mjs           # 組織・プロジェクト・フェーズ
     ├── flows.mjs              # 業務フロー・業務定義
+    ├── flow_snapshots.mjs     # 業務フローの控えを残す・戻す
+    ├── diagrams.mjs           # 図の位置の一括保存・図に置いた画像
     ├── issues_gaps.mjs        # イシューツリー・GAP
     ├── tobe_requirements.mjs  # TOBEビジョン/ロードマップ・要求
     ├── tasks.mjs              # タスク（WBS）
@@ -560,6 +637,9 @@ mcp/
     ├── project_bundle.mjs     # プロジェクト全体の入出力
     ├── share_links.mjs        # 図の共有リンク
     ├── rbac.mjs               # プロジェクト単位メンバー権限（VIEW/EDIT）・my-access
+    ├── files.mjs              # ファイルの受け渡し・Excel からのタスク作成・外部資料の登録
+    ├── connections.mjs        # 外部サービスとの連携（一覧・同期・テスト・解除）
+    ├── chat_history.mjs       # チャットの履歴の検索
     └── jobs.mjs               # 非同期AIジョブ（enqueue → ai_job_get ポーリング）
 ```
 
@@ -569,5 +649,8 @@ mcp/
 node --test
 ```
 
-`routes.test.mjs` は、各ツールが呼ぶルートがバックエンドのコントローラに実在するかを確かめる。
-バックエンドのルートを変えたら、ここで食い違いに気づける。
+- `routes.test.mjs` は、ツールが呼ぶルートがバックエンドにあること、逆にバックエンドの全ルートが
+  ツール・`record_*` の表・`excluded_routes.mjs` のどれかに入っていることを確かめる。
+  バックエンドにルートを足したら、ツールか表に足すか、入れない理由を `excluded_routes.mjs` に書く。
+- `readme.test.mjs` は、この README にすべてのツールと種類が載っていて、件数が合っていることを確かめる。
+- ファイルの送受信は、手元に立てた HTTP サーバーで確かめる（外部へは通信しない）。

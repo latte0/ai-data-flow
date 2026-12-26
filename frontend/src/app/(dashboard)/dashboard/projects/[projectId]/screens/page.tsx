@@ -9,6 +9,7 @@ import { ImagePlus, Loader2, Plus, Search } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { HowToPanel } from '@/components/ui/how-to-panel'
+import { ImageViewer } from '@/components/ui/image-viewer'
 import { Input } from '@/components/ui/input'
 import { ManualButton } from '@/components/ui/manual-dialog'
 import { PageHeader } from '@/components/ui/page-header'
@@ -25,6 +26,7 @@ import {
   filterScreens,
   screenApi,
   screenHref,
+  screenViewerImages,
   type ScreenSpec,
   type ScreenStatus,
 } from '@/lib/screens'
@@ -54,6 +56,7 @@ export default function ScreensPage() {
   const [newName, setNewName] = useState('')
   const [creating, setCreating] = useState(false)
   const [assigning, setAssigning] = useState(false)
+  const [viewing, setViewing] = useState<number | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -74,6 +77,7 @@ export default function ScreensPage() {
   )
   const filtered = useMemo(() => filterScreens(screens, { query, status, role }), [screens, query, status, role])
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(filtered, ACCESSORS)
+  const viewerImages = useMemo(() => sorted.flatMap(screenViewerImages), [sorted])
 
   const create = async (e: FormEvent) => {
     e.preventDefault()
@@ -127,6 +131,7 @@ export default function ScreensPage() {
                 '画面名を押すと仕様が開きます。目的・項目・操作・決まりごとを、その場で書けます。',
                 '上の欄で文字・状態・使う人を選ぶと絞り込めます。見出しを押すと並べ替わります。',
                 '「画像をまとめて登録」では、ファイル名の頭の画面 ID（例: S-01_一覧.png）で自動で振り分けます。',
+                '画像を押すと全画面で開きます。← → で前後の画像へ送れます。URL を書いた画面の画像は、同じ URL をつないだ業務フローの工程にも出ます。',
               ]}
             />
             <ManualButton feature="screens" />
@@ -223,12 +228,18 @@ export default function ScreensPage() {
                       <td className="whitespace-nowrap px-3 py-2 font-mono text-xs leading-5 text-gray-600">{s.code}</td>
                       <td className="px-3 py-2">
                         {s.images[0] && (
-                          <Link href={screenHref(projectId, s.id)} className="relative block w-20" tabIndex={-1} aria-hidden="true">
+                          <button
+                            type="button"
+                            onClick={() => setViewing(viewerImages.findIndex((i) => i.id === s.images[0].id))}
+                            className="relative block w-20 cursor-zoom-in"
+                            title="全画面で見る"
+                            aria-label={`${s.name} の画像を全画面で見る`}
+                          >
                             <ScreenImageView image={s.images[0]} className="h-12 w-20 rounded border border-gray-200 bg-white object-cover object-top" />
                             {s.images.length > 1 && (
                               <span className="absolute bottom-0.5 right-0.5 rounded bg-black/60 px-1 text-[10px] text-white">{s.images.length}</span>
                             )}
-                          </Link>
+                          </button>
                         )}
                       </td>
                       <td className="px-3 py-2">
@@ -260,6 +271,10 @@ export default function ScreensPage() {
             </div>
           </CardContent>
         </Card>
+      )}
+
+      {viewing !== null && (
+        <ImageViewer images={viewerImages} index={viewing} onIndexChange={setViewing} onClose={() => setViewing(null)} />
       )}
 
       {assigning && (

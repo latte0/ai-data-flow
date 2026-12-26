@@ -38,6 +38,13 @@ describe('buildProjectContextText', () => {
     );
   });
 
+  it('成功基準の判定する人は、登録されている名前で渡す', async () => {
+    const prisma = makePrisma({ details: { success: { criteria: [{ id: 'c1', criterion: '2件以下', judgeIds: ['s1'] }] } } });
+    prisma.stakeholder = { findMany: jest.fn(async () => [{ id: 's1', name: '田中 誠' }]) };
+    await expect(buildProjectContextText(prisma, 'p1')).resolves.toContain('成功の判定: 2件以下（判定する人: 田中 誠）');
+    expect(prisma.stakeholder.findMany.mock.calls[0][0].where).toEqual({ projectId: 'p1', id: { in: ['s1'] } });
+  });
+
   it('画面の一覧は、背景・目的より前に置く', async () => {
     const text = await buildProjectContextText(
       makePrisma({ background: '手作業が多い' }, [{ code: 'S-01', name: '受注一覧' }]),

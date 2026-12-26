@@ -71,9 +71,53 @@ export function registerTools(server, call) {
     'リスクを作成する（事象・発生確率/影響スコア・対応戦略・コンティンジェンシー等）。全フィールド任意。',
     {
       projectId: z.string().describe('プロジェクトID'),
+      signKey: z.string().optional().describe('risk_signs の兆しから登録するときの key。点検の画面に「登録済み」と出る'),
       ...riskFields,
     },
     wrap(({ projectId, ...body }) => call('POST', `/projects/${projectId}/risks`, { body })),
+  );
+
+  server.tool(
+    'risk_suggest',
+    'プロジェクトの記録（背景・目的、制約、GAP、要求、未回答の確認事項、決定、タスク、関係者の懸念、ナレッジの文書）を AI に読ませ、' +
+      'まだ登録されていないリスクの候補を根拠つきで返す。登録はしない。採用するものだけ risk_create で登録する。' +
+      'Brain Pro に設定された AI の鍵を使い、1〜2分かかることがある。',
+    {
+      projectId: z.string().describe('プロジェクトID'),
+      focus: z.string().optional().describe('特に見てほしいこと'),
+      count: z.number().int().min(1).max(15).optional().describe('候補の上限（既定 8）'),
+      meetingOccurrenceId: z.string().optional()
+        .describe('実会議の id（meeting_occurrence_list で取得）。指定すると、その会議の議事録・決定・宿題だけを読む'),
+      meetingText: z.string().optional().describe('貼り付ける議事録や文字起こし。登録していない会議のときに使う'),
+    },
+    wrap(({ projectId, ...body }) => call('POST', `/projects/${projectId}/risks/suggest`, { body })),
+  );
+
+  server.tool(
+    'risk_signs',
+    '自動の点検。期限切れの確認事項、担当のいないタスク、1人への集中、仮のままの決定、決まっていない画面などを、決まった規則で見つける。' +
+      'AI は使わず、料金もかからない。兆しごとに最初の一歩（firstStep）と、登録するときの中身（risk）が付く。' +
+      '登録するときは risk の項目に signKey（兆しの key）を足して risk_create に渡す。',
+    { projectId: z.string().describe('プロジェクトID') },
+    wrap(({ projectId }) => call('GET', `/projects/${projectId}/risks/signs`)),
+  );
+
+  server.tool(
+    'risk_fill',
+    '登録済みのリスクの空欄（大きさ・対応のしかた・対応策・担当など）に AI が案を出す。保存はしない。' +
+      '採用するものだけ、patch を risk_update に渡す。1回20件まで。Brain Pro に設定された AI の鍵を使い、1〜2分かかることがある。',
+    { projectId: z.string().describe('プロジェクトID') },
+    wrap(({ projectId }) => call('POST', `/projects/${projectId}/risks/fill`)),
+  );
+
+  server.tool(
+    'risk_review',
+    'リスクの見直しを残す。SAME=変わらない、GREW=大きくなった（大きさを1つ上げる）、CLOSED=終わった。見直した日時は自動で入る。',
+    {
+      id: z.string().describe('リスクID'),
+      result: z.enum(['SAME', 'GREW', 'CLOSED']).describe('見直しの結果'),
+    },
+    wrap(({ id, result }) => call('POST', `/risks/${id}/review`, { body: { result } })),
   );
 
   server.tool(

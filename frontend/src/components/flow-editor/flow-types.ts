@@ -35,7 +35,15 @@ export type NodeInformationLink = {
   } | null;
 };
 
-/** ノードで使う画面。slug はページ別スクリーンショットの slug と対応する。 */
+/** 画面の画像。url が null のものは、ログインの情報を付けて読む（ScreenImageView）。 */
+export type NodeScreenImage = {
+  id: string;
+  url: string | null;
+  title: string;
+  source: 'SHOT' | 'SCREEN';
+};
+
+/** ノードで使う画面。slug（URL）で、ページ別スクリーンショットと画面一覧の両方に結び付く。 */
 export type NodeScreen = {
   id: string;
   slug: string;
@@ -45,6 +53,8 @@ export type NodeScreen = {
   imageUrl: string | null;
   figmaUrl: string | null;
   hasScreenshot: boolean;
+  /** この URL にある画像の全部（1つの URL に画面が複数あってよい）。 */
+  images: NodeScreenImage[];
 };
 
 /** ノードに紐づくクロスフロー入出力リンク。 */

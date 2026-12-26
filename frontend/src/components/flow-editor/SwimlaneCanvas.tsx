@@ -58,7 +58,9 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { createPortal } from 'react-dom';
+import Link from 'next/link';
 import { toPng } from 'html-to-image';
+import { toast } from '@/components/ui/use-toast';
 import {
   ChevronLeft,
   Layers,
@@ -85,6 +87,7 @@ import {
   RefreshCw,
   Maximize2,
   Minimize2,
+  Monitor,
   Undo2,
   Redo2,
   StickyNote,
@@ -123,6 +126,7 @@ import {
   DECISION_MIN_W,
   orientationFromPositions,
   computeLaneBands,
+  drawnNodeSize,
   asHandleSide,
   resolveAutoHandles,
   resolveNodePositions,
@@ -151,6 +155,7 @@ import type {
   FlowNodeLink,
   FlowSummary,
   NodeScreen,
+  NodeScreenImage,
   Role,
 } from './flow-types';
 import {
@@ -176,6 +181,7 @@ import {
   type SwitchMemo,
 } from './flow-orientation-switch';
 import { hideLanes, usedRoleIds } from './flow-lane-visibility';
+import { SHOT_GAP, SHOT_WIDTH, spreadForScreens } from './flow-screen-spread';
 import { visibleRolesOf } from './hidden-roles';
 import { NodeScreenBadge, NodeScreensSection, type NodeScreenInput } from './NodeScreens';
 import {
@@ -192,6 +198,8 @@ import {
 } from './flow-edit-helpers';
 import { nodeAttachmentApi } from '@/lib/node-attachments';
 import { uploadProjectFile } from '@/lib/upload';
+import { ImageViewer, type ViewerImage } from '@/components/ui/image-viewer';
+import { ScreenImageView } from '@/components/screens/screen-image-view';
 import { ImageElementNode } from '@/components/diagram/ImageElementNode';
 import { NodeInspectorPanel } from '@/components/diagram/NodeInspectorPanel';
 import { firstImageFile } from '@/components/diagram/diagram-drop';
@@ -596,6 +604,11 @@ type ContentNodeData = {
   hasChildFlow?: boolean;
   hasLinks?: boolean;
   screens?: NodeScreen[];
+  /** 「画面を表示」のとき、箱の右に並べる画面の画像。 */
+  shots?: NodeScreenImage[];
+  /** shots があるときの、箱だけの大きさ（ノード全体は箱と画像を合わせた大きさになる）。 */
+  boxSize?: { width: number; height: number };
+  onOpenShots?: (id: string) => void;
   roleColor?: string;
   orientation: FlowOrientation;
   /** このノードに添付された画像（あればノード右上にバッジ＋ホバーで拡大プレビュー）。 */
@@ -652,7 +665,34 @@ export function ContentNode({ id, data, selected }: { id: string; data: ContentN
     if (v && v !== data.label) data.onRename?.(id, v);
     else setValue(data.label);
   };
-  return (
+  const shots = data.shots?.length ? data.shots : null;
+  // 4辺のハンドル: それぞれ source/target 兼用（ConnectionMode.Loose）。
+  // 矢印を任意の辺へ付け替えられるようにする。小さなドットで、
+  // ノード本体のドラッグを邪魔しないよう nodrag を付与。
+  // source/target を同位置に重ね、見た目は source 側のドットのみ表示する。
+  const handles = (
+    <>
+      {HANDLE_SIDES.map((h) => (
+        <Handle
+          key={`s-${h.id}`}
+          type="source"
+          id={h.id}
+          position={h.position}
+          className="nodrag !w-2 !h-2 !min-w-0 !min-h-0 !bg-gray-400 !border !border-white opacity-50 transition-opacity group-hover/node:opacity-100"
+        />
+      ))}
+      {HANDLE_SIDES.map((h) => (
+        <Handle
+          key={`t-${h.id}`}
+          type="target"
+          id={h.id}
+          position={h.position}
+          className="nodrag !w-2 !h-2 !min-w-0 !min-h-0 !bg-transparent !border-0"
+        />
+      ))}
+    </>
+  );
+  const box = (
     <div
       className={
         isDecision
@@ -707,28 +747,7 @@ export function ContentNode({ id, data, selected }: { id: string; data: ContentN
           onResizeEnd={(_, params) => data.onResizeEnd?.(id, toResizeEnd(params))}
         />
       )}
-      {/* 4辺のハンドル: それぞれ source/target 兼用（ConnectionMode.Loose）。
-          矢印を任意の辺へ付け替えられるようにする。小さなドットで、
-          ノード本体のドラッグを邪魔しないよう nodrag を付与。
-          source/target を同位置に重ね、見た目は source 側のドットのみ表示する。 */}
-      {HANDLE_SIDES.map((h) => (
-        <Handle
-          key={`s-${h.id}`}
-          type="source"
-          id={h.id}
-          position={h.position}
-          className="nodrag !w-2 !h-2 !min-w-0 !min-h-0 !bg-gray-400 !border !border-white opacity-50 transition-opacity group-hover/node:opacity-100"
-        />
-      ))}
-      {HANDLE_SIDES.map((h) => (
-        <Handle
-          key={`t-${h.id}`}
-          type="target"
-          id={h.id}
-          position={h.position}
-          className="nodrag !w-2 !h-2 !min-w-0 !min-h-0 !bg-transparent !border-0"
-        />
-      ))}
+      {!shots && handles}
       {/* 画像添付バッジ（右上）。ホバーすると画像をポップアップで拡大プレビュー。 */}
       {data.attachmentImages && data.attachmentImages.length > 0 && (
         <div className={`group/att nodrag absolute z-10 ${isDecision ? 'right-[18%] top-[8%]' : '-right-1.5 -top-1.5'}`}>
@@ -809,7 +828,7 @@ export function ContentNode({ id, data, selected }: { id: string; data: ContentN
           <Pencil className="h-3 w-3" />
         </button>
       )}
-      {(data.hasChildFlow || data.hasLinks || !!data.screens?.length) && (
+      {(data.hasChildFlow || data.hasLinks || (!shots && !!data.screens?.length)) && (
         <div
           className={
             // ひし形の中は狭いので、印は右下の斜辺の外に出す
@@ -818,7 +837,7 @@ export function ContentNode({ id, data, selected }: { id: string; data: ContentN
               : 'mt-0.5 flex max-w-full items-center justify-center gap-1.5'
           }
         >
-          <NodeScreenBadge screens={data.screens ?? []} />
+          {!shots && <NodeScreenBadge screens={data.screens ?? []} />}
           {data.hasChildFlow && (
             <span
               className="text-[10px] text-indigo-600 flex items-center gap-0.5"
@@ -839,6 +858,40 @@ export function ContentNode({ id, data, selected }: { id: string; data: ContentN
           )}
         </div>
       )}
+    </div>
+  );
+  if (!shots) return box;
+  return (
+    <div
+      data-testid="node-with-shots"
+      className="group/node flex h-full w-full items-center rounded-lg bg-white/80 outline outline-1 outline-offset-2 outline-gray-300"
+      style={{ gap: SHOT_GAP }}
+    >
+      {handles}
+      <div className="relative shrink-0" style={data.boxSize}>
+        {box}
+      </div>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          data.onOpenShots?.(id);
+        }}
+        onDoubleClick={(e) => e.stopPropagation()}
+        title={`${shots[0].title}を全画面で見る`}
+        aria-label={`${data.label}の画面を全画面で見る`}
+        className="nodrag flex shrink-0 cursor-zoom-in flex-col overflow-hidden rounded border border-gray-300 bg-white text-left hover:border-blue-500"
+        style={{ width: SHOT_WIDTH }}
+      >
+        <ScreenImageView
+          image={{ id: shots[0].id, url: shots[0].url, caption: shots[0].title }}
+          className="h-[100px] w-full bg-gray-50 object-cover object-top"
+        />
+        <span className="flex h-5 w-full items-center gap-1 border-t border-gray-200 px-1 text-[10px] leading-5 text-gray-600">
+          <span className="min-w-0 flex-1 truncate">{shots[0].title}</span>
+          {shots.length > 1 && <span className="shrink-0 text-gray-400">{shots.length}枚</span>}
+        </span>
+      </button>
     </div>
   );
 }
@@ -2611,6 +2664,17 @@ function readStoredInteractMode(flowId: string): 'select' | 'move' {
   return v === 'move' ? 'move' : 'select';
 }
 
+/** PNG 出力で、読めなかった画像の代わりに置く絵。 */
+const UNREADABLE_IMAGE = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="336" height="200"><rect width="336" height="200" fill="#f3f4f6"/><text x="168" y="106" font-size="18" font-family="sans-serif" fill="#6b7280" text-anchor="middle">画像を読めません</text></svg>',
+)}`;
+
+/** 「画面を表示」は見る人の設定なので、どのフローでも同じ値を使う。 */
+const SHOW_SCREENS_KEY = 'flow-show-screens';
+
+const uniqueImages = <T extends { id: string }>(images: T[]): T[] =>
+  Array.from(new Map(images.map((image) => [image.id, image])).values());
+
 function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
   const { flowData, roles } = props;
   const { fitView, getViewport, screenToFlowPosition, getNodes } = useReactFlow();
@@ -2750,6 +2814,14 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
   useEffect(() => {
     setOrientation(readStoredOrientation(flowData.id));
   }, [flowData.id]);
+  const [screensOn, setScreensOn] = useState(false);
+  useEffect(() => setScreensOn(window.localStorage.getItem(SHOW_SCREENS_KEY) === '1'), []);
+  const toggleScreens = () => {
+    window.localStorage.setItem(SHOW_SCREENS_KEY, screensOn ? '0' : '1');
+    setScreensOn(!screensOn);
+  };
+  /** 全画面で見ている画像の id。 */
+  const [viewingImageId, setViewingImageId] = useState<string | null>(null);
   // 低レベル: 向きを state へ反映しつつ localStorage に永続化する。
   // 実際の「トグル + 新しい向きでの再レイアウト保存」は tidyLayout 定義後の
   // toggleOrientation（後段）で行う。
@@ -2928,25 +3000,63 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
     () => visibleRolesOf(roles, hiddenRoleIds ?? [], usedRoleIds(flowData.nodes)),
     [roles, hiddenRoleIds, flowData.nodes],
   );
-  const shown = useMemo(() => {
+  const packed = useMemo(() => {
     const visible = new Set(visibleRoles.map((r) => r.id));
     return hideLanes(bands, new Set(roles.filter((r) => !visible.has(r.id)).map((r) => r.id)));
   }, [bands, roles, visibleRoles]);
+  const packedRects = useMemo(() => {
+    const nodeById = new Map(flowData.nodes.map((n) => [n.id, n]));
+    return nodeRects.map((r) => {
+      const n = nodeById.get(r.id);
+      const roleId = n?.roleId ?? n?.role?.id ?? null;
+      const offset = packed.offsetOf(roleId);
+      return { ...r, ...(isVertical ? { x: r.x - offset } : { y: r.y - offset }), roleId, type: n?.type };
+    });
+  }, [nodeRects, flowData.nodes, packed, isVertical]);
+  // 「画面を表示」では、工程の横に画像を並べる分だけ、描くときに間隔を広げる（保存する位置は変えない）。
+  const showScreens = !props.embedded && screensOn;
+  const shotsOf = useMemo(
+    () =>
+      new Map(
+        flowData.nodes
+          .map((n) => [n.id, uniqueImages((n.screens ?? []).flatMap((s) => s.images ?? []))] as const)
+          .filter(([, images]) => images.length > 0),
+      ),
+    [flowData.nodes],
+  );
+  const spread = useMemo(
+    () =>
+      showScreens && shotsOf.size > 0
+        ? spreadForScreens({
+            nodes: packedRects,
+            bands: packed.bands,
+            withScreens: new Set(shotsOf.keys()),
+          })
+        : null,
+    [showScreens, shotsOf, packedRects, packed],
+  );
+  const shown = useMemo<typeof packed>(
+    () =>
+      spread
+        ? {
+            ...packed,
+            bands: spread.bands,
+            toDrawn: (box, span) => spread.toDrawn(packed.toDrawn(box, span), span),
+            toSaved: (box, span) => packed.toSaved(spread.toSaved(box, span), span),
+          }
+        : packed,
+    [packed, spread],
+  );
+  const drawnRects: NodeRect[] = spread?.rects ?? packedRects;
   /** 工程の左上を、描く位置 → 保存する位置へ（roleId は保存後のロール）。 */
   const toSavedNode = useCallback(
-    (p: { x: number; y: number }, roleId?: string | null) => {
-      const offset = shown.offsetOf(roleId);
+    (at: { x: number; y: number }, roleId?: string | null) => {
+      const p = spread ? spread.toSaved({ ...at, width: NODE_W, height: NODE_H }) : at;
+      const offset = packed.offsetOf(roleId);
       return isVertical ? { x: p.x + offset, y: p.y } : { x: p.x, y: p.y + offset };
     },
-    [shown, isVertical],
+    [packed, spread, isVertical],
   );
-  const drawnRects = useMemo(() => {
-    const roleOf = new Map(flowData.nodes.map((n) => [n.id, n.roleId ?? n.role?.id ?? null]));
-    return nodeRects.map((r) => {
-      const offset = shown.offsetOf(roleOf.get(r.id));
-      return isVertical ? { ...r, x: r.x - offset } : { ...r, y: r.y - offset };
-    });
-  }, [nodeRects, flowData.nodes, shown, isVertical]);
   // 接続辺が未指定（自動）の矢印が、どの辺から出てどの辺へ入るか。
   const autoHandles = useMemo(
     () => resolveAutoHandles(drawnRects, layoutInputEdges),
@@ -3041,6 +3151,16 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
     [shown],
   );
 
+  /** 全画面で送る順。工程の並び（時間の流れる向き）で、同じ画像は1回だけ。 */
+  const viewerImages = useMemo<ViewerImage[]>(() => {
+    const screensOf = new Map(flowData.nodes.map((n) => [n.id, n.screens ?? []]));
+    const ordered = [...drawnRects].sort((a, b) => (isVertical ? a.y - b.y || a.x - b.x : a.x - b.x || a.y - b.y));
+    return uniqueImages(
+      ordered.flatMap((r) => screensOf.get(r.id)!.flatMap((s) => (s.images ?? []).map((i) => ({ ...i, group: s.slug })))),
+    );
+  }, [flowData.nodes, drawnRects, isVertical]);
+  const openShots = useCallback((nodeId: string) => setViewingImageId(shotsOf.get(nodeId)?.[0].id ?? null), [shotsOf]);
+
   // --- React Flow ノード（背景レーン + コンテンツ） ---
   const rfNodes: Node[] = useMemo(() => {
     const drawnBands = shown.bands;
@@ -3048,7 +3168,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
     const laneNodes: Node[] = drawnBands.lanes.map((lane, idx) => {
       // 実ロールのみリサイズ可（未割当レーンは不可）。永続化ハンドラが無ければ無効。
       const realRole = roles.find((r) => r.id === lane.roleId);
-      const resizable = !!props.onUpdateLaneHeight && !!realRole;
+      const resizable = !!props.onUpdateLaneHeight && !!realRole && !spread;
       const laneData: LaneNodeData = {
         name: lane.name,
         color: lane.color,
@@ -3101,10 +3221,12 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
     });
 
     const contentNodes: Node[] = flowData.nodes.map((src) => {
-      const pos = drawnAt.get(src.id) ?? { x: 0, y: 0 };
+      const pos = drawnAt.get(src.id) ?? { x: 0, y: 0, width: NODE_W, height: NODE_H };
       // 保存済みリサイズ値があればその寸法で描画、無ければ既定 NODE_W/H。
       const w = typeof src.width === 'number' && src.width > 0 ? src.width : NODE_W;
       const h = typeof src.height === 'number' && src.height > 0 ? src.height : NODE_H;
+      const shots = spread ? shotsOf.get(src.id) : undefined;
+      const outer = shots ? { width: pos.width, height: pos.height } : { width: w, height: h };
       return {
         id: src.id,
         type: 'content',
@@ -3115,11 +3237,14 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
           hasChildFlow: src.hasChildFlow || !!src.childFlowId,
           hasLinks: (src.links?.length ?? 0) > 0,
           screens: src.screens,
+          shots,
+          boxSize: shots && drawnNodeSize({ type: src.type, width: w, height: h }),
+          onOpenShots: openShots,
           roleColor: src.role?.color,
           orientation,
           attachmentImages: props.nodeImages?.get(src.id),
-          // embedded（閲覧）ではリサイズ不可（ハンドルを出さない）。
-          onResizeEnd: props.embedded
+          // embedded（閲覧）と、画面を並べて広げている間はリサイズ不可（ハンドルを出さない）。
+          onResizeEnd: props.embedded || spread
             ? undefined
             : (id, size) => {
                 const to = toSavedNode(size, src.roleId ?? src.role?.id ?? null);
@@ -3135,10 +3260,9 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
             ? undefined
             : (id, nextLabel) => props.onUpdateNode?.(id, { label: nextLabel }),
         } as ContentNodeData,
-        width: w,
-        height: h,
-        style: { width: w, height: h },
-        draggable: true,
+        ...outer,
+        style: outer,
+        draggable: !spread,
         zIndex: 1,
       } as Node;
     });
@@ -3157,7 +3281,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
         onUpdateText: (id, text) => props.onUpdateAnnotation?.(id, { text }),
         onDelete: (id) => props.onDeleteAnnotation?.(id),
         // embedded（閲覧）ではリサイズ不可（ハンドルを出さない）。
-        onResizeEnd: props.embedded
+        onResizeEnd: props.embedded || spread
           ? undefined
           : (id, size) => props.onUpdateAnnotation?.(id, savedNote(a, size, true)),
         // スコープの枠スタイル/色/塗りの編集ポップ（選択時）。embedded では出さない。
@@ -3186,7 +3310,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
         style: isScopeAnnotation
           ? { width: box.width, height: box.height, pointerEvents: 'none' as const }
           : { width: w, height: h },
-        draggable: true,
+        draggable: !spread,
         selectable: true,
         connectable: false,
         zIndex: isScopeAnnotation ? 0 : 5,
@@ -3196,6 +3320,9 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
     return [...laneNodes, ...contentNodes, ...annotationNodes];
   }, [
     shown,
+    spread,
+    shotsOf,
+    openShots,
     drawnRects,
     toSavedNode,
     savedNote,
@@ -3240,7 +3367,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
         width: e.width ?? 200,
         height: e.height ?? 150,
         style: { width: e.width ?? 200, height: e.height ?? 150 },
-        draggable: true,
+        draggable: !spread,
         selectable: true,
         connectable: false,
         zIndex: 4,
@@ -3269,7 +3396,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
           },
         },
       } as Node)),
-    [imageElements, drawnImageAt, savedImageAt],
+    [imageElements, drawnImageAt, savedImageAt, spread],
   );
 
   // 全ノード = レーン背景 + コンテンツ + 注釈 + 画像要素。
@@ -3375,10 +3502,11 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
     ],
   );
 
+  const spreading = !!spread;
   useEffect(() => {
     const t = setTimeout(() => fitView({ padding: 0.2, duration: 300 }), 60);
     return () => clearTimeout(t);
-  }, [fitView, flowData.id, orientation]);
+  }, [fitView, flowData.id, orientation, spreading]);
 
   // 全画面トグル: 拡大/縮小いずれもサイズ変化後に fitView で図を収め直す。
   const toggleFullscreen = useCallback(() => {
@@ -3618,6 +3746,8 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
     toPng(target, {
       backgroundColor: '#ffffff',
       cacheBust: true,
+      // よそのサイトの画像は読めないことがある。その1枚のために全体が出なくなるのを防ぐ
+      imagePlaceholder: UNREADABLE_IMAGE,
       pixelRatio: scale,
       width: contentW,
       height: contentH,
@@ -3643,7 +3773,11 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
         a.click();
       })
       .catch(() => {
-        /* 画像化に失敗しても致命ではないため無視 */
+        toast({
+          title: '画像を出力できませんでした',
+          description: '図が大きすぎるか、読めない画像が含まれています。',
+          variant: 'destructive',
+        });
       });
   }, [flowData.name, getNodes]);
 
@@ -4302,6 +4436,17 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
               <RotateCw className="w-4 h-4 mr-1" />
               {isVertical ? '縦' : '横'}
             </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={toggleScreens}
+              aria-pressed={showScreens}
+              className={showScreens ? 'border-blue-500 bg-blue-50 text-blue-700 hover:bg-blue-100' : 'text-gray-700'}
+              title="工程の横に、使う画面の画像を並べます（設定はこのブラウザに残ります）"
+            >
+              <Monitor className="w-4 h-4 mr-1" />
+              画面を表示
+            </Button>
             {/* 注釈（付箋・コメント）追加。flowData.nodes とは別系統で永続化される。 */}
             {props.onAddAnnotation && (
               <>
@@ -4450,11 +4595,35 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
                 <li>ノードの4辺の丸をドラッグすると、矢印を引けます</li>
                 <li>矢印の「＋」で、途中に工程を挿入できます</li>
                 <li>レーンの境界をドラッグすると、高さを変えられます</li>
+                <li>「画面を表示」で、工程の横に画面の画像が並びます。画像を押すと全画面で見られます</li>
                 <li>右クリックで、追加・削除のメニューが開きます</li>
               </ul>
             </details>
           </div>
         </div>
+      )}
+      {showScreens && (
+        <p className="shrink-0 border-b border-blue-100 bg-blue-50 px-3 py-1.5 text-xs text-gray-700">
+          {spread ? (
+            '画面を表示している間は、場所と大きさは変えられません。変えるときは「画面を表示」をもう一度押してください。'
+          ) : (
+            <>
+              画面の画像がまだありません。
+              {props.projectId && (
+                <>
+                  <Link href={`/dashboard/projects/${props.projectId}/page-screenshots`} className="text-blue-700 underline">
+                    ページ別スクリーンショット
+                  </Link>
+                  か
+                  <Link href={`/dashboard/projects/${props.projectId}/screens`} className="text-blue-700 underline">
+                    画面一覧
+                  </Link>
+                  に画像を入れ、工程を押して「画面」でつないでください。
+                </>
+              )}
+            </>
+          )}
+        </p>
       )}
       <div className="relative min-h-0 flex-1">
       <ReactFlow
@@ -4679,6 +4848,15 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
             </>
           )}
         </div>
+      )}
+
+      {viewingImageId && (
+        <ImageViewer
+          images={viewerImages}
+          index={Math.max(0, viewerImages.findIndex((i) => i.id === viewingImageId))}
+          onIndexChange={(i) => setViewingImageId(viewerImages[i].id)}
+          onClose={() => setViewingImageId(null)}
+        />
       )}
 
       {/* ノードプロパティ右サイドバー */}

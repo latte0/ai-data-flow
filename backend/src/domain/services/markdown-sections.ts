@@ -33,11 +33,16 @@ function around(text: string, needle: string): string {
   return `${from > 0 ? '…' : ''}${text.slice(from, to)}${to < text.length ? '…' : ''}`;
 }
 
-/** 検索語のある章を、文書の上から順に返す（1 章につき最初の 1 か所）。 */
+/** 検索の言葉を、空白（全角も）で区切る。 */
+export function searchTerms(query: string): string[] {
+  return query.toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+/** 検索語（空白で区切ったどれか）のある章を、文書の上から順に返す（1 章につき最初の 1 か所）。 */
 export function findSectionMatches(markdown: string, query: string, limit = 5): SectionMatch[] {
-  const needle = query.trim().toLowerCase();
+  const needles = searchTerms(query);
   const out: SectionMatch[] = [];
-  if (!needle) return out;
+  if (needles.length === 0) return out;
 
   let heading: string | null = null;
   let fence: string | null = null;
@@ -54,7 +59,10 @@ export function findSectionMatches(markdown: string, query: string, limit = 5): 
       heading = plain(line);
       found = false;
     }
-    if (found || !line.toLowerCase().includes(needle)) continue;
+    if (found) continue;
+    const lower = line.toLowerCase();
+    const needle = needles.find((n) => lower.includes(n));
+    if (!needle) continue;
     found = true;
     out.push({ line: i + 1, heading, snippet: around(plain(line), needle) });
   }

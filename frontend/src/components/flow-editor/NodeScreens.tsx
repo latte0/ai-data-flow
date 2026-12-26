@@ -1,16 +1,45 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ExternalLink, Monitor, Plus, X } from 'lucide-react';
-import { pageScreenshotApi, type PageScreenshot } from '@/lib/page-screenshots';
+import { ScreenImageView } from '@/components/screens/screen-image-view';
+import { ImageViewer, type ViewerImage } from '@/components/ui/image-viewer';
+import { pageScreenshotApi, screenshotImageUrl, type PageScreenshotList } from '@/lib/page-screenshots';
 import type { NodeScreen } from './flow-types';
 
 /** 保存時に送る形。画面の並び順は配列の順。 */
 export type NodeScreenInput = { slug: string; label?: string | null };
 
-const imageOf = (s: PageScreenshot) =>
-  s.blobUrl ?? (s.source === 'IMAGE_URL' ? s.linkUrl : null);
+/** つなぐ候補。URL ごとに1つで、その URL の画面と画像をまとめる。 */
+interface Candidate {
+  slug: string;
+  /** 「S-01 注文一覧」の形。同じ URL の画面が複数あれば全部 */
+  names: string[];
+  captions: string[];
+  images: Array<{ id: string; url: string | null }>;
+}
+
+function candidatesOf(list: PageScreenshotList): Candidate[] {
+  const bySlug = new Map<string, Candidate>();
+  const at = (slug: string) => {
+    const found = bySlug.get(slug) ?? { slug, names: [], captions: [], images: [] };
+    bySlug.set(slug, found);
+    return found;
+  };
+  for (const s of list.screens) {
+    const c = at(s.slug);
+    c.names.push(`${s.code} ${s.name}`);
+    c.images.push(...s.images);
+  }
+  for (const s of list.items) {
+    const c = at(s.slug);
+    if (s.caption) c.captions.push(s.caption);
+    const url = screenshotImageUrl(s);
+    if (url) c.images.push({ id: s.id, url });
+  }
+  return Array.from(bySlug.values()).sort((a, b) => a.slug.localeCompare(b.slug));
+}
 
 /** ノード上の「画面」バッジ。ホバーでスクリーンショットを拡大プレビューする。 */
 export function NodeScreenBadge({ screens }: { screens: NodeScreen[] }) {
@@ -43,8 +72,8 @@ export function NodeScreenBadge({ screens }: { screens: NodeScreen[] }) {
 }
 
 /**
- * ノードのプロパティ内「画面」欄。この工程で使う画面を、ページ別スクリーンショットの
- * slug から選んで紐づける。まだ画像の無い画面（TOBE など）も slug を直接入力して紐づけられる。
+ * ノードのプロパティ内「画面」欄。この工程で使う画面を、画面一覧とページ別スクリーンショットの
+ * URL から選んで紐づける。まだ登録の無い画面（TOBE など）も URL を入力して紐づけられる。
  */
 export function NodeScreensSection({
   screens,
@@ -55,59 +84,69 @@ export function NodeScreensSection({
   projectId?: string;
   onSave?: (screens: NodeScreenInput[]) => Promise<void> | void;
 }) {
-  const [shots, setShots] = useState<PageScreenshot[]>([]);
+  const [all, setAll] = useState<Candidate[]>([]);
   const [query, setQuery] = useState('');
   const [adding, setAdding] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [viewing, setViewing] = useState<number | null>(null);
+  // 保存中も続けて選べるように、選んだ結果を先に見せる。保存は1つずつ、いちばん新しい内容で行う。
+  const [wanted, setWanted] = useState<NodeScreenInput[] | null>(null);
+  const wantedRef = useRef<NodeScreenInput[] | null>(null);
+  const queueRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     if (!adding || !projectId) return;
     let cancelled = false;
     pageScreenshotApi
       .list(projectId)
-      .then((r) => !cancelled && setShots(r.items))
-      .catch(() => !cancelled && setShots([]));
+      .then((r) => !cancelled && setAll(candidatesOf(r)))
+      .catch(() => !cancelled && setAll([]));
     return () => {
       cancelled = true;
     };
   }, [adding, projectId]);
 
-  // slug ごとに代表 1 枚。既に紐づいている画面は候補から外す。
-  const candidates = useMemo(() => {
-    const linked = new Set(screens.map((s) => s.slug));
-    const bySlug = new Map<string, PageScreenshot>();
-    for (const s of shots) {
-      if (!linked.has(s.slug) && !bySlug.has(s.slug)) bySlug.set(s.slug, s);
-    }
-    const q = query.trim().toLowerCase();
-    return Array.from(bySlug.values()).filter(
-      (s) => !q || s.slug.toLowerCase().includes(q) || s.caption.toLowerCase().includes(q),
-    );
-  }, [shots, screens, query]);
-
   const typed = query.trim();
-  const typedSlug = typed && (typed.startsWith('/') ? typed : `/${typed}`);
-  const canAddTyped =
-    !!typedSlug &&
-    !candidates.some((c) => c.slug === typedSlug) &&
-    !screens.some((s) => s.slug === typedSlug);
+  const candidates = useMemo(() => {
+    const q = typed.toLowerCase();
+    return all.filter((c) => !q || [c.slug, ...c.names, ...c.captions].some((t) => t.toLowerCase().includes(q)));
+  }, [all, typed]);
 
-  const save = async (next: NodeScreenInput[]) => {
+  const current = wanted ?? screens.map((s) => ({ slug: s.slug, label: s.label }));
+  const isLinked = (slug: string) => current.some((s) => s.slug === slug);
+  const typedSlug = typed && (typed.startsWith('/') ? typed : `/${typed}`);
+  // 画面名や ID で見つかっているときは、その文字を URL として足す行は出さない
+  const canAddTyped =
+    !!typedSlug && !isLinked(typedSlug) && (typed.startsWith('/') ? !all.some((c) => c.slug === typedSlug) : candidates.length === 0);
+
+  const save = (next: NodeScreenInput[]) => {
     if (!onSave) return;
-    setSaving(true);
-    try {
-      await onSave(next);
-    } finally {
-      setSaving(false);
-    }
+    wantedRef.current = next;
+    setWanted(next);
+    queueRef.current = queueRef.current.then(async () => {
+      if (wantedRef.current !== next) return;
+      try {
+        await onSave(next);
+      } finally {
+        if (wantedRef.current === next) {
+          wantedRef.current = null;
+          setWanted(null);
+        }
+      }
+    });
   };
-  const current = screens.map((s) => ({ slug: s.slug, label: s.label }));
-  const add = async (slug: string) => {
+  const toggle = (c: Candidate) => {
+    const q = typed.toLowerCase();
+    const label = c.names.find((name) => q && name.toLowerCase().includes(q)) ?? c.names[0] ?? null;
+    save(isLinked(c.slug) ? current.filter((s) => s.slug !== c.slug) : [...current, { slug: c.slug, label }]);
+  };
+  const addTyped = () => {
     setQuery('');
-    await save([...current, { slug }]);
+    save([...current, { slug: typedSlug, label: null }]);
   };
 
   if (!onSave && screens.length === 0) return null;
+
+  const images: ViewerImage[] = screens.flatMap((s) => s.images.map((i) => ({ ...i, group: s.slug })));
 
   return (
     <div>
@@ -119,7 +158,7 @@ export function NodeScreensSection({
             target="_blank"
             className="flex items-center gap-0.5 text-[11px] text-blue-600 hover:underline"
           >
-            画面一覧
+            画像を足す
             <ExternalLink className="h-3 w-3" />
           </Link>
         )}
@@ -128,7 +167,19 @@ export function NodeScreensSection({
       <ul className="space-y-1">
         {screens.map((s) => (
           <li key={s.slug} className="flex items-center gap-2 rounded border border-gray-200 p-1.5">
-            <Thumbnail url={s.imageUrl} alt={s.label || s.slug} />
+            {s.images.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setViewing(images.findIndex((i) => i.id === s.images[0].id))}
+                className="shrink-0 cursor-zoom-in"
+                title="全画面で見る"
+                aria-label={`${s.slug} の画像を全画面で見る`}
+              >
+                <Thumbnail image={s.images[0]} />
+              </button>
+            ) : (
+              <Thumbnail />
+            )}
             <div className="min-w-0 flex-1">
               {onSave ? (
                 <input
@@ -138,15 +189,16 @@ export function NodeScreensSection({
                   onBlur={(e) => {
                     const label = e.target.value.trim() || null;
                     if (label === s.label) return;
-                    void save(current.map((c) => (c.slug === s.slug ? { ...c, label } : c)));
+                    save(current.map((c) => (c.slug === s.slug ? { ...c, label } : c)));
                   }}
                   className="w-full rounded border border-transparent px-1 text-xs text-gray-800 hover:border-gray-200 focus:border-blue-400 focus:outline-none"
                 />
               ) : (
                 s.label && <div className="truncate px-1 text-xs text-gray-800">{s.label}</div>
               )}
-              <div className="truncate px-1 font-mono text-[10px] text-gray-400">
-                {s.slug}
+              <div className="truncate px-1 text-[10px] text-gray-400">
+                <span className="font-mono">{s.slug}</span>
+                {s.images.length > 1 && `（画像 ${s.images.length}枚）`}
                 {!s.hasScreenshot && '（画像なし）'}
               </div>
             </div>
@@ -163,8 +215,7 @@ export function NodeScreensSection({
             {onSave && (
               <button
                 type="button"
-                disabled={saving}
-                onClick={() => void save(current.filter((c) => c.slug !== s.slug))}
+                onClick={() => save(current.filter((c) => c.slug !== s.slug))}
                 className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
                 title="紐づけを外す"
               >
@@ -196,27 +247,25 @@ export function NodeScreensSection({
                 if (e.key === 'Escape') setAdding(false);
                 if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
                 e.preventDefault();
-                if (canAddTyped) void add(typedSlug);
-                else if (candidates.length > 0) void add(candidates[0].slug);
+                if (canAddTyped) addTyped();
+                else if (typed && candidates.length > 0 && !isLinked(candidates[0].slug)) toggle(candidates[0]);
               }}
-              placeholder="ページを検索 / パスを入力（例: /orders/new）"
+              placeholder="画面の ID・名前・URL で探す（例: /orders/new）"
               className="min-w-0 flex-1 rounded border border-gray-300 px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-blue-400"
             />
             <button
               type="button"
               onClick={() => setAdding(false)}
-              className="rounded p-1 text-gray-400 hover:bg-gray-100"
-              title="閉じる"
+              className="shrink-0 rounded px-2 py-1 text-xs text-gray-600 hover:bg-gray-100"
             >
-              <X className="h-3.5 w-3.5" />
+              閉じる
             </button>
           </div>
-          <div className="mt-1 max-h-48 overflow-auto">
+          <div className="mt-1 max-h-60 overflow-auto">
             {canAddTyped && (
               <button
                 type="button"
-                disabled={saving}
-                onClick={() => void add(typedSlug)}
+                onClick={addTyped}
                 className="flex w-full items-center gap-2 rounded px-1.5 py-1 text-left text-xs hover:bg-blue-50"
               >
                 <Plus className="h-3.5 w-3.5 text-blue-600" />
@@ -226,31 +275,43 @@ export function NodeScreensSection({
               </button>
             )}
             {candidates.map((c) => (
-              <button
+              <label
                 key={c.slug}
-                type="button"
-                disabled={saving}
-                onClick={() => void add(c.slug)}
-                className="flex w-full items-center gap-2 rounded px-1.5 py-1 text-left hover:bg-blue-50"
+                className="flex w-full cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-left hover:bg-blue-50"
               >
-                <Thumbnail url={imageOf(c)} alt={c.slug} />
-                <span className="truncate font-mono text-[11px] text-gray-700">{c.slug}</span>
-              </button>
+                <input type="checkbox" checked={isLinked(c.slug)} onChange={() => toggle(c)} className="shrink-0" />
+                <Thumbnail image={c.images[0]} />
+                <span className="min-w-0 flex-1">
+                  {c.names.map((name) => (
+                    <span key={name} className="block truncate text-xs text-gray-800">
+                      {name}
+                    </span>
+                  ))}
+                  <span className="block truncate text-[10px] text-gray-500">
+                    <span className="font-mono">{c.slug}</span>
+                    {c.images.length > 1 && ` ${c.images.length}枚`}
+                  </span>
+                </span>
+              </label>
             ))}
             {!canAddTyped && candidates.length === 0 && (
               <p className="px-1.5 py-1 text-[11px] text-gray-400">
-                候補がありません。パスを入力すると、画像のない画面も紐づけられます。
+                候補がありません。URL を入力すると、登録の無い画面も紐づけられます。
               </p>
             )}
           </div>
         </div>
       )}
+
+      {viewing !== null && images[viewing] && (
+        <ImageViewer images={images} index={viewing} onIndexChange={setViewing} onClose={() => setViewing(null)} />
+      )}
     </div>
   );
 }
 
-function Thumbnail({ url, alt }: { url: string | null; alt: string }) {
-  if (!url) {
+function Thumbnail({ image }: { image?: { id: string; url: string | null } }) {
+  if (!image) {
     return (
       <span className="flex h-8 w-12 shrink-0 items-center justify-center rounded bg-gray-100 text-gray-300">
         <Monitor className="h-4 w-4" />
@@ -258,11 +319,8 @@ function Thumbnail({ url, alt }: { url: string | null; alt: string }) {
     );
   }
   return (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img
-      src={url}
-      alt={alt}
-      loading="lazy"
+    <ScreenImageView
+      image={{ id: image.id, url: image.url, caption: null }}
       className="h-8 w-12 shrink-0 rounded border border-gray-100 object-cover object-top"
     />
   );

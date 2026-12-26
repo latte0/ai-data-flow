@@ -3,12 +3,12 @@
 import { useState } from 'react'
 import { Trash2 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
-import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { FileDropZone } from '@/components/ui/file-drop-zone'
+import { ImageViewer } from '@/components/ui/image-viewer'
 import { useToast } from '@/components/ui/use-toast'
 import { useSyncedDraft } from '@/hooks/use-synced-draft'
 import { sortByFilename } from '@/lib/screen-images'
-import { screenApi, type ScreenImage, type ScreenSpec } from '@/lib/screens'
+import { screenApi, screenViewerImages, type ScreenImage, type ScreenSpec } from '@/lib/screens'
 import { ScreenImageView } from './screen-image-view'
 
 /** 画面の画像。足す・説明を書く・外す・大きく見る。 */
@@ -23,7 +23,7 @@ export function ScreenImagesCard({
 }) {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
-  const [zoomed, setZoomed] = useState<ScreenImage | null>(null)
+  const [zoomed, setZoomed] = useState<number | null>(null)
 
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true)
@@ -43,9 +43,9 @@ export function ScreenImagesCard({
         <h2 className="text-sm font-semibold">画像</h2>
         {screen.images.length > 0 ? (
           <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {screen.images.map((image) => (
+            {screen.images.map((image, index) => (
               <li key={image.id} className="overflow-hidden rounded-md border border-gray-200">
-                <button type="button" onClick={() => setZoomed(image)} className="block w-full bg-gray-50" title="大きく見る">
+                <button type="button" onClick={() => setZoomed(index)} className="block w-full cursor-zoom-in bg-gray-50" title="全画面で見る">
                   <ScreenImageView image={image} className="h-44 w-full object-contain" />
                 </button>
                 <div className="flex items-center gap-1 border-t border-gray-200 px-2 py-1">
@@ -89,13 +89,13 @@ export function ScreenImagesCard({
         )}
       </CardContent>
 
-      {zoomed && (
-        <Dialog open onOpenChange={(open) => !open && setZoomed(null)}>
-          <DialogContent className="max-w-6xl bg-white text-gray-900">
-            <DialogTitle className="pr-8 text-sm">{zoomed.caption || zoomed.filename}</DialogTitle>
-            <ScreenImageView image={zoomed} className="mx-auto max-h-[78vh] min-h-[12rem] max-w-full object-contain" />
-          </DialogContent>
-        </Dialog>
+      {zoomed !== null && (
+        <ImageViewer
+          images={screenViewerImages(screen)}
+          index={zoomed}
+          onIndexChange={setZoomed}
+          onClose={() => setZoomed(null)}
+        />
       )}
     </Card>
   )
