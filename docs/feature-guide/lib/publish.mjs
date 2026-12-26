@@ -24,7 +24,7 @@ const { put, list } = await import(pathToFileURL(require.resolve('@vercel/blob')
 const run = (command, args) => execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
 const items = [
   { id: 'concept', no: 1, group: '全体', title: 'コンセプト', purpose: 'Brain Proが、何のための道具かを紹介します。', file: '01_コンセプト' },
-  ...features.map((feature) => ({ id: feature.id, no: feature.no, group: feature.group, title: feature.title ?? feature.name, purpose: feature.purpose, file: fileName(feature) })),
+  ...features.map((feature) => ({ id: feature.id, no: feature.no, group: feature.group, title: feature.name, purpose: feature.purpose, file: fileName(feature) })),
 ].map((item) => ({ ...item, key: `${String(item.no).padStart(2, '0')}-${item.id}`, videoFile: join(OUT, 'videos', `${item.file}.mp4`) }))
 const missing = items.filter((item) => !existsSync(item.videoFile)).map((item) => item.file)
 if (missing.length) throw new Error(`動画がありません: ${missing.join(', ')}`)
@@ -33,26 +33,17 @@ if (missing.length) throw new Error(`動画がありません: ${missing.join(',
 rmSync(PUBLIC, { recursive: true, force: true })
 for (const dir of ['slides', 'thumbs']) mkdirSync(join(PUBLIC, dir), { recursive: true })
 const slideFile = (item) => {
-  // 「業務フロー（1）図を作る」のスライドは「27_業務フロー.png」。名前ではなく番号で探す。
   const [found] = run('find', [join(OUT, 'slides'), '-name', `${String(item.no).padStart(2, '0')}_*.png`]).split('\n').filter(Boolean)
+  if (!found) throw new Error(`スライドがありません: ${item.file}`)
   return found
 }
-let lastSlide
 for (const item of items) {
   const source = slideFile(item)
   const thumb = join(PUBLIC, 'thumbs', `${item.key}.webp`)
   item.seconds = Math.round(Number(run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', item.videoFile])))
-  if (source) {
-    lastSlide = `/guide/slides/${item.key}.webp`
-    run('cwebp', ['-quiet', '-q', '82', source, '-o', join(PUBLIC, 'slides', `${item.key}.webp`)])
-    run('cwebp', ['-quiet', '-q', '78', '-resize', '640', '0', source, '-o', thumb])
-  } else {
-    // 続きの動画は前の動画と同じスライドを使い、一覧の絵だけ動画の途中から取る。
-    const frame = join(OUT, 'work', `${item.key}.png`)
-    run('ffmpeg', ['-v', 'error', '-y', '-ss', String(item.seconds * 0.6), '-i', item.videoFile, '-frames:v', '1', frame])
-    run('cwebp', ['-quiet', '-q', '78', '-resize', '640', '0', frame, '-o', thumb])
-  }
-  item.slide = lastSlide
+  run('cwebp', ['-quiet', '-q', '82', source, '-o', join(PUBLIC, 'slides', `${item.key}.webp`)])
+  run('cwebp', ['-quiet', '-q', '78', '-resize', '640', '0', source, '-o', thumb])
+  item.slide = `/guide/slides/${item.key}.webp`
   item.thumb = `/guide/thumbs/${item.key}.webp`
 }
 const documents = [

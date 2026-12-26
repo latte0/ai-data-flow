@@ -28,6 +28,8 @@ export async function recordVideo(stage, id, steps, narration) {
     const at = now()
     if (step.do) await step.do(stage)
     const rest = length - (now() - at)
+    // 操作が声よりずっと長いと、黙ったまま待つ時間になる
+    if (rest < -1.5) console.log(`  操作が${(-rest).toFixed(1)}秒長い「${step.text}」`)
     if (rest > 0) await sleep(rest * 1000)
     cues.push({ at, length, end: now(), text: step.text, ...segment })
     await sleep(GAP * 1000)

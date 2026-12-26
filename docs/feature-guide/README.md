@@ -32,8 +32,9 @@ puppeteer・ffmpeg・Python（numpy、scipy、Pillow）を使います。
 
 ```bash
 node guide.mjs check  [id…]     # 台本どおりに動くか確かめる（音声は作らない）
+node guide.mjs pace   [id…]     # 録画と同じ速さで通し、声より長くかかる操作を探す（音声は作らない）
 node guide.mjs slides [id…]     # スライドを作る
-node guide.mjs count            # ナレーションの文字数を数える（ElevenLabs の使用量の目安）
+node guide.mjs count  [id…]     # ナレーションの文字数を数える（ElevenLabs の使用量の目安）
 node guide.mjs record [id…]     # 操作動画を作る
 
 node lib/clean-shots.mjs        # 下の3つで使う画面を撮る
@@ -61,7 +62,11 @@ vercel env run -e production -- node ../docs/feature-guide/lib/publish.mjs
 
 ## 直すとき
 
-- 機能の説明・手順・動画の台本: `features/*.mjs`（1機能が1項目。`steps` がスライド、`video` が動画）
+- スライドの説明・手順: `features/*.mjs`（1機能が1項目。`steps` がスライド）
+- 動画の台本: `features/detail/<機能の id>.mjs`（1機能1ファイル。`chapters` に章を並べる）。置くだけで読み込まれます。
+  その動画だけで使う見本データは、台本の `prepare` で足します。声は章ごとに作って残すので、直した章だけ作り直します。
+  動画の説明欄に貼る目次は `out/subtitles/*.chapters.txt` にできます
+- 台本で使える見せ方（`lib/stage.mjs`）: `look` は拡大、`board` は要点の一覧、`trace` はカーソルで順にたどる、`ring` は枠で囲む
 - 見た目: スライドは `lib/slide.mjs`、動画の字幕と題字は `lib/studio.html`
 - コンセプト動画: 文章は `concept/script.json`、絵は `concept/scene.html`・`scene.css`・`scene.js`
   （締めの日本の形は `python3 concept/japan.py` で作った `japan.js`）

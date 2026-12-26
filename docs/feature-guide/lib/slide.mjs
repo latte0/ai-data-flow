@@ -92,7 +92,7 @@ export async function buildSlide(stage, feature, ctx, page) {
       return left.scrollHeight > left.clientHeight + 1 || (document.querySelector('.where') && list.bottom > last.getBoundingClientRect().top - 8)
     })
     if (over) throw new Error('スライドの文章がはみ出しています')
-    await sheet.screenshot({ path: join(OUT, 'slides', `${fileName({ ...feature, title: undefined })}.png`) })
+    await sheet.screenshot({ path: join(OUT, 'slides', `${fileName(feature)}.png`) })
   } finally {
     await sheet.close()
     await stage.page.bringToFront()

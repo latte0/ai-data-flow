@@ -8,15 +8,14 @@ import { OUT, fileName } from './common.mjs'
 const esc = (text) => text.replace(/[&<>"]/g, (char) => `&#${char.charCodeAt(0)};`)
 const slides = readdirSync(join(OUT, 'slides')).filter((file) => file.endsWith('.png')).sort()
 const slideOf = (no) => slides.find((file) => file.startsWith(`${String(no).padStart(2, '0')}_`))
-const items = [{ no: 1, group: '全体', name: 'コンセプト', purpose: 'Brain Proが、何のための道具かを紹介します。', file: '01_コンセプト' }, ...features.map((feature) => ({ ...feature, name: feature.title ?? feature.name, file: fileName(feature) }))]
+const items = [{ no: 1, group: '全体', name: 'コンセプト', purpose: 'Brain Proが、何のための道具かを紹介します。', file: '01_コンセプト' }, ...features.map((feature) => ({ ...feature, file: fileName(feature) }))]
 const missing = items.filter((item) => !existsSync(join(OUT, 'videos', `${item.file}.mp4`))).map((item) => item.file)
 if (missing.length) throw new Error(`動画がありません: ${missing.join(', ')}`)
 
 const groups = [...new Set(items.map((item) => item.group))]
-let last
 const card = (item) => {
-  last = slideOf(item.no) ?? last // 続きの動画には、前の動画と同じスライドを出す
-  return `<article><a href="slides/${encodeURIComponent(last)}"><img loading="lazy" src="slides/${encodeURIComponent(last)}" alt=""></a><h3>${esc(item.name)}</h3><p>${esc(item.purpose)}</p><a class="play" href="videos/${encodeURIComponent(item.file)}.mp4">動画を見る</a></article>`
+  const slide = encodeURIComponent(slideOf(item.no))
+  return `<article><a href="slides/${slide}"><img loading="lazy" src="slides/${slide}" alt=""></a><h3>${esc(item.name)}</h3><p>${esc(item.purpose)}</p><a class="play" href="videos/${encodeURIComponent(item.file)}.mp4">動画を見る</a></article>`
 }
 writeFileSync(join(OUT, 'index.html'), `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Brain Pro 操作ガイド</title><style>
 body{margin:0;font-family:"Hiragino Sans","Noto Sans JP",sans-serif;color:#1c2338;background:#f4f7fc}header{background:#050f3e;color:#fff;padding:38px 5vw}h1{margin:0;font-size:30px}header a{color:#8fd8ff;margin-right:22px}

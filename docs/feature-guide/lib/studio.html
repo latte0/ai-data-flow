@@ -3,12 +3,26 @@
 <meta charset="utf-8">
 <title>studio</title>
 <style>
+  :root { --silk: url("SILK"); }
   * { margin: 0; box-sizing: border-box; }
   body { width: 1600px; height: 900px; overflow: hidden; background: #050f3e; font-family: "Noto Sans JP", "Hiragino Sans", sans-serif; }
-  #app { position: absolute; inset: 0 0 60px 0; width: 1600px; height: 840px; border: 0; background: #fff; }
+  #app { position: absolute; inset: 0 0 60px 0; width: 1600px; height: 840px; border: 0; background: #fff; transform-origin: 0 0; transition: transform .8s cubic-bezier(.45, 0, .2, 1); }
+  #parts { position: absolute; left: 0; right: 0; bottom: 60px; height: 5px; display: flex; gap: 3px; z-index: 11; }
+  #parts i { flex: 1; background: rgba(5, 15, 62, .16); }
+  #parts i.done { background: #5a7a8c; }
+  #parts i.now { background: #e0572f; }
+  #board { position: absolute; inset: 0 0 60px 0; z-index: 10; background: #f6f5f1 var(--silk) center / cover; opacity: 0; pointer-events: none; transition: opacity .45s; display: flex; flex-direction: column; justify-content: center; padding: 0 150px; color: #050f3e; }
+  #board.shown { opacity: 1; }
+  #board .step { font-size: 24px; font-weight: 600; letter-spacing: .08em; color: #5a7a8c; }
+  #board h2 { margin-top: 14px; font: 700 54px/1.4 "Shippori Mincho B1", "Hiragino Mincho ProN", serif; }
+  #board ol { margin-top: 38px; padding: 0; list-style: none; display: grid; gap: 22px; }
+  #board li { display: flex; align-items: center; gap: 26px; font-size: 30px; line-height: 1.5; font-weight: 500; opacity: 0; transform: translateY(14px); transition: opacity .45s, transform .45s; }
+  #board li.on { opacity: 1; transform: none; }
+  #board li b { flex: none; width: 52px; height: 52px; border-radius: 50%; background: #050f3e; color: #fff; font-size: 24px; display: grid; place-items: center; }
+  #board li.now b { background: #e0572f; }
   #caption { position: absolute; left: 0; right: 0; bottom: 0; height: 60px; display: flex; align-items: center; justify-content: center; padding: 0 60px; background: #050f3e; color: #fff; font-size: 24px; font-weight: 500; letter-spacing: .02em; }
-  #title { position: absolute; inset: 0 0 60px 0; background: #f6f5f1 url("SILK") center / cover; transition: opacity .5s; display: flex; flex-direction: column; justify-content: center; padding: 0 130px; color: #050f3e; }
-  #title.hidden { opacity: 0; pointer-events: none; }
+  #title { position: absolute; z-index: 10; pointer-events: none; inset: 0 0 60px 0; background: #f6f5f1 var(--silk) center / cover; transition: opacity .5s; display: flex; flex-direction: column; justify-content: center; padding: 0 130px; color: #050f3e; }
+  #title.hidden { opacity: 0; }
   #title .group { font-size: 22px; color: #5a7a8c; font-weight: 600; letter-spacing: .08em; }
   #title h1 { margin-top: 18px; font: 700 68px/1.35 "Shippori Mincho B1", "Hiragino Mincho ProN", serif; }
   #title p { margin-top: 30px; max-width: 1180px; font-size: 28px; line-height: 1.75; color: #20242f; }
@@ -20,7 +34,9 @@
 </style>
 <iframe id="app"></iframe>
 <div id="ring"></div>
+<div id="board"><div class="step"></div><h2></h2><ol></ol></div>
 <div id="title"><div class="group"></div><h1></h1><p></p><div class="brand">Brain Pro 操作ガイド</div></div>
+<div id="parts"></div>
 <div id="caption"></div>
 <svg id="cursor" viewBox="0 0 24 24"><path d="M5 2l14 11-6.2.9 3.7 6.9-2.9 1.5-3.6-7L5 19.5z" fill="#111" stroke="#fff" stroke-width="1.5"/></svg>
 <script>
@@ -32,6 +48,40 @@
       el('title').querySelector('h1').textContent = name
       el('title').querySelector('p').textContent = purpose
       el('title').classList.remove('hidden')
+    },
+    /** 画面を拡大して写す。 */
+    camera({ scale, x, y }) { el('app').style.transform = scale === 1 ? 'none' : `translate(${x}px, ${y}px) scale(${scale})` },
+    /** 章の扉と、要点の一覧。shown 個目までを見せる。 */
+    board({ step, title, items = [], shown = items.length }) {
+      const board = el('board')
+      const key = JSON.stringify([step, title, items])
+      if (board.dataset.key !== key) {
+        board.dataset.key = key
+        board.querySelector('.step').textContent = step ?? ''
+        board.querySelector('h2').textContent = title
+        board.querySelector('ol').replaceChildren(...items.map((text, index) => {
+          const item = document.createElement('li')
+          const mark = document.createElement('b')
+          mark.textContent = index + 1
+          item.append(mark, text)
+          return item
+        }))
+        board.offsetWidth // 差し替えた直後でも、項目がふわっと出るようにする
+      }
+      board.querySelectorAll('li').forEach((item, index) => {
+        item.classList.toggle('on', index < shown)
+        item.classList.toggle('now', index === shown - 1)
+      })
+      board.classList.add('shown')
+    },
+    hideBoard() { el('board').classList.remove('shown') },
+    /** いま何章目かを、字幕の上の線で示す。 */
+    parts(now, total) {
+      el('parts').replaceChildren(...Array.from({ length: total }, (_, index) => {
+        const part = document.createElement('i')
+        part.className = index < now ? 'done' : index === now ? 'now' : ''
+        return part
+      }))
     },
     hideTitle() { el('title').classList.add('hidden') },
     cursor(x, y) { el('cursor').style.opacity = 1; el('cursor').style.transform = `translate(${x - 5}px, ${y - 2}px)` },

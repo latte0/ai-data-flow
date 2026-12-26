@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { API, APP, CHROME, ROOT, WORK, loadPuppeteer, sleep } from './common.mjs'
+import { API, APP, APP_API, CHROME, ROOT, WORK, loadPuppeteer, sleep } from './common.mjs'
 
 const HOST = `${APP}/__studio`
 export const DEMO_IMAGES = 'https://images.example.com/'
@@ -34,19 +34,21 @@ export async function openStage({ slide = false } = {}) {
       const file = join(WORK, 'demo', new URL(request.url()).pathname.slice(1))
       if (existsSync(file)) request.respond({ contentType: 'image/png', body: readFileSync(file) })
       else request.respond({ status: 404 })
-    } else request.continue()
+    } else if (API !== APP_API && request.url().startsWith(APP_API)) request.continue({ url: API + request.url().slice(APP_API.length) })
+    else request.continue()
   })
   const problems = []
+  const isApi = (url) => url.startsWith(API) || url.startsWith(APP_API)
   page.on('pageerror', (error) => problems.push(`例外: ${error.message}`))
   page.on('response', (response) => {
-    if (response.url().startsWith(API) && response.status() >= 400) {
-      problems.push(`${response.status()} ${response.request().method()} ${response.url().slice(API.length)}`)
+    if (isApi(response.url()) && response.status() >= 400) {
+      problems.push(`${response.status()} ${response.request().method()} ${new URL(response.url()).pathname}`)
     }
   })
   page.on('requestfailed', (request) => {
     const reason = request.failure()?.errorText ?? ''
     // 画面の切り替えで中断された通信（ERR_ABORTED）は失敗ではない
-    if (request.url().startsWith(API) && !reason.includes('ERR_ABORTED')) problems.push(`通信失敗 ${request.url().slice(API.length)} ${reason}`)
+    if (isApi(request.url()) && !reason.includes('ERR_ABORTED')) problems.push(`通信失敗 ${new URL(request.url()).pathname} ${reason}`)
   })
   page.on('dialog', (dialog) => void dialog.accept())
   await page.goto(HOST)
@@ -63,6 +65,8 @@ export class Stage {
     this.page = page
     this.problems = problems
     this.position = { x: 800, y: 420 }
+    /** 画面をどこまで拡大して写しているか（look で変える）。 */
+    this.view = { scale: 1, x: 0, y: 0 }
     /** 台本の確認では、カーソルの動きや文字入力を速くする（1 = 録画の速さ）。 */
     this.speed = 1
   }
@@ -182,10 +186,62 @@ export class Stage {
 
   async box(target) {
     const element = target?.boundingBox ? target : await this.find(target)
-    await element.evaluate((node) => node.scrollIntoViewIfNeeded?.())
-    const box = await element.boundingBox()
+    await element.evaluate((node) => { node.scrollIntoViewIfNeeded?.(); document.scrollingElement.scrollLeft = 0 })
+    // 拡大して写していると、外側のページまで横や縦にずれることがある
+    await this.page.evaluate(() => window.scrollTo(0, 0))
+    const box = await this.boxOf(element)
     if (!box) throw new Error(`位置が取れません: ${JSON.stringify(target)}`)
     return box
+  }
+
+  /** 要素の位置。拡大して写しているときは、拡大した後の位置に直す（puppeteer は iframe の拡大を考えない）。 */
+  async boxOf(element) {
+    const box = await element.boundingBox()
+    if (!box || this.view.scale === 1) return box
+    const { scale, x, y } = this.view
+    const own = await element.evaluate((node) => { const { left, top, width, height } = node.getBoundingClientRect(); return { left, top, width, height } })
+    return { x: own.left * scale + x, y: own.top * scale + y, width: own.width * scale, height: own.height * scale }
+  }
+
+  /** 要素のあたりを拡大して写す。null で元に戻す。at は要素のどこを画面の中央にするか。 */
+  async look(target, scale = 1.7, { at = [0.5, 0.5] } = {}) {
+    const next = { scale: 1, x: 0, y: 0 }
+    if (target) {
+      const box = await this.box(target)
+      const { scale: now, x, y } = this.view
+      const center = { x: (box.x + box.width * at[0] - x) / now, y: (box.y + box.height * at[1] - y) / now }
+      const width = SIZE.width
+      const height = SIZE.height - 60
+      next.scale = scale
+      next.x = Math.min(0, Math.max(width - width * scale, width / 2 - center.x * scale))
+      next.y = Math.min(0, Math.max(height - height * scale, height / 2 - center.y * scale))
+    }
+    if (next.scale === this.view.scale && next.x === this.view.x && next.y === this.view.y) return
+    await this.ring(null)
+    await this.page.evaluate((view) => window.studio.camera(view), next)
+    this.view = next
+    await sleep(900)
+  }
+
+  /** 章の扉・要点の一覧を出す。shown 個目までを見せる。 */
+  board(content) {
+    return this.page.evaluate((value) => window.studio.board(value), content)
+  }
+
+  hideBoard() {
+    return this.page.evaluate(() => window.studio.hideBoard())
+  }
+
+  parts(now, total) {
+    return this.page.evaluate((...args) => window.studio.parts(...args), now, total)
+  }
+
+  /** カーソルで順にたどる（話しながら、図のどこの話かを示す）。 */
+  async trace(targets, { ms = 700, stay = 350 } = {}) {
+    for (const target of targets) {
+      await this.point(target, { ms })
+      await sleep(stay / this.speed)
+    }
   }
 
   async moveTo(x, y, ms = 550) {
@@ -211,6 +267,11 @@ export class Stage {
 
   async click(target, options = {}) {
     await this.point(target, options)
+    await this.clickHere(options)
+  }
+
+  /** いまカーソルがある所を押す。 */
+  async clickHere(options = {}) {
     await this.page.evaluate((x, y) => window.studio.ripple(x, y), this.position.x, this.position.y)
     await this.page.mouse.click(this.position.x, this.position.y, {
       button: options.button ?? 'left',
@@ -293,11 +354,25 @@ export class Stage {
     await sleep(300)
   }
 
-  /** 業務フロー: 作業の端（top / right / bottom / left）から、相手の端まで矢印を引く。 */
-  async connect(from, fromSide, to, toSide) {
-    const at = { top: [0.5, 0], right: [1, 0.5], bottom: [0.5, 1], left: [0, 0.5] }
+  /** 業務フロー: 作業の端（top / right / bottom / left）の丸から、相手の丸まで矢印を引く。 */
+  async connect(from, fromSide, to, toSide, { ms = 1200 } = {}) {
+    // 分岐のひし形は枠の外まで広がるので、枠の端ではなく、丸の位置を使う
+    const knob = async (target, side) => (await this.find(target)).$(`.react-flow__handle-${side}`)
     await this.point(from)
-    await this.drag(from, to, { fromAt: at[fromSide], toAt: at[toSide], ms: 1200 })
+    await this.drag(await knob(from, fromSide), await knob(to, toSide), { ms })
+  }
+
+  /** 業務フロー: 矢印を押す。ratio は、線の始まりから終わりまでのどこを押すか（中央には「＋」がある）。 */
+  async clickEdge(target, ratio = 0.25, options = {}) {
+    const element = await this.find(target)
+    const at = await element.evaluate((node, part) => {
+      const path = node.querySelector('.react-flow__edge-path')
+      const point = path.getPointAtLength(path.getTotalLength() * part).matrixTransform(path.getScreenCTM())
+      return { x: point.x, y: point.y }
+    }, ratio)
+    const { scale, x, y } = this.view
+    await this.moveTo(at.x * scale + x, at.y * scale + y)
+    await this.clickHere(options)
   }
 
   async scroll(target, deltaY, ms = 700) {
@@ -312,7 +387,7 @@ export class Stage {
   /** 枠で囲む範囲。見出しや段落は横いっぱいに広がっているので、文字のある範囲だけにする。 */
   async markBox(target, { scroll = true } = {}) {
     const element = await this.find(target)
-    const box = scroll ? await this.box(element) : await element.boundingBox()
+    const box = scroll ? await this.box(element) : await this.boxOf(element)
     if (!target.text) return box
     const inner = await element.evaluate((node) => {
       if (node.closest('button, a, label, [role="tab"]') === node) return null
@@ -322,7 +397,8 @@ export class Stage {
       const own = node.getBoundingClientRect()
       return text.width > 0 ? { dx: text.x - own.x, dy: text.y - own.y, width: text.width, height: text.height } : null
     })
-    return inner ? { x: box.x + inner.dx, y: box.y + inner.dy, width: inner.width, height: inner.height } : box
+    const { scale } = this.view
+    return inner ? { x: box.x + inner.dx * scale, y: box.y + inner.dy * scale, width: inner.width * scale, height: inner.height * scale } : box
   }
 
   /** 要素を枠で囲んで注目させる。null で消す。 */

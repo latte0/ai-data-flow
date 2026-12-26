@@ -155,6 +155,26 @@ for (const [epic, title, points, index, from, to, status, assigneeName] of [
   })
 }
 
+// ---- 詳細フロー（TOBE の「発注案を確認・承認」の中身） ----
+const tobe = await get(`/business-flows/${(await get(`/business-flows/project/${projectId}`)).find((flow) => flow.kind === 'TOBE').id}`)
+const approve = tobe.nodes.find((node) => node.label.includes('確認・承認'))
+const { childFlow } = await post(`/business-flows/${tobe.id}/nodes/${approve.id}/child-flow`, { name: '発注案の確認・承認（詳細）', description: '発注案が届いてから、承認が終わるまで' })
+await post(`/business-flows/${childFlow.id}/graph`, {
+  nodes: [
+    { key: 'start', label: '発注案が届く', type: 'START', roleName: '購買部' },
+    { key: 'check', label: '発注案の数量を確かめる', type: 'PROCESS', roleName: '購買部', processingTime: '約5分' },
+    { key: 'fix', label: '例外の数量だけを直す', type: 'MANUAL_OPERATION', roleName: '購買部', processingTime: '約10分' },
+    { key: 'limit', label: '10万円以上か', type: 'DECISION', roleName: '基幹システム' },
+    { key: 'approve', label: '部長が承認する', type: 'PROCESS', roleName: '購買部' },
+    { key: 'send', label: '承認済みとして登録', type: 'SYSTEM_INTEGRATION', roleName: '基幹システム' },
+    { key: 'end', label: '完了', type: 'END', roleName: '基幹システム' },
+  ],
+  edges: [
+    { from: 'start', to: 'check' }, { from: 'check', to: 'fix' }, { from: 'fix', to: 'limit' }, { from: 'limit', to: 'approve', label: '10万円以上' },
+    { from: 'limit', to: 'send', label: '10万円未満' }, { from: 'approve', to: 'send' }, { from: 'send', to: 'end' },
+  ],
+})
+
 // ---- 画面イメージ ----
 mkdirSync(join(WORK, 'demo'), { recursive: true })
 const puppeteer = loadPuppeteer()

@@ -43,7 +43,29 @@ export async function narrate(id, texts) {
   return { ...tighten(mp3, withVoiceRange(mp3, segments), texts), charged }
 }
 
+/**
+ * 長い動画の原稿を、章ごとに合成して1本につなぐ。
+ * 章ごとに保存するので、台本を直したときは、直した章だけを作り直せばよい。
+ */
+export async function narrateChapters(id, chapters) {
+  const parts = []
+  for (const [index, texts] of chapters.entries()) parts.push(await narrate(`${id}-${index + 1}`, texts))
+  let offset = 0
+  const segments = parts.flatMap(({ audio, segments: list }) => {
+    const moved = list.map((segment) => Object.fromEntries(Object.entries(segment).map(([key, time]) => [key, time + offset])))
+    offset += decode(audio, WAV_RATE).length / WAV_RATE
+    return moved
+  })
+  const audio = join(WORK, 'audio', `${id}.wav`)
+  const pcm = Buffer.concat(parts.map((part) => { const samples = decode(part.audio, WAV_RATE); return Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength) }))
+  writeWav(audio, pcm)
+  return { audio, segments, charged: parts.reduce((sum, part) => sum + (part.charged ?? 0), 0) }
+}
+
 const RATE = 16000
+const WAV_RATE = 44100
+
+const writeWav = (file, pcm) => execFileSync(process.env.GUIDE_FFMPEG ?? 'ffmpeg', ['-y', '-v', 'error', '-f', 's16le', '-ar', String(WAV_RATE), '-ac', '1', '-i', '-', file], { input: pcm })
 
 const decode = (file, rate) => {
   const pcm = execFileSync(process.env.GUIDE_FFMPEG ?? 'ffmpeg', ['-v', 'error', '-i', file, '-ac', '1', '-ar', String(rate), '-f', 's16le', '-'], { maxBuffer: 1 << 28 })
@@ -107,7 +129,7 @@ const BREATH = 12 // それ以外で止まる長さの上限
  * 読点・句点の数だけ長い間を残し、ほかは短くする。文と文の間は変えない（動画の側で決める）。
  */
 export function tighten(mp3, segments, texts) {
-  const rate = 44100
+  const rate = WAV_RATE
   const samples = decode(mp3, rate)
   const { silences } = listen(samples, rate)
   const cuts = segments.flatMap(({ voiceStart, voiceEnd }, index) => {
@@ -133,7 +155,7 @@ export function tighten(mp3, segments, texts) {
   }
   kept.push(samples.subarray(at))
   const pcm = Buffer.concat(kept.map((part) => Buffer.from(part.buffer, part.byteOffset, part.byteLength)))
-  execFileSync(process.env.GUIDE_FFMPEG ?? 'ffmpeg', ['-y', '-v', 'error', '-f', 's16le', '-ar', String(rate), '-ac', '1', '-i', '-', file], { input: pcm })
+  writeWav(file, pcm)
 
   const moved = (time) => time - cuts.reduce((sum, { from, to }) => sum + Math.max(0, Math.min(time * 100, to) - from), 0) / 100
   return {

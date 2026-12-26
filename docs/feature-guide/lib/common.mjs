@@ -8,13 +8,15 @@ export const OUT = join(ROOT, 'out') // 生成物はすべてここ（git 管理
 export const WORK = join(OUT, 'work')
 export const APP = process.env.GUIDE_APP_URL ?? 'http://localhost:3007'
 export const API = process.env.GUIDE_API_URL ?? 'http://localhost:5021'
+/** 画面をビルドしたときのAPIの場所。API と違うときは、画面からの通信を API へ送り直す（1つの画面で、別々のデータを並べて撮れる）。 */
+export const APP_API = process.env.GUIDE_APP_API_URL ?? API
 
 for (const dir of ['slides', 'videos', 'subtitles', 'work/audio', 'work/raw', 'work/shots']) {
   mkdirSync(join(OUT, dir), { recursive: true })
 }
 
 /** 出力するファイル名。番号順に並び、名前だけで中身が分かるようにする。 */
-export const fileName = (feature) => `${String(feature.no).padStart(2, '0')}_${(feature.title ?? feature.name).replace(/[/\\:]/g, '・')}`
+export const fileName = (feature) => `${String(feature.no).padStart(2, '0')}_${feature.name.replace(/[/\\:]/g, '・')}`
 
 /** puppeteer はこのリポジトリの依存に無いので、場所を GUIDE_PUPPETEER で渡す。 */
 export function loadPuppeteer() {
@@ -55,6 +57,22 @@ const READINGS = {
   日本のDX: '日本のディーエックス',
   また一から: 'またいちから',
   RAG: 'ラグ',
+  会議帯: 'かいぎたい',
+  実会議: 'じつかいぎ',
+  置換: 'おきかえ', // 音で読むと別の言葉に聞こえる
+  '「他」': '「ほか」',
+  FAX: 'ファックス',
+  PDF: 'ピーディーエフ',
+  ZIP: 'ジップ',
+  ERP: 'イーアールピー',
+  DX: 'ディーエックス',
+  Word: 'ワード',
+  Slack: 'スラック',
+  LINE: 'ライン',
+  'Google Drive': 'グーグルドライブ',
+  Google: 'グーグル',
+  Whyツリー: 'ホワイツリー',
+  Howツリー: 'ハウツリー',
   Excel: 'エクセル',
   Backlog: 'バックログ',
   Jira: 'ジラ',
