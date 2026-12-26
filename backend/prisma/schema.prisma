@@ -3027,6 +3027,9 @@ model ProjectCharter {
   scopeIn               String?  @db.Text @map("scope_in")
   scopeOut              String?  @db.Text @map("scope_out")
   budgetNote            String?  @map("budget_note")
+  // 背景・目的の小項目 / 測れる目標 / 成功基準の表 / 人・もの・金×ASIS・TOBE・GAP。
+  // 形は src/domain/services/charter-details.ts。null = まだ何も書いていない（列追加前のデータも同じ）
+  details               Json?
   approverStakeholderId String?  @map("approver_stakeholder_id")
   sponsorStakeholderId  String?  @map("sponsor_stakeholder_id")
   createdAt             DateTime @default(now()) @map("created_at")

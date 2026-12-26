@@ -407,7 +407,7 @@ Chat/メール/Drive更新などの生ログを、その日の要約として1�
 | ツール | エンドポイント |
 |---|---|
 | `charter_get` | GET /projects/:projectId/charter |
-| `charter_upsert` | PUT /projects/:projectId/charter |
+| `charter_upsert` | PUT /projects/:projectId/charter（文章・範囲・予算・スポンサー・承認者に加え、`details` に背景と目的の小項目 / 測れる目標 / 成功基準の表 / 人・もの・金 × ASIS・TOBE・GAP。渡した項目だけ変わる） |
 | `kpi_list` | GET /projects/:projectId/kpis（category/flowId/systemId フィルタ可） |
 | `kpi_create` | POST /projects/:projectId/kpis（category: BUSINESS\|AI_QUALITY） |
 | `kpi_update` | PATCH /kpis/:id |

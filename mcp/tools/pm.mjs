@@ -5,6 +5,83 @@
 import { z } from 'zod';
 import { wrap } from '../lib/api.mjs';
 
+// 「背景・目的」ページの小項目（details）。渡した項目だけ変わり、null か '' でその項目を空に戻す。
+const text = (label) => z.string().nullable().optional().describe(label);
+const states = (label) =>
+  z
+    .object({
+      asis: text('ASIS（いまの状態）'),
+      tobe: text('TOBE（めざす状態）'),
+      gap: text('GAP（ASIS と TOBE の差）'),
+    })
+    .strict()
+    .optional()
+    .describe(label);
+const rows = (label, cells) =>
+  z
+    .array(
+      z
+        .object({
+          id: z.string().optional().describe('行のID。charter_get で得た値を渡すとその行を直す。省略すると新しい行を足す'),
+          deleted: z.boolean().optional().describe('true でこの行を消す（id が必要）'),
+          ...cells,
+        })
+        .strict(),
+    )
+    .optional()
+    .describe(label);
+
+const charterDetails = z
+  .object({
+    background: z
+      .object({
+        trigger: text('きっかけ・経緯'),
+        environment: text('外部環境の変化（市場・法令・取引先）'),
+        problem: text('いま困っていることと影響'),
+        whyNow: text('なぜ今やるのか（やらないとどうなるか）'),
+      })
+      .strict()
+      .optional()
+      .describe('背景の小項目'),
+    purpose: z
+      .object({
+        strategy: text('会社の方針・経営目標とのつながり'),
+        outcome: text('このプロジェクトで実現すること'),
+        goals: rows('測れる目標の表', {
+          goal: text('目標'),
+          metric: text('指標'),
+          current: text('いまの値'),
+          target: text('目指す値'),
+          due: text('期限'),
+        }),
+      })
+      .strict()
+      .optional()
+      .describe('目的の小項目と測れる目標'),
+    success: z
+      .object({
+        criteria: rows('成功基準の表', {
+          criterion: text('基準'),
+          method: text('確かめ方'),
+          judge: text('判定する人'),
+          timing: text('時期'),
+        }),
+      })
+      .strict()
+      .optional()
+      .describe('成功基準の表'),
+    resources: z
+      .object({
+        people: states('人（体制・人数・スキル・役割）'),
+        assets: states('もの（設備・システム・道具・情報）'),
+        money: states('金（費用・売上・投資・予算）'),
+      })
+      .strict()
+      .optional()
+      .describe('会社としての 人・もの・金 × ASIS / TOBE / GAP'),
+  })
+  .strict();
+
 // 文字列・数値・ID は null で空に戻せる。
 const kpiFields = {
   category: z
@@ -53,17 +130,21 @@ export function registerTools(server, call) {
 
   server.tool(
     'charter_upsert',
-    'プロジェクト憲章を upsert する（背景・目的・成功基準・スコープ・承認者。渡した項目だけ変わる。null で空に戻す）。',
+    'プロジェクト憲章（画面の「背景・目的」）を upsert する。文章（background / purpose / successCriteria）はページの「まとめ」の欄で、小項目・表・人もの金の9マスは details に入れる。渡した項目だけ変わり、null で空に戻す。',
     {
       projectId: z.string().describe('プロジェクトID'),
-      background: z.string().nullable().optional().describe('背景'),
-      purpose: z.string().nullable().optional().describe('目的'),
-      successCriteria: z.string().nullable().optional().describe('成功基準'),
-      scopeIn: z.string().nullable().optional().describe('スコープ内'),
-      scopeOut: z.string().nullable().optional().describe('スコープ外'),
-      budgetNote: z.string().nullable().optional().describe('予算メモ'),
+      background: z.string().nullable().optional().describe('背景のまとめ'),
+      purpose: z.string().nullable().optional().describe('目的のまとめ'),
+      successCriteria: z.string().nullable().optional().describe('成功基準のまとめ'),
+      scopeIn: z.string().nullable().optional().describe('範囲（やること）'),
+      scopeOut: z.string().nullable().optional().describe('対象外（やらないこと）'),
+      budgetNote: z.string().nullable().optional().describe('予算'),
       approverStakeholderId: z.string().nullable().optional().describe('承認者ステークホルダーID'),
       sponsorStakeholderId: z.string().nullable().optional().describe('スポンサーステークホルダーID'),
+      details: charterDetails
+        .nullable()
+        .optional()
+        .describe('小項目・表・人もの金の9マス。渡した項目だけ変わる。null を渡すと details 全部が空になる'),
     },
     wrap(({ projectId, ...body }) => call('PUT', `/projects/${projectId}/charter`, { body })),
   );

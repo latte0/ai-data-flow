@@ -1,0 +1,197 @@
+import {
+  charterContextLines,
+  countCharterBlocks,
+  countResourceCells,
+  fillEmptyCharterDetails,
+  mergeCharterDetails,
+  normalizeCharterDetails,
+} from './charter-details';
+
+let seq = 0;
+const newId = () => `new-${++seq}`;
+beforeEach(() => {
+  seq = 0;
+});
+
+describe('normalizeCharterDetails', () => {
+  it('列が増える前のデータ（null）や壊れた値は null にする', () => {
+    expect(normalizeCharterDetails(null)).toBeNull();
+    expect(normalizeCharterDetails(undefined)).toBeNull();
+    expect(normalizeCharterDetails('文章')).toBeNull();
+    expect(normalizeCharterDetails([1, 2])).toBeNull();
+    expect(normalizeCharterDetails({ background: 'x', purpose: { goals: 'y' } })).toBeNull();
+  });
+
+  it('決めた形だけを残し、空欄は持たない', () => {
+    expect(
+      normalizeCharterDetails({
+        background: { trigger: 'きっかけ', environment: '  ', extra: 'x' },
+        purpose: { goals: [{ id: 'g1', goal: '早くする', target: 3 }, 'x'] },
+        resources: { people: { asis: '3人' }, pets: { asis: '犬' } },
+      }),
+    ).toEqual({
+      background: { trigger: 'きっかけ' },
+      purpose: {
+        goals: [{ id: 'g1', goal: '早くする', metric: '', current: '', target: '3', due: '' }],
+      },
+      resources: { people: { asis: '3人' } },
+    });
+  });
+});
+
+describe('mergeCharterDetails', () => {
+  const current = {
+    background: { trigger: 'きっかけ', problem: '困りごと' },
+    purpose: {
+      goals: [
+        { id: 'g1', goal: '早くする', metric: '分', current: '30', target: '10', due: '' },
+        { id: 'g2', goal: '減らす', metric: '件', current: '10', target: '2', due: '' },
+      ],
+    },
+    resources: { people: { asis: '3人' }, money: { gap: '100万円' } },
+  };
+
+  it('渡した項目だけを変え、ほかの項目は残す', () => {
+    const next = mergeCharterDetails(
+      current,
+      { background: { problem: '新しい困りごと' }, resources: { people: { tobe: '2人' } } },
+      newId,
+    );
+    expect(next).toEqual({
+      ...current,
+      background: { trigger: 'きっかけ', problem: '新しい困りごと' },
+      resources: { people: { asis: '3人', tobe: '2人' }, money: { gap: '100万円' } },
+    });
+  });
+
+  it('null と空文字はその項目だけを空にする', () => {
+    const next = mergeCharterDetails(
+      current,
+      { background: { trigger: null, problem: '' } },
+      newId,
+    );
+    expect(next?.background).toBeUndefined();
+    expect(next?.resources).toEqual(current.resources);
+  });
+
+  it('表は id で突き合わせ、渡していない行と列を残す', () => {
+    const next = mergeCharterDetails(
+      current,
+      { purpose: { goals: [{ id: 'g2', target: '1' }, { goal: '新しい目標' }] } },
+      newId,
+    );
+    expect(next?.purpose?.goals).toEqual([
+      current.purpose.goals[0],
+      { ...current.purpose.goals[1], target: '1' },
+      { id: 'new-1', goal: '新しい目標', metric: '', current: '', target: '', due: '' },
+    ]);
+  });
+
+  it('deleted を付けた行だけを消す。無い行の削除は何もしない', () => {
+    const next = mergeCharterDetails(
+      current,
+      { purpose: { goals: [{ id: 'g1', deleted: true }, { id: 'none', deleted: true }] } },
+      newId,
+    );
+    expect(next?.purpose?.goals?.map((g) => g.id)).toEqual(['g2']);
+  });
+
+  it('入力中に行が消えないよう、全部の欄を空にしても行は残す', () => {
+    const next = mergeCharterDetails(
+      { success: { criteria: [{ id: 'c1', criterion: 'x', method: '', judge: '', timing: '' }] } },
+      { success: { criteria: [{ id: 'c1', criterion: '' }] } },
+      newId,
+    );
+    expect(next?.success?.criteria).toHaveLength(1);
+  });
+
+  it('すべて空になったら null を返す', () => {
+    expect(
+      mergeCharterDetails({ background: { trigger: 'x' } }, { background: { trigger: null } }, newId),
+    ).toBeNull();
+  });
+});
+
+describe('fillEmptyCharterDetails', () => {
+  it('記入済みの項目は変えず、空いている項目と無い行だけを足す', () => {
+    const next = fillEmptyCharterDetails(
+      { background: { trigger: '元の文' }, success: { criteria: [{ id: 'c1', criterion: '元' }] } },
+      {
+        background: { trigger: '取り込みの文', whyNow: '期限があるため' },
+        success: { criteria: [{ id: 'c1', criterion: '別' }, { id: 'c2', criterion: '追加' }] },
+      },
+    );
+    expect(next?.background).toEqual({ trigger: '元の文', whyNow: '期限があるため' });
+    expect(next?.success?.criteria?.map((c) => c.criterion)).toEqual(['元', '追加']);
+  });
+});
+
+describe('件数', () => {
+  it('昔からの文章だけでも、背景・目的・成功基準は記入済みと数える', () => {
+    expect(
+      countCharterBlocks({ background: 'x', purpose: 'y', successCriteria: 'z', details: null }),
+    ).toBe(3);
+  });
+
+  it('小項目だけ書いた場合も数え、空の行は数えない', () => {
+    expect(
+      countCharterBlocks({
+        background: null,
+        purpose: ' ',
+        successCriteria: null,
+        details: {
+          background: { whyNow: 'x' },
+          success: { criteria: [{ id: 'c1', criterion: '' }] },
+        },
+      }),
+    ).toBe(1);
+    expect(countCharterBlocks(null)).toBe(0);
+  });
+
+  it('人・もの・金の記入済みのマスを数える', () => {
+    expect(
+      countResourceCells({ resources: { people: { asis: 'a', gap: 'b' }, money: { tobe: 'c' } } }),
+    ).toBe(3);
+    expect(countResourceCells(null)).toBe(0);
+  });
+});
+
+describe('charterContextLines', () => {
+  it('未記入なら何も出さない', () => {
+    expect(charterContextLines(null)).toEqual([]);
+    expect(charterContextLines({ background: ' ', details: null })).toEqual([]);
+  });
+
+  it('まとめの文・小項目・表・9マスを見出し付きで並べる', () => {
+    const lines = charterContextLines({
+      background: '手作業が多い',
+      purpose: '転記をなくす',
+      successCriteria: null,
+      details: {
+        background: { problem: '月10件の\n転記ミス' },
+        purpose: {
+          goals: [{ id: 'g1', goal: 'ミスを減らす', metric: '件数', current: '10件', target: '2件', due: '2027年3月' }],
+        },
+        success: { criteria: [{ id: 'c1', criterion: 'ミス2件以下', method: '月次集計', judge: '購買部長', timing: '2027年3月' }] },
+        resources: { people: { asis: '3人', gap: '1人足りない' } },
+      },
+    });
+    expect(lines).toEqual([
+      '背景: 手作業が多い',
+      'いま困っていることと影響: 月10件の 転記ミス',
+      '目的: 転記をなくす',
+      '測れる目標: ミスを減らす（指標: 件数、いま: 10件、目標: 2件、期限: 2027年3月）',
+      '成功の判定: ミス2件以下（確かめ方: 月次集計、判定する人: 購買部長、時期: 2027年3月）',
+      '人のASIS: 3人',
+      '人のGAP: 1人足りない',
+    ]);
+  });
+
+  it('長い文章は途中で切り、全体の長さも抑える', () => {
+    const long = 'あ'.repeat(5000);
+    const lines = charterContextLines({ background: long, purpose: long, details: { background: { trigger: long } } });
+    expect(lines[0].length).toBeLessThan(500);
+    expect(lines[0].endsWith('…')).toBe(true);
+    expect(lines.join('\n').length).toBeLessThanOrEqual(2000);
+  });
+});

@@ -83,9 +83,11 @@
 - GET /api/projects/{projectId}/readiness  — プロジェクト充実度（定量）を集計
 - POST /api/projects/{projectId}/readiness/analyze  — プロジェクト充実度をLLM(Haiku)で分析
 
-### プロジェクト憲章 (2)
+### プロジェクト憲章 (3)
 - GET /api/projects/{projectId}/charter  — 憲章取得（未作成なら null）
-- PUT /api/projects/{projectId}/charter  — 憲章 upsert body:{background|null, purpose|null, successCriteria|null, scopeIn|null, scopeOut|null, budgetNote|null, approverStakeholderId|null, sponsorStakeholderId|null}
+- PUT /api/projects/{projectId}/charter  — 憲章 upsert body:{background|null, purpose|null, successCriteria|null, scopeIn|null, scopeOut|null, budgetNote|null, approverStakeholderId|null, sponsorStakeholderId|null, details|null}（渡した項目だけ変わる）
+  - details: {background:{trigger, environment, problem, whyNow}, purpose:{strategy, outcome, goals:[{id?, goal, metric, current, target, due}]}, success:{criteria:[{id?, criterion, method, judge, timing}]}, resources:{people|assets|money:{asis, tobe, gap}}}（値はすべて文字列。表の行は id で突き合わせ、id 省略で追加、deleted:true で削除）
+- GET /api/projects/{projectId}/charter/related  — ほかの画面で管理している関連項目（要求・GAP・前提・制約・マイルストーン・リスク・KPI）の件数
 
 ### プロジェクトバンドル (4)
 - GET /api/export-schema  — プロジェクトバンドルの機械可読 JSON Schema（draft-07）

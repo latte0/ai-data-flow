@@ -1520,6 +1520,45 @@ async function main() {
       scopeIn: '調達（発注・検収）・在庫領域の業務とシステム。主要仕入先30社とのEDI接続。',
       scopeOut: '販売領域のSFA導入、生産計画システムとの連携（次期フェーズ）。',
       budgetNote: '初期導入費 1,800万円＋年間保守 240万円（承認済み枠 2,500万円）',
+      details: {
+        background: {
+          trigger: '発注ミスが続き、仕入先と社内の両方から改善を求められた。',
+          environment: '主要な仕入先が FAX での注文をやめ、EDI に切り替えていく。',
+          problem: '発注ミスが月10件あり、直すための連絡と再発注に毎月20時間かかっている。',
+          whyNow: '発注を担当するベテランの退職が近く、今のままでは同じ手順を続けられなくなる。',
+        },
+        purpose: {
+          strategy: '中期計画の「事務作業の削減」と「在庫の適正化」に当たる。',
+          outcome: '在庫の確認から注文の送信まで、打ち直しなしで終わるようにする。',
+          goals: [
+            { id: 'demo-goal-1', goal: '発注ミスを減らす', metric: '月の件数', current: '10件', target: '2件以下', due: jaYm('2027-03') },
+            { id: 'demo-goal-2', goal: '欠品を減らす', metric: '欠品率', current: '3%', target: '1.5%以下', due: jaYm('2027-03') },
+          ],
+        },
+        success: {
+          criteria: [
+            { id: 'demo-criterion-1', criterion: '発注ミスが月2件以下', method: '毎月の集計表で見る', judge: '購買部長', timing: jaYm('2027-03') },
+            { id: 'demo-criterion-2', criterion: '発注にかかる工数が40%減', method: 'トライアルの前後で作業時間を比べる', judge: '購買部長', timing: jaYm('2026-09') },
+          ],
+        },
+        resources: {
+          people: {
+            asis: '発注の手順を分かっているのは、ベテランの担当者だけ。',
+            tobe: '購買部の全員が、同じ画面と手順で発注できる。',
+            gap: '手順書と研修、移行期間の並行運用に当たる人手。',
+          },
+          assets: {
+            asis: '在庫は目視と Excel、注文は FAX。',
+            tobe: '在庫・需要予測・注文を未来ERPで一度に扱う。',
+            gap: '主要仕入先30社との EDI 接続と、品目データの整理。',
+          },
+          money: {
+            asis: 'ミスの手直しと欠品で、毎月むだな費用が出ている。',
+            tobe: '初期 1,800万円の範囲で導入し、工数の削減で回収する。',
+            gap: '承認済みの枠 2,500万円のうち、残り 700万円の使い道を決める。',
+          },
+        },
+      },
       approverStakeholderId: stWatanabe.id,
       sponsorStakeholderId: stTanaka.id,
     },

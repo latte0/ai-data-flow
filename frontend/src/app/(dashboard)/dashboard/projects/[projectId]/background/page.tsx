@@ -1,169 +1,98 @@
 'use client';
 
 /**
- * 背景・目的ページ（旧プロジェクト憲章の後継）。
+ * 背景・目的ページ（プロジェクト憲章）。
  *
- * - 背景 / 目的 / 成功基準 の3セクションを textarea + onBlur 自動保存で編集する。
- *   保存先は既存の憲章API（GET/PUT /projects/:projectId/charter の
- *   background / purpose / successCriteria。charterApi を流用）。
- * - 「関連資料」は共有 FileDropZone（全形式可）でプロジェクト直下の添付
- *   （POST /api/projects/:projectId/attachments）にアップロードし、
- *   画像はサムネイル・その他はファイル名リンクで一覧表示する（削除は confirm）。
- * - スコープ外（やらないこと）はGAP一覧の「スコープ外」トグルで管理する。
+ * - 背景 / 目的 / 成功基準の文章（前からある列）は「まとめ」の欄としてそのまま残し、
+ *   その下に小項目と表を置く。小項目・表・人もの金の9マスは ProjectCharter.details（JSON）。
+ * - ステークホルダーは前からあるマスタを直接編集する（ここには二重に持たない）。
+ * - 要求・制約・リスクなどは、それぞれの画面への案内と件数だけを出す。
+ * - 保存は入力欄から離れたときに、変えた項目だけを送る（useBackgroundData）。
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
-import Link from 'next/link';
-import {
-  AlertCircle,
-  Brain,
-  FileText,
-  Landmark,
-  Loader2,
-  Paperclip,
-  Trash2,
-} from 'lucide-react';
+import { Landmark, Loader2 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { HowToPanel } from '@/components/ui/how-to-panel';
+import { HelpTooltip } from '@/components/ui/help-tooltip';
 import { ManualButton } from '@/components/ui/manual-dialog';
 import { useReadOnly } from '@/components/read-only-context';
 import { EditGate } from '@/components/edit-gate';
 import { ProjectBundleIo } from '@/components/io/ProjectBundleIo';
 import { Card, CardContent } from '@/components/ui/card';
-import { FileDropZone } from '@/components/ui/file-drop-zone';
+import { AutosaveText } from '@/components/background/autosave-text';
+import { EditableRows } from '@/components/background/editable-rows';
+import { RelatedFiles } from '@/components/background/related-files';
+import { RelatedLinks } from '@/components/background/related-links';
+import { ResourceGrid } from '@/components/background/resource-grid';
+import { StakeholderSection } from '@/components/background/stakeholder-section';
+import { useBackgroundData } from '@/components/background/use-background-data';
 import {
-  charterApi,
-  type ProjectCharter,
-  type ProjectCharterInput,
-} from '@/lib/pmbok';
-import {
-  projectAttachmentApi,
-  type ProjectAttachment,
-} from '@/lib/project-attachments';
-import { uploadProjectFile } from '@/lib/upload';
+  BACKGROUND_FIELDS,
+  CRITERION_FIELDS,
+  GOAL_FIELDS,
+  PURPOSE_FIELDS,
+  SCOPE_FIELDS,
+  SUMMARY_FIELDS,
+  charterProgress,
+  normalizeDetails,
+  type CharterDetailsPatch,
+  type CharterField,
+  type Progress,
+} from '@/lib/charter-details';
+import { listRoles } from '@/lib/stakeholders';
 
-// 文章セクションの定義（key は ProjectCharter のフィールド名と一致）。
-const TEXT_SECTIONS: {
-  key: 'background' | 'purpose' | 'successCriteria';
-  label: string;
-  placeholder: string;
-}[] = [
-  { key: 'background', label: '背景', placeholder: 'なぜこのプロジェクトを始めるのか（現状の課題・経緯）' },
-  { key: 'purpose', label: '目的', placeholder: 'このプロジェクトで達成したいこと' },
-  { key: 'successCriteria', label: '成功基準', placeholder: '何をもって成功とするか（測定可能な基準）' },
-];
-
-/** ファイルサイズの簡易表示（B / KB / MB） */
-function formatBytes(size: number): string {
-  if (size < 1024) return `${size}B`;
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(0)}KB`;
-  return `${(size / (1024 * 1024)).toFixed(1)}MB`;
-}
+const GOAL_COLUMNS = GOAL_FIELDS.map((f) => ({ ...f, width: f.key === 'goal' ? 'minmax(0,1.8fr)' : undefined }));
+const CRITERION_COLUMNS = CRITERION_FIELDS.map((f) => ({
+  ...f,
+  width: f.key === 'criterion' ? 'minmax(0,1.8fr)' : f.key === 'method' ? 'minmax(0,1.5fr)' : undefined,
+}));
 
 export default function BackgroundPage() {
   const params = useParams();
   const projectId = params.projectId as string;
+  // 案件が変わったら、保存待ちの入力ごと作り直す。
+  return <BackgroundContent key={projectId} projectId={projectId} />;
+}
+
+function BackgroundContent({ projectId }: { projectId: string }) {
   const { canEdit } = useReadOnly();
-
-  const [charter, setCharter] = useState<ProjectCharter | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  // 関連資料（プロジェクト直下の添付）
-  const [attachments, setAttachments] = useState<ProjectAttachment[]>([]);
-  const [attachmentsLoading, setAttachmentsLoading] = useState(true);
-  const [attachmentError, setAttachmentError] = useState<string | null>(null);
-  const [attachmentUploading, setAttachmentUploading] = useState(false);
+  const data = useBackgroundData(projectId);
+  const { charter, saveCharter } = data;
+  const [roleNames, setRoleNames] = useState<string[]>([]);
 
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      setLoading(true);
-      setAttachmentsLoading(true);
-      setError(null);
-      try {
-        const ch = await charterApi.get(projectId);
-        if (!cancelled) setCharter(ch);
-      } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : '読み込みに失敗しました');
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-      try {
-        const list = await projectAttachmentApi.list(projectId);
-        if (!cancelled) setAttachments(list);
-      } catch (e) {
-        if (!cancelled) {
-          setAttachmentError(
-            e instanceof Error ? e.message : '関連資料の取得に失敗しました',
-          );
-        }
-      } finally {
-        if (!cancelled) setAttachmentsLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
+    // 役割の候補。取れなくても自由に書けるので、失敗は知らせない。
+    listRoles(projectId)
+      .then((roles) => setRoleNames(Array.from(new Set(roles.map((r) => r.name)))))
+      .catch(() => {});
   }, [projectId]);
 
-  // 1フィールドだけ PUT（upsert）し、レスポンスで state を更新する。
-  const save = useCallback(
-    async (patch: ProjectCharterInput) => {
-      setSaving(true);
-      setError(null);
-      try {
-        const next = await charterApi.upsert(projectId, patch);
-        setCharter(next);
-      } catch (e) {
-        setError(e instanceof Error ? e.message : '保存に失敗しました');
-      } finally {
-        setSaving(false);
-      }
-    },
-    [projectId],
+  const details = normalizeDetails(charter?.details);
+  const progress = charterProgress(charter);
+  const saveDetails = (key: string, patch: CharterDetailsPatch) => saveCharter(key, { details: patch });
+
+  const summary = (key: keyof typeof SUMMARY_FIELDS) => (
+    <Field label={SUMMARY_FIELDS[key].label}>
+      <AutosaveText
+        label={SUMMARY_FIELDS[key].label}
+        value={charter?.[key] ?? ''}
+        placeholder={SUMMARY_FIELDS[key].example}
+        rows={3}
+        onSave={(value) => saveCharter(key, { [key]: value || null })}
+      />
+    </Field>
   );
 
-  // 複数ファイルを逐次アップロード（失敗ファイル名はインライン表示）
-  const uploadAttachments = useCallback(
-    async (files: File[]) => {
-      setAttachmentUploading(true);
-      setAttachmentError(null);
-      const failed: string[] = [];
-      for (const file of files) {
-        try {
-          // 共有プール: client直Blob（大ファイル可）→ 失敗/未設定時はサーバ経由(4MB)へフォールバック。
-          await uploadProjectFile(projectId, file);
-        } catch {
-          failed.push(file.name);
-        }
-      }
-      try {
-        const list = await projectAttachmentApi.list(projectId);
-        setAttachments(list);
-      } catch {
-        // 一覧の再取得に失敗してもアップロード自体の結果表示は維持する
-      }
-      if (failed.length > 0) {
-        setAttachmentError(`アップロードに失敗しました: ${failed.join('、')}`);
-      }
-      setAttachmentUploading(false);
-    },
-    [projectId],
-  );
-
-  const deleteAttachment = useCallback(async (attachment: ProjectAttachment) => {
-    if (!window.confirm(`「${attachment.filename}」を削除しますか？`)) return;
-    setAttachmentError(null);
-    try {
-      await projectAttachmentApi.remove(attachment.id);
-      setAttachments((prev) => prev.filter((a) => a.id !== attachment.id));
-    } catch (e) {
-      setAttachmentError(e instanceof Error ? e.message : '削除に失敗しました');
-    }
-  }, []);
+  const sections = [
+    { id: 'background', label: '背景', progress: progress.background },
+    { id: 'purpose', label: '目的', progress: progress.purpose },
+    { id: 'success', label: '成功基準', progress: progress.success },
+    { id: 'resources', label: '人・もの・金', progress: progress.resources },
+    { id: 'stakeholders', label: 'ステークホルダー', text: `${data.stakeholders.length}人` },
+    { id: 'scope', label: '範囲・予算', progress: progress.scope },
+  ];
 
   return (
     <div className="space-y-6">
@@ -174,25 +103,20 @@ export default function BackgroundPage() {
             背景・目的
           </span>
         }
-        description="なぜやるのか（背景）・何を達成するのか（目的）・何をもって成功とするか（成功基準）を言語化します。"
-        help="プロジェクトの存在理由を背景・目的・成功基準の3点で言語化し、企画書や現状資料などの関連資料を添付して関係者と共有します。スコープ外（やらないこと）はGAP一覧の「スコープ外」トグルで管理します。"
+        description="なぜやるのか・何を達成するのか・何をもって成功とするかを書きます。会社の人・もの・金のいまと目標、関わる人もここにまとめます。"
+        help="プロジェクトの土台になる項目を1ページにまとめた画面です。すべて埋める必要はありません。分かるところから書き、分かったら足してください。入力欄から離れると自動で保存されます。"
         backHref={`/dashboard/projects/${projectId}`}
         backLabel="プロジェクトへ戻る"
         actions={
-          <div className="flex items-center gap-2">
-            {saving && (
-              <span className="inline-flex items-center gap-1 text-xs text-gray-400">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                保存中…
-              </span>
-            )}
+          <>
             <HowToPanel
               steps={[
-                '「背景」に、なぜこのプロジェクトを始めるのか（現状の課題・経緯）を書きます。入力欄から離れると自動保存されます。',
-                '「目的」に、このプロジェクトで達成したいことを書きます。',
-                '「成功基準」に、何をもって成功とするかを測定可能な形で書きます。',
-                '「関連資料」に企画書・現状資料などのファイルをドラッグ＆ドロップで添付します（全形式・複数可）。画像はサムネイル、その他はファイル名リンクで表示されます。',
-                'スコープ外（やらないこと）はGAP一覧の「スコープ外」トグルで管理します。',
+                '「背景」「目的」「成功基準」は、上の「まとめ」に全体の文章を、下の小さな欄に中身を分けて書きます。入力欄から離れると自動保存されます。',
+                '「測れる目標」と「成功基準の表」は、「追加」で行を足し、数字・期限・判定する人まで書きます。',
+                '「人・もの・金」は、会社のいま（ASIS）・めざす状態（TOBE）・その差（GAP）を9つの欄に書きます。',
+                '「ステークホルダー」で、スポンサーと承認者を選び、関わる人を追加します。ステークホルダー管理の画面と同じデータです。',
+                '「範囲・予算」に、やること・やらないこと・予算を書きます。1件ずつの管理は、下の「ほかの画面で管理している項目」から開きます。',
+                '「関連資料」に企画書・現状資料などのファイルをドラッグ＆ドロップで添付します（全形式・複数可）。',
               ]}
             />
             <ManualButton feature="charter" />
@@ -203,211 +127,287 @@ export default function BackgroundPage() {
                 if (typeof window !== 'undefined') window.location.reload();
               }}
             />
-          </div>
+          </>
         }
       />
 
-      {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-          {error}
-        </div>
-      )}
-
-      {loading ? (
+      {data.loadError ? (
+        <Alert message={data.loadError} action="読み込み直す" onAction={() => window.location.reload()} />
+      ) : data.loading ? (
         <div className="flex h-[200px] items-center justify-center">
           <Loader2 className="h-8 w-8 animate-spin text-primary" />
         </div>
       ) : (
-        <EditGate dim={false}>
-          {/* 文章セクション（textarea + onBlur 保存） */}
-          <div className="grid gap-4 lg:grid-cols-3">
-            {TEXT_SECTIONS.map((section) => (
-              <BackgroundTextSection
-                key={section.key}
-                label={section.label}
-                placeholder={section.placeholder}
-                value={charter?.[section.key] ?? ''}
-                onSave={(v) => void save({ [section.key]: v === '' ? null : v })}
+        <>
+          <div className="sticky top-[calc(3.8rem+var(--safe-top))] z-20 -mx-1 space-y-2 bg-background px-1 py-2 lg:top-0">
+            <nav aria-label="記入のようす" className="flex gap-2 overflow-x-auto pb-1">
+              {sections.map((s) => (
+                <ProgressLink key={s.id} {...s} />
+              ))}
+              <SaveStatus saving={data.saving} />
+            </nav>
+            {data.error && (
+              <Alert
+                message={
+                  data.unsavedCount > 0
+                    ? `${data.error}。書いた内容はこの画面に残っています（${data.unsavedCount}か所）。`
+                    : `${data.error}。元の表示に戻しました。`
+                }
+                action={data.unsavedCount > 0 ? 'もう一度保存' : undefined}
+                onAction={data.retry}
               />
-            ))}
+            )}
           </div>
 
-          {/* 関連資料（プロジェクト直下の添付。アップロード即保存） */}
-          <Card className="bg-white border-gray-200">
-            <CardContent className="space-y-3 p-4">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[#050f3e]">
-                  <Paperclip className="h-4 w-4 text-primary" />
-                  関連資料
-                </h2>
-                <span className="text-xs text-gray-400">
-                  企画書・現状資料など（全形式・複数可）
-                </span>
+          <EditGate dim={false} className="space-y-6">
+            <Section id="background" title="背景" help="なぜこのプロジェクトを始めるのかを書きます。">
+              {summary('background')}
+              <div className="grid gap-4 md:grid-cols-2">
+                {BACKGROUND_FIELDS.map((f) => (
+                  <DetailField
+                    key={f.key}
+                    field={f}
+                    value={details.background[f.key]}
+                    onSave={(value) => saveDetails(`background:${f.key}`, { background: { [f.key]: value } })}
+                  />
+                ))}
               </div>
+            </Section>
 
-              {/* ナレッジと共通の資料プールである旨の明示＋取り込みページ導線 */}
-              <p className="flex flex-wrap items-center gap-1 text-xs text-gray-500">
-                <Brain className="h-3.5 w-3.5 shrink-0 text-primary" />
-                ここの資料は<span className="font-medium text-[#050f3e]">ナレッジの取り込み元</span>と共通です。各資料の
-                <Brain className="inline h-3 w-3" />
-                ボタン、または
-                <Link
-                  href={`/dashboard/projects/${projectId}/knowledge/ingestion`}
-                  className="text-primary underline-offset-2 hover:underline"
-                >
-                  ナレッジ取り込み
-                </Link>
-                からナレッジ化できます。
-              </p>
-
-              {/* ドラッグ&ドロップ（クリックでファイル選択も可）。複数可・逐次アップロード */}
-              <FileDropZone
-                onFiles={(files) => void uploadAttachments(files)}
-                busy={attachmentUploading}
-                className="py-3"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <Paperclip className="h-3.5 w-3.5 text-gray-400" />
-                  ファイルをドラッグ＆ドロップ、またはクリックして選択
-                </span>
-              </FileDropZone>
-
-              {attachmentError && (
-                <p className="flex items-center gap-1 text-xs text-red-600">
-                  <AlertCircle className="h-3 w-3 shrink-0" />
-                  {attachmentError}
-                </p>
-              )}
-
-              {attachmentsLoading ? (
-                <div className="flex items-center gap-2 py-2 text-xs text-gray-500">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  読み込み中…
-                </div>
-              ) : attachments.length === 0 ? (
-                <p className="py-1 text-xs text-gray-400">関連資料はまだありません。</p>
-              ) : (
-                <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-                  {attachments.map((a) => {
-                    const isImage = a.kind === 'IMAGE' || a.mimeType.startsWith('image/');
-                    return (
-                      <li key={a.id} className="rounded border border-gray-200 bg-white p-1.5">
-                        <a
-                          href={projectAttachmentApi.fileUrl(a.id)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="block"
-                          title={a.filename}
-                        >
-                          {isImage ? (
-                            // 画像はサムネイル表示（クリックで原寸を別タブ表示）
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              src={projectAttachmentApi.fileUrl(a.id)}
-                              alt={a.filename}
-                              className="h-24 w-full rounded bg-gray-100 object-cover"
-                            />
-                          ) : (
-                            // PDF 等はファイル名リンク
-                            <span className="flex h-24 w-full flex-col items-center justify-center gap-1 rounded bg-gray-50 px-2 text-center">
-                              <FileText className="h-6 w-6 text-gray-400" />
-                              <span className="line-clamp-2 break-all text-[11px] text-blue-600 underline">
-                                {a.filename}
-                              </span>
-                            </span>
-                          )}
-                        </a>
-                        <div className="mt-1 flex items-center justify-between gap-1">
-                          <span
-                            className="min-w-0 flex-1 truncate text-[11px] text-gray-500"
-                            title={a.filename}
-                          >
-                            {a.filename}
-                          </span>
-                          <span className="shrink-0 text-[10px] text-gray-400">
-                            {formatBytes(a.size)}
-                          </span>
-                          <Link
-                            href={`/dashboard/projects/${projectId}/knowledge/ingestion?attach=${a.id}`}
-                            className="shrink-0 rounded p-1 text-gray-400 hover:bg-blue-50 hover:text-primary"
-                            title="この資料をナレッジに取り込む"
-                            aria-label={`${a.filename} をナレッジに取り込む`}
-                          >
-                            <Brain className="h-3.5 w-3.5" />
-                          </Link>
-                          <button
-                            type="button"
-                            onClick={() => void deleteAttachment(a)}
-                            className="shrink-0 rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600"
-                            title="削除"
-                            aria-label={`${a.filename} を削除`}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* スコープ外の導線（GAP一覧で管理） */}
-          <p className="text-xs text-gray-400">
-            スコープ外（このプロジェクトでやらないこと）は
-            <Link
-              href={`/dashboard/projects/${projectId}/gap-items`}
-              className="mx-1 text-primary underline-offset-2 hover:underline"
+            <Section
+              id="purpose"
+              title="目的"
+              help="このプロジェクトで何を達成したいかを書きます。数字で測れるものは「測れる目標」の表に入れます。"
             >
-              GAP一覧
-            </Link>
-            の「スコープ外」トグルで管理します。
-          </p>
-        </EditGate>
+              {summary('purpose')}
+              <div className="grid gap-4 md:grid-cols-2">
+                {PURPOSE_FIELDS.map((f) => (
+                  <DetailField
+                    key={f.key}
+                    field={f}
+                    value={details.purpose[f.key]}
+                    onSave={(value) => saveDetails(`purpose:${f.key}`, { purpose: { [f.key]: value } })}
+                  />
+                ))}
+              </div>
+              <EditableRows
+                title="測れる目標"
+                addLabel="目標を追加"
+                columns={GOAL_COLUMNS}
+                rows={details.purpose.goals}
+                onChange={(id, change) =>
+                  saveDetails(`goals:${id}:${Object.keys(change).join()}`, { purpose: { goals: [{ id, ...change }] } })
+                }
+                onDelete={(id) => saveDetails(`goals:${id}`, { purpose: { goals: [{ id, deleted: true }] } })}
+              />
+            </Section>
+
+            <Section
+              id="success"
+              title="成功基準"
+              help="何をもって成功とするかを書きます。だれが・いつ・どう確かめるかまで決めておくと、あとで意見が割れません。"
+            >
+              {summary('successCriteria')}
+              <EditableRows
+                title="成功基準の表"
+                addLabel="基準を追加"
+                columns={CRITERION_COLUMNS}
+                rows={details.success.criteria}
+                onChange={(id, change) =>
+                  saveDetails(`criteria:${id}:${Object.keys(change).join()}`, {
+                    success: { criteria: [{ id, ...change }] },
+                  })
+                }
+                onDelete={(id) => saveDetails(`criteria:${id}`, { success: { criteria: [{ id, deleted: true }] } })}
+              />
+            </Section>
+
+            <Section
+              id="resources"
+              title="人・もの・金"
+              hint="会社として、いまどうで、どうしたいか"
+              help="会社の人・もの・金について、いまの状態（ASIS）、めざす状態（TOBE）、その差（GAP）を書きます。業務の流れの ASIS / TOBE は業務フローの画面で描きます。"
+            >
+              <ResourceGrid value={details.resources} onSave={saveDetails} />
+            </Section>
+
+            <Section
+              id="stakeholders"
+              title="ステークホルダー"
+              hint="関わる人と、決める人"
+              help="ステークホルダー管理の画面と同じデータです。どちらで直しても、もう一方に反映されます。"
+            >
+              <StakeholderSection
+                projectId={projectId}
+                stakeholders={data.stakeholders}
+                roleNames={roleNames}
+                sponsorId={charter?.sponsorStakeholderId ?? null}
+                approverId={charter?.approverStakeholderId ?? null}
+                loadError={data.stakeholderError}
+                onSelect={(key, id) => saveCharter(key, { [key]: id }, { revertOnError: true })}
+                onChange={data.saveStakeholder}
+                onCreate={data.addStakeholder}
+              />
+            </Section>
+
+            <Section
+              id="scope"
+              title="範囲・予算"
+              help="どこまでをこのプロジェクトでやるか、いくらまで使えるかを文章で書きます。"
+            >
+              <div className="grid gap-4 md:grid-cols-3">
+                {SCOPE_FIELDS.map((f) => (
+                  <DetailField
+                    key={f.key}
+                    field={f}
+                    value={charter?.[f.key] ?? ''}
+                    rows={3}
+                    onSave={(value) => saveCharter(f.key, { [f.key]: value || null })}
+                  />
+                ))}
+              </div>
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold text-gray-700">ほかの画面で管理している項目</h3>
+                <RelatedLinks projectId={projectId} />
+              </div>
+            </Section>
+
+            <RelatedFiles projectId={projectId} />
+          </EditGate>
+        </>
       )}
     </div>
   );
 }
 
 // ---------------------------------------------------------------------------
-// 文章セクション（textarea + onBlur 保存）
+// 小さな部品
 // ---------------------------------------------------------------------------
 
-function BackgroundTextSection({
-  label,
-  placeholder,
-  value,
-  onSave,
-}: {
-  label: string;
-  placeholder: string;
-  value: string;
-  onSave: (value: string) => void;
-}) {
-  // ローカルドラフトで保持し、onBlur で差分があるときだけ保存する。
-  const [draft, setDraft] = useState(value);
-
-  useEffect(() => {
-    setDraft(value);
-  }, [value]);
-
+function Alert({ message, action, onAction }: { message: string; action?: string; onAction: () => void }) {
   return (
-    <Card className="bg-white border-gray-200">
-      <CardContent className="space-y-2 p-4">
-        <label className="block text-sm font-semibold text-[#050f3e]">{label}</label>
-        <textarea
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={(e) => {
-            const v = e.target.value.trim();
-            if (v !== value.trim()) onSave(v);
-          }}
-          rows={6}
-          placeholder={placeholder}
-          className="w-full resize-y rounded-md border border-gray-200 px-2.5 py-2 text-sm text-gray-800 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
-        />
+    <div
+      role="alert"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+    >
+      <span>{message}</span>
+      {action && (
+        <button
+          type="button"
+          onClick={onAction}
+          className="rounded-md border border-red-300 bg-white px-3 py-1 text-xs font-medium hover:bg-red-100"
+        >
+          {action}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** 「背景 2/5」のような記入のようす。押すとその場所へ移る。 */
+function ProgressLink({
+  id,
+  label,
+  progress,
+  text,
+}: {
+  id: string;
+  label: string;
+  progress?: Progress;
+  text?: string;
+}) {
+  return (
+    <a
+      href={`#${id}`}
+      className="shrink-0 rounded-md border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-700 hover:border-primary"
+    >
+      <span className="whitespace-nowrap">
+        {label}
+        <span className="ml-1.5 font-semibold tabular-nums text-[#050f3e]">
+          {progress ? `${progress.filled}/${progress.total}` : text}
+        </span>
+      </span>
+      <span
+        className={`mt-1 block h-1 overflow-hidden rounded-full ${progress ? 'bg-gray-100' : ''}`}
+        aria-hidden="true"
+      >
+        {progress && (
+          <span
+            className="block h-full rounded-full bg-primary"
+            style={{ width: `${(progress.filled / progress.total) * 100}%` }}
+          />
+        )}
+      </span>
+    </a>
+  );
+}
+
+function SaveStatus({ saving }: { saving: boolean }) {
+  return (
+    <span role="status" className="ml-auto flex shrink-0 items-center gap-1 px-1 text-xs text-gray-500">
+      {saving && (
+        <>
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          保存中…
+        </>
+      )}
+    </span>
+  );
+}
+
+function Section({
+  id,
+  title,
+  hint,
+  help,
+  children,
+}: {
+  id: string;
+  title: string;
+  hint?: string;
+  help: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <Card id={id} className="scroll-mt-[calc(8.5rem+var(--safe-top))] border-gray-200 bg-white lg:scroll-mt-20">
+      <CardContent className="space-y-4 p-4">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <h2 className="text-sm font-semibold text-[#050f3e]">{title}</h2>
+          <HelpTooltip text={help} />
+          {hint && <span className="text-xs text-gray-500">{hint}</span>}
+        </div>
+        {children}
       </CardContent>
     </Card>
+  );
+}
+
+function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <p className="mb-1 text-xs font-semibold text-gray-700">
+        {label}
+        {hint && <span className="ml-1.5 font-normal text-gray-500">{hint}</span>}
+      </p>
+      {children}
+    </div>
+  );
+}
+
+function DetailField({
+  field,
+  value,
+  rows = 2,
+  onSave,
+}: {
+  field: CharterField<string>;
+  value: string;
+  rows?: number;
+  onSave: (value: string) => void;
+}) {
+  return (
+    <Field label={field.label} hint={field.hint}>
+      <AutosaveText label={field.label} value={value} placeholder={field.example} rows={rows} onSave={onSave} />
+    </Field>
   );
 }

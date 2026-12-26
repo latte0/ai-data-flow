@@ -24,6 +24,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { HowToPanel } from '@/components/ui/how-to-panel';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { describeCharterChange } from '@/lib/charter-details';
 import { useTableSort } from '@/lib/use-table-sort';
 import { SortableTh } from '@/components/ui/sortable-th';
 
@@ -201,6 +202,12 @@ const ENTITY_LABELS: Record<string, string> = {
   jobs: '処理状況',
 };
 
+/** 内容の列に出す文。背景・目的は名前を持たないので、変えた項目名を出す。 */
+function summaryOf(log: ChangeLogRow): string {
+  if (log.summary) return log.summary;
+  return log.entity === 'charter' ? describeCharterChange(log.body) : '';
+}
+
 function entityLabel(entity: string | null): string {
   if (!entity) return '—';
   return ENTITY_LABELS[entity] ?? entity;
@@ -243,7 +250,7 @@ const SORT_ACCESSORS: Record<
   userEmail: (log) => log.userEmail ?? null,
   entity: (log) => (log.entity ? entityLabel(log.entity) : null),
   action: (log) => (log.action ? (ACTION_META[log.action]?.label ?? log.action) : null),
-  summary: (log) => log.summary ?? null,
+  summary: (log) => summaryOf(log) || null,
 };
 
 export default function HistoryPage() {
@@ -554,7 +561,7 @@ export default function HistoryPage() {
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <span className="line-clamp-2">{log.summary || '—'}</span>
+                            <span className="line-clamp-2">{summaryOf(log) || '—'}</span>
                             {log.body && (
                               <button
                                 type="button"

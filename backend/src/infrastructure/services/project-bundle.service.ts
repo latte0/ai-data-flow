@@ -15,6 +15,11 @@ import {
   PROJECT_REF,
   delegateOf,
 } from './project-bundle-import';
+import {
+  CHARTER_DETAILS_JSON_SCHEMA,
+  fillEmptyCharterDetails,
+  normalizeCharterDetails,
+} from '../../domain';
 
 /**
  * プロジェクト全体 export/import（独自 JSON バンドル）。
@@ -706,8 +711,16 @@ export const SECTIONS: SectionSpec[] = [
           { field: 'approverStakeholderId', required: false },
           { field: 'sponsorStakeholderId', required: false },
         ],
-        // projectId @unique（1 プロジェクト 1 charter）。merge 再取り込みで既存を流用。
+        // projectId @unique（1 プロジェクト 1 charter）。merge では既存の行を使い、
+        // 空いている項目だけを埋める（画面は 1 項目書くだけで行ができるため）。
         uniqueBy: [],
+        fillEmptyOnMerge: { details: fillEmptyCharterDetails },
+        jsonShapes: {
+          details: {
+            normalize: normalizeCharterDetails,
+            schema: CHARTER_DETAILS_JSON_SCHEMA,
+          },
+        },
       },
       {
         model: 'changeRequest',
@@ -1155,6 +1168,15 @@ const GRAPH_ENTITY_SECTIONS: Record<string, string> = {
     'イシューツリーのノードは EntityJsonService の IssueTreeBundle を使う（GET/PUT /issue-trees/:id/json, POST /projects/:projectId/issue-trees/json）。',
 };
 
+/** 形が決まっている JSON 列の説明（JSON Schema の properties に足す）。 */
+const jsonColumnSchemas = (spec: ModelSpec): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(spec.jsonShapes ?? {}).map(([key, shape]) => [
+      key,
+      shape.schema,
+    ]),
+  );
+
 @Injectable()
 export class ProjectBundleService {
   constructor(private readonly prisma: PrismaService) {}
@@ -1599,6 +1621,7 @@ export class ProjectBundleService {
               enum: modelNames,
               description: modelDescription,
             },
+            ...Object.assign({}, ...section.models.map(jsonColumnSchemas)),
           },
           required: itemRequired,
           additionalProperties: true,
@@ -1888,6 +1911,7 @@ export class ProjectBundleService {
               description:
                 'Original source DB id. mode=replace updates the row with the same id in place; otherwise a fresh uuid is assigned. Cross-section FKs are resolved against existing ids in the target project.',
             },
+            ...jsonColumnSchemas(m),
           },
           required: ['id'],
           additionalProperties: true,

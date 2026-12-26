@@ -54,6 +54,10 @@ export interface FkSpec {
  *  - keepOnReplace: replace でも行を削除しない
  *  - updateOmit: 既存行を更新するときに触れない列
  *  - keyRemap: 「キーが id の JSON」列（例: BusinessFlow.laneHeights = { [roleId]: 高さ }）
+ *  - jsonShapes: 形が決まっている JSON 列。normalize で決めた形だけを残し、schema を JSON Schema に載せる
+ *  - fillEmptyOnMerge: merge で既存行があったとき、その行の空いている列だけをファイルの値で埋める。
+ *              記入済みの列は変えない。値は列ごとのまとめ方（JSON 列など。無い列は「空なら入れる」）。
+ *              1 案件 1 行のモデルは、行があるだけで取り込みを丸ごと捨てると中身が黙って消えるため。
  *  - prepareCreate: 新規作成するデータの最終調整。取り込めない内容があれば警告文を返す
  *              （{n} は件数に置き換わる）
  */
@@ -68,6 +72,14 @@ export interface ModelSpec {
   keepOnReplace?: boolean;
   updateOmit?: string[];
   keyRemap?: Array<{ field: string; target: string }>;
+  jsonShapes?: Record<
+    string,
+    { normalize: (raw: unknown) => unknown; schema: Record<string, unknown> }
+  >;
+  fillEmptyOnMerge?: Record<
+    string,
+    (current: unknown, incoming: unknown) => unknown
+  >;
   prepareCreate?: (data: BundleRow, newId: string) => string | null;
 }
 
@@ -179,6 +191,9 @@ export function scalarFields(model: string): Map<string, FieldMeta> {
   return map;
 }
 
+const isBlank = (v: unknown): boolean =>
+  v === null || v === undefined || (typeof v === 'string' && v.trim() === '');
+
 /** キー順に依存しない文字列化（jsonb は保存時にキーの順序が変わる）。 */
 function stableStringify(value: unknown): string {
   if (value === null || typeof value !== 'object') {
@@ -282,8 +297,10 @@ interface RowPlan {
   row: BundleRow;
   oldId: string;
   newId: string;
-  /** 更新する既存行（replace のみ） */
+  /** 更新する既存行（replace と、merge の fillEmptyOnMerge） */
   existing?: BundleRow;
+  /** 既存行の空いている列だけを埋める（merge の fillEmptyOnMerge） */
+  fillOnly?: boolean;
   /** 既存行を流用し、書き込まない（merge） */
   reuseOnly?: boolean;
   /** 新規作成できたときに出す警告（prepareCreate の戻り値） */
@@ -396,9 +413,10 @@ export class BundleImporter {
       const hit = key !== null ? byKey.get(key) : undefined;
       if (hit) {
         map.set(item.oldId, hit.id);
-        if (hit.row && replace && !claimed.has(hit.id)) {
+        const fillOnly = !replace && !!spec.fillEmptyOnMerge;
+        if (hit.row && (replace || fillOnly) && !claimed.has(hit.id)) {
           claimed.add(hit.id);
-          planned.push({ ...item, newId: hit.id, existing: hit.row });
+          planned.push({ ...item, newId: hit.id, existing: hit.row, fillOnly });
         } else if (!hit.row || replace) {
           // 取り込み先の行の使い回し（merge）ではなく、ファイルの中どうしで重なった行。
           this.warnings.add(
@@ -432,7 +450,7 @@ export class BundleImporter {
 
   private async loadExisting(spec: ModelSpec): Promise<BundleRow[]> {
     const where = this.deps.where(spec.model);
-    if (this.deps.mode === 'replace') {
+    if (this.deps.mode === 'replace' || spec.fillEmptyOnMerge) {
       const select = this.deps.select(spec.model);
       return (await this.table(spec.model).findMany({
         where,
@@ -754,7 +772,14 @@ export class BundleImporter {
         continue;
       }
       plan.saved.push(u.plan);
-      this.counts[model]++;
+      if (!u.plan.fillOnly) this.counts[model]++;
+      else if (Object.keys(u.data).length > 0) {
+        this.warnings.add(
+          `filled:${model}`,
+          () =>
+            `${label}: すでにあるため、記入済みの項目は変えず、空いている項目だけを取り込みました`,
+        );
+      }
     }
 
     for (const part of chunks(creates, WRITE_CHUNK)) {
@@ -900,6 +925,9 @@ export class BundleImporter {
         continue;
       }
 
+      const combine = plan.fillOnly ? spec.fillEmptyOnMerge?.[key] : undefined;
+      if (plan.fillOnly && !combine && !isBlank(existing?.[key])) continue;
+
       const fk = fkByField.get(key);
       if (fk) {
         if (existing && fk.keepOnUpdate) continue;
@@ -940,12 +968,21 @@ export class BundleImporter {
         continue;
       }
       const target = remap.get(key);
-      data[key] = target ? await this.remapKeys(target, value) : value;
+      const shape = spec.jsonShapes?.[key];
+      data[key] = target
+        ? await this.remapKeys(target, value)
+        : shape
+          ? shape.normalize(value)
+          : value;
+      if (combine) data[key] = combine(existing?.[key], data[key]);
     }
 
     if (existing) {
       for (const key of Object.keys(data)) {
-        if (sameValue(fields.get(key)!.type, existing[key], data[key])) {
+        if (
+          sameValue(fields.get(key)!.type, existing[key], data[key]) ||
+          (plan.fillOnly && isBlank(data[key]))
+        ) {
           delete data[key];
         }
       }

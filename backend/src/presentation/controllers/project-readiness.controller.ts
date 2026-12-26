@@ -14,6 +14,7 @@ import {
   ReadinessAnalysis,
   ReadinessSummaryInput,
 } from '../../infrastructure/services/claude.service';
+import { countCharterBlocks, countResourceCells } from '../../domain';
 import { CompanyKeyService } from '../../infrastructure/services/company-key.service';
 import { CurrentUser, CurrentUserPayload } from '../decorators';
 import { ProjectScopedAccess } from '../decorators/project-scoped-access.decorator';
@@ -131,6 +132,17 @@ export class ProjectReadinessController {
   private async computeReadiness(projectId: string): Promise<ReadinessReport> {
     const p = projectId;
 
+    // 背景・目的は1案件1行なので、行の有無ではなく中身の記入数で数える。
+    const charter = this.prisma.projectCharter.findUnique({
+      where: { projectId: p },
+      select: {
+        background: true,
+        purpose: true,
+        successCriteria: true,
+        details: true,
+      },
+    });
+
     // key/label/group/target と件数取得の対応。件数は並列で取得する。
     const defs: Array<{
       key: string;
@@ -140,7 +152,8 @@ export class ProjectReadinessController {
       count: Promise<number>;
     }> = [
       // 背景・目的
-      { key: 'charter', label: 'プロジェクト憲章', group: '背景・目的', target: 1, count: this.prisma.projectCharter.count({ where: { projectId: p } }) },
+      { key: 'charter', label: '背景・目的・成功基準', group: '背景・目的', target: 3, count: charter.then(countCharterBlocks) },
+      { key: 'companyResources', label: '人・もの・金（ASIS/TOBE/GAP）', group: '背景・目的', target: 9, count: charter.then((c) => countResourceCells(c?.details)) },
       { key: 'constraints', label: '制約条件', group: '背景・目的', target: 3, count: this.prisma.constraint.count({ where: { projectId: p } }) },
       // 共通マスタ
       { key: 'roles', label: 'ロール', group: '共通マスタ', target: 3, count: this.prisma.role.count({ where: { projectId: p } }) },
