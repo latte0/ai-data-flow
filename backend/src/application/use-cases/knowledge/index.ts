@@ -7,6 +7,8 @@ export * from './delete-knowledge-node.use-case';
 export * from './merge-knowledge-nodes.use-case';
 export * from './update-document-position.use-case';
 export * from './update-knowledge-document.use-case';
+export * from './knowledge-document-detail';
+export * from './get-knowledge-document.use-case';
 export * from './delete-knowledge-document.use-case';
 export * from './update-knowledge-relation.use-case';
 export * from './delete-knowledge-relation.use-case';

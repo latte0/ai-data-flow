@@ -57,6 +57,7 @@ import {
   ExternalLink,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { documentHref } from '@/lib/knowledge-documents'
 import {
   knowledgeGraphApi,
   knowledgeEditApi,
@@ -834,7 +835,11 @@ function DocumentsTab({
                       canEdit && 'cursor-pointer hover:bg-secondary/40',
                     )}
                   >
-                    <td className="px-3 py-2 font-medium">{d.title}</td>
+                    <td className="px-3 py-2 font-medium" onClick={(e) => e.stopPropagation()}>
+                      <Link href={documentHref(d.projectId, d.id)} className="hover:underline" title="全文を読む">
+                        {d.title}
+                      </Link>
+                    </td>
                     <td className="max-w-md truncate px-3 py-2 text-muted-foreground">
                       {d.summary || '-'}
                     </td>

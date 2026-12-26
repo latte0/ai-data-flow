@@ -40,7 +40,7 @@ import { wrap } from '../lib/api.mjs';
 const importModeSchema = z
   .enum(['merge', 'replace'])
   .describe(
-    '取り込みモード。merge=既存データを残して追加（既定） / replace=rows に含まれるモデルをその内容に合わせる（同じ id の行は更新、rows に無い行は削除。rows に無いモデルは変更しない）',
+    '取り込みモード。merge=既存データを残して追加（既定。画面とナレッジ文書は、同じ ref の行があれば上書き） / replace=rows に含まれるモデルをその内容に合わせる（同じ id の行は更新、rows に無い行は削除。rows に無いモデルは変更しない）',
   );
 
 const rowsSchema = z

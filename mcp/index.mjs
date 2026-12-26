@@ -43,6 +43,7 @@ import * as meetingDocuments from './tools/meeting_documents.mjs';
 import * as shareLinks from './tools/share_links.mjs';
 import * as dailyDigest from './tools/daily_digest.mjs';
 import * as aiSettings from './tools/ai_settings.mjs';
+import * as inquiries from './tools/inquiries.mjs';
 
 const API_URL = (process.env.AIDATAFLOW_API_URL || 'http://localhost:5021').replace(/\/$/, '');
 const API_KEY = process.env.AIDATAFLOW_API_KEY;
@@ -82,6 +83,7 @@ const modules = [
   shareLinks,
   dailyDigest,
   aiSettings,
+  inquiries,
 ];
 
 for (const mod of modules) {

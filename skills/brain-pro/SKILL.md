@@ -182,7 +182,7 @@ MCP の専用ツールと対応 REST。MCP path は `/api` 無し、REST は `/a
 | `record_delete` | 削除（取り消せない） |
 | `record_links_set` | 関連付けの置き換え（会議の出席者・フローの担当者・KPIの測定対象・矢印のAPI・ロールの並び順） |
 
-`type` の一覧と、それぞれで使える操作は各ツールの説明か `mcp/README.md` にある。主なもの: `asis_memo` `role` `system` `sub_project` `constraint` `meeting` `meeting_occurrence` `tobe_vision` `tobe_roadmap` `roadmap_phase` `report_calendar` `interest_row` `overview_matrix` `image_board` `dfd_node` `dfd_dataflow` `data_object_relation` `diagram_element` `task_comment` `product` `supplier` `demand_data` `table_status` `api_endpoint` `knowledge_folder`。
+`type` の一覧と、それぞれで使える操作は各ツールの説明か `mcp/README.md` にある。主なもの: `asis_memo` `role` `system` `sub_project` `constraint` `meeting` `meeting_occurrence` `tobe_vision` `tobe_roadmap` `roadmap_phase` `report_calendar` `interest_row` `overview_matrix` `image_board` `dfd_node` `dfd_dataflow` `data_object_relation` `diagram_element` `task_comment` `product` `supplier` `demand_data` `table_status` `api_endpoint` `knowledge_folder` `screen`（画面ごとの仕様） `knowledge_document`（`record_get` で全文）。
 
 ```jsonc
 record_update { "type": "constraint", "id": "<id>", "patch": {} }                       // 変更できる項目を調べる
@@ -309,6 +309,15 @@ Google のドキュメント・スプレッドシート・スライドの中身�
 | `meeting_document_get` / `meeting_document_update` / `meeting_document_delete` | `GET / PATCH / DELETE /meeting-documents/:id`（本文は `fetchedContent`） |
 | `meeting_document_fetch` | `POST /meeting-documents/:id/{fetch\|google-tabs}`（Google から本文 / タブの一覧を読み込む） |
 | `google_share_accounts_get` | `GET /projects/:projectId/google-share-accounts`（Google のファイルに閲覧者として招待するアカウント） |
+
+### 確認事項・ご意見と決定の記録（inquiries）
+お客様に聞くこと・もらったご意見は `inquiry`、決めたことは `decision`。1件ずつの操作は `record_*`、まとめて入れるときは `feature_import`（元の資料の番号 `ref` が同じものは更新になる）。
+| MCP | REST |
+|---|---|
+| `inquiry_list` | `GET /projects/:projectId/inquiries`（種類・状態・優先度・相手・期限切れ・キーワード） |
+| `decision_list` | `GET /projects/:projectId/decisions`（新しい順。前の決定・次の決定つき） |
+| `decision_create_from_inquiry` | `POST /projects/:projectId/decisions`（`inquiryId` の回答から作る） |
+| `decision_create_bulk` | `POST /projects/:projectId/decisions/bulk`（議事録の決定事項などをまとめて） |
 
 ### 日次ダイジェスト（daily_digest）
 Chat/メール/Drive更新などの生ログを、その日の要約として1件保存する置き場。要約自体はエージェント側が作る。`projectId`＋`date`で一意（同日2件目は409。更新は `record_update` の `type=daily_digest`）。

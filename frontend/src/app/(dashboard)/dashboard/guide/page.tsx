@@ -38,6 +38,8 @@ import {
   ScrollText,
   History,
   Sparkles,
+  MessageCircleQuestion,
+  Gavel,
   Grid3X3,
   type LucideIcon,
 } from 'lucide-react'
@@ -418,8 +420,18 @@ const SECTIONS: GuideSection[] = [
         description: '中期の段取り（ロードマップ）を描いて合意します',
         icon: MapIcon,
       },
+      {
+        name: '確認事項・ご意見',
+        description: '聞くことと、もらったご意見をまとめて管理します',
+        icon: MessageCircleQuestion,
+      },
+      {
+        name: '決定の記録',
+        description: '決めたことを、理由ややめた案と一緒に残します',
+        icon: Gavel,
+      },
     ],
-    manualKeys: ['tasks', 'tasks-gantt', 'roadmap'],
+    manualKeys: ['tasks', 'tasks-gantt', 'roadmap', 'inquiries', 'decisions'],
   },
   {
     badge: 'PMBOK',

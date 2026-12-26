@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
+import { activeNavHrefs, matchesNavHref } from '@/lib/nav-active'
 import { cn } from '@/lib/utils'
 import {
   Database,
@@ -34,6 +35,7 @@ import {
   GanttChartSquare,
   CalendarClock,
   Map as MapIcon,
+  MonitorSmartphone,
   ShieldAlert,
   FileSpreadsheet,
   History,
@@ -59,6 +61,8 @@ import {
   MapPin,
   NotebookText,
   type LucideIcon,
+  Gavel,
+  MessageCircleQuestion,
 } from 'lucide-react'
 import { useState, useMemo, useEffect, useRef } from 'react'
 import { CompanySwitcher } from '@/components/company/CompanySwitcher'
@@ -1398,6 +1402,7 @@ export default function DashboardLayout({
           { name: 'TOBE管理', href: `${base}/tobe`, icon: Target },
           { name: 'ロードマップ', href: `${base}/roadmap`, icon: MapIcon },
           { name: '要求定義', href: `${base}/requirements`, icon: FileText },
+          { name: '画面一覧', href: `${base}/screens`, icon: MonitorSmartphone },
           { name: 'CRUD表', href: `${base}/crud-matrix`, icon: Grid3X3 },
           { name: '俯瞰思考', href: `${base}/overview-matrix`, icon: TableProperties },
           { name: '業務KPI', href: `${base}/business-kpi`, icon: Goal },
@@ -1419,6 +1424,8 @@ export default function DashboardLayout({
             ],
           },
           { name: 'リスクマネジメント', href: `${base}/risk-management`, icon: ShieldAlert },
+          { name: '確認事項・ご意見', href: `${base}/inquiries`, icon: MessageCircleQuestion },
+          { name: '決定の記録', href: `${base}/decisions`, icon: Gavel },
           { name: 'タスク管理', href: `${base}/tasks`, icon: ListTodo },
           { name: '看板', href: `${base}/tasks?view=board`, icon: Kanban },
           { name: 'アジャイル', href: `${base}/tasks/agile`, icon: Layers },
@@ -1454,32 +1461,19 @@ export default function DashboardLayout({
     [],
   )
 
-  // アクティブ判定。
-  const isLinkActive = (href: string) => {
-    const [base, query] = href.split('?')
-    const pathMatches =
-      pathname === base || (base !== '/dashboard' && pathname.startsWith(base + '/'))
-    if (!query) return pathMatches
-    // クエリ付き（?kind= / ?view= 等）はパス一致 + href 側の全クエリ一致で判定
-    if (pathname !== base) return false
-    let matches = true
-    new URLSearchParams(query).forEach((v, k) => {
-      if (searchParams.get(k) !== v) matches = false
-    })
-    return matches
-  }
-
-  // お気に入り行のアクティブ判定（?doc= 等の任意クエリ付き href に対応）。
-  const isFavActive = (href: string) => {
-    const [base, query] = href.split('?')
-    if (!query) return isLinkActive(href)
-    if (pathname !== base) return false
-    let matches = true
-    new URLSearchParams(query).forEach((v, k) => {
-      if (searchParams.get(k) !== v) matches = false
-    })
-    return matches
-  }
+  // アクティブ判定。同じメニューの中では、いちばん細かく当てはまる項目だけを選択中にする。
+  const navGroups = [
+    baseNav.map((i) => i.href),
+    accountNav.map((i) => i.href),
+    projectGroups.flatMap((g) => g.items.map((i) => i.href)),
+  ]
+  const navHrefs = new Set(navGroups.flat())
+  const activeHrefs = new Set(
+    navGroups.flatMap((hrefs) => activeNavHrefs(hrefs, pathname, searchParams)),
+  )
+  // メニューに無いお気に入り（個別のフローや ?doc= 付き）は、その href だけで判定する。
+  const isLinkActive = (href: string) =>
+    navHrefs.has(href) ? activeHrefs.has(href) : matchesNavHref(href, pathname, searchParams)
 
   // お気に入り行の表示用に、現在把握している遷移先（ナビ項目・フロー・会議ドキュメント）を
   // href で引けるようにしておく。登録後に対象の名前が変わっても最新名・アイコンで表示するため。
@@ -1573,7 +1567,7 @@ export default function DashboardLayout({
             <FavoritesSection
               projectId={projectId}
               targetsByHref={favoriteTargetsByHref}
-              isFavActive={isFavActive}
+              isFavActive={isLinkActive}
               onNavigate={() => setSidebarOpen(false)}
             />
 
@@ -1742,7 +1736,7 @@ export default function DashboardLayout({
               <CollapsedFavorites
                 projectId={projectId}
                 targetsByHref={favoriteTargetsByHref}
-                isFavActive={isFavActive}
+                isFavActive={isLinkActive}
                 onNavigate={() => setSidebarOpen(false)}
               />
 

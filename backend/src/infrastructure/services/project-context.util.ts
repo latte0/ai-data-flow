@@ -11,7 +11,7 @@ export async function buildProjectContextText(
   prisma: PrismaService,
   projectId: string,
 ): Promise<string> {
-  const [roles, systems, infoTypes, charter] = await Promise.all([
+  const [roles, systems, infoTypes, charter, screens] = await Promise.all([
     prisma.role.findMany({
       where: { projectId },
       select: { name: true },
@@ -39,12 +39,19 @@ export async function buildProjectContextText(
         details: true,
       },
     }),
+    prisma.screen.findMany({
+      where: { projectId },
+      select: { code: true, name: true },
+      orderBy: [{ order: 'asc' }, { code: 'asc' }],
+      take: 100,
+    }),
   ]);
   const lines: string[] = [];
   if (roles.length) lines.push(`既存ロール（レーン）: ${roles.map((r) => r.name).join(' / ')}`);
   if (systems.length) lines.push(`既存システム: ${systems.map((s) => s.name).join(' / ')}`);
   if (infoTypes.length)
     lines.push(`情報種別（INPUT/OUTPUT）: ${infoTypes.map((t) => t.name).join(' / ')}`);
+  if (screens.length) lines.push(`画面: ${screens.map((s) => `${s.code} ${s.name}`).join(' / ')}`);
   const charterLines = charterContextLines(charter);
   if (charterLines.length)
     lines.push(

@@ -491,6 +491,45 @@ const RoadmapIllustration: ManualIllustration = () => (
   </SvgFrame>
 )
 
+const ScreensIllustration: ManualIllustration = () => (
+  <SvgFrame label="画面一覧から1画面の仕様へ進む図">
+    <Box x={12} y={16} w={120} h={18} text="画面一覧" fill={NAVY} textFill="#ffffff" />
+    <Box x={12} y={40} w={120} h={24} text="S-01 受注一覧" fill={BLUE_SOFT} stroke={BLUE} />
+    <Box x={12} y={70} w={120} h={24} text="S-02 受注登録" />
+    <Box x={12} y={100} w={120} h={24} text="S-03 在庫照会" />
+    <line x1={136} y1={52} x2={164} y2={52} stroke={BLUE} strokeWidth={2} />
+    <polygon points="164,48 172,52 164,56" fill={BLUE} />
+    <Box x={178} y={16} w={130} h={18} text="S-01 の仕様" fill={BLUE} stroke={BLUE} textFill="#ffffff" />
+    <Box x={178} y={40} w={130} h={40} text="画像" fill={GRAY_FILL} stroke={GRAY_LINE} />
+    <Box x={178} y={86} w={62} h={22} text="項目" />
+    <Box x={246} y={86} w={62} h={22} text="操作" />
+    <Box x={178} y={114} w={62} h={22} text="決まりごと" />
+    <Box x={246} y={114} w={62} h={22} text="未決" />
+    <Box x={178} y={142} w={130} h={22} text="要求・フロー・表へリンク" stroke={BLUE} />
+  </SvgFrame>
+)
+
+const KnowledgeDocumentsIllustration: ManualIllustration = () => (
+  <SvgFrame label="左の目次から、右の本文の章を開く図">
+    <Box x={12} y={16} w={90} h={18} text="目次" fill={NAVY} textFill="#ffffff" />
+    <Box x={12} y={40} w={90} h={20} text="1. 受注" />
+    <Box x={12} y={66} w={90} h={20} text="2. 出荷" fill={BLUE_SOFT} stroke={BLUE} />
+    <Box x={12} y={92} w={90} h={20} text="3. 請求" />
+    <line x1={106} y1={76} x2={126} y2={76} stroke={BLUE} strokeWidth={2} />
+    <polygon points="126,72 134,76 126,80" fill={BLUE} />
+    <rect x={140} y={16} width={168} height={148} rx={4} fill="#ffffff" stroke={GRAY_LINE} />
+    <Box x={150} y={24} w={40} h={16} text="最新" fill={BLUE_SOFT} stroke={BLUE} fontSize={8} />
+    <Box x={196} y={24} w={50} h={16} text="確認済み" fill={GRAY_FILL} stroke={GRAY_LINE} fontSize={8} />
+    <Box x={150} y={50} w={148} h={20} text="2. 出荷" fill={BLUE} stroke={BLUE} textFill="#ffffff" />
+    <Box x={150} y={78} w={74} h={18} text="作業" fill={GRAY_FILL} />
+    <Box x={224} y={78} w={74} h={18} text="担当" fill={GRAY_FILL} />
+    <Box x={150} y={96} w={74} h={18} text="梱包" />
+    <Box x={224} y={96} w={74} h={18} text="倉庫" />
+    <Box x={150} y={114} w={74} h={18} text="送り状" />
+    <Box x={224} y={114} w={74} h={18} text="営業事務" />
+  </SvgFrame>
+)
+
 const RequirementsIllustration: ManualIllustration = () => (
   <SvgFrame label="要求定義のリスト図解">
     <Box x={12} y={14} w={296} h={22} text="要求一覧" fill={NAVY} stroke={NAVY} textFill="#fff" fontSize={9} />
@@ -757,6 +796,52 @@ const CharterIllustration: ManualIllustration = () => (
         </g>
       )
     })}
+  </SvgFrame>
+)
+
+const InquiriesIllustration: ManualIllustration = () => (
+  <SvgFrame label="確認事項・ご意見（状態と回答を書ける一覧）の図解">
+    <Box x={12} y={14} w={296} h={22} text="確認事項・ご意見" fill={NAVY} stroke={NAVY} textFill="#fff" fontSize={9} />
+    {(
+      [
+        ['質問', '締め時間は何時ですか', '回答あり', '16時です'],
+        ['資料', '注文書の見本をください', '回答待ち', ''],
+        ['ご意見', '文字を大きくしてほしい', '対応中', '16pxにする'],
+      ] as const
+    ).map(([kind, title, status, answer], i) => {
+      const y = 44 + i * 34
+      return (
+        <g key={title}>
+          <rect x={12} y={y} width={296} height={30} rx={4} fill="#fff" stroke={GRAY_LINE} />
+          <Box x={18} y={y + 7} w={38} h={16} text={kind} fill={BLUE_SOFT} stroke={BLUE_SOFT} fontSize={7.5} />
+          <text x={62} y={y + 15} fill={TEXT} fontSize={7.5} dominantBaseline="central">
+            {title}
+          </text>
+          <Box x={168} y={y + 7} w={46} h={16} text={status} fill={GRAY_FILL} stroke={GRAY_LINE} fontSize={7.5} />
+          <Box x={220} y={y + 5} w={82} h={20} text={answer} fill="#fff" stroke={GRAY_LINE} fontSize={7.5} />
+        </g>
+      )
+    })}
+    <text x={160} y={162} fill={TEXT} fontSize={8} textAnchor="middle">
+      状態と回答は一覧でそのまま書ける
+    </text>
+  </SvgFrame>
+)
+
+const DecisionsIllustration: ManualIllustration = () => (
+  <SvgFrame label="決定の記録（前の決定から次の決定へのつながり）の図解">
+    <Box x={16} y={44} w={120} h={48} text="締め時間は17時" fill={GRAY_FILL} stroke={GRAY_LINE} fontSize={8.5} />
+    <text x={76} y={106} fill={TEXT} fontSize={8} textAnchor="middle">
+      置き換え済み
+    </text>
+    <Arrow x1={138} y1={68} x2={182} y2={68} />
+    <Box x={184} y={44} w={120} h={48} text="締め時間は16時" fill={BLUE_SOFT} stroke={BLUE} fontSize={8.5} />
+    <text x={244} y={106} fill={BLUE} fontSize={8} textAnchor="middle">
+      有効
+    </text>
+    <text x={160} y={142} fill={TEXT} fontSize={8} textAnchor="middle">
+      理由・やめた案・決めた人・会議も一緒に残す
+    </text>
   </SvgFrame>
 )
 
@@ -1174,11 +1259,11 @@ export const MANUAL_ENTRIES: Record<string, ManualEntry> = {
     purpose:
       'ステークホルダーから出てきた要求を登録し、整理・分類します。後続の要件定義のインプットになります。',
     steps: [
-      '「要求追加」で新しい要求を登録します。',
-      '要求の内容を具体的に記述します。',
-      '関連する業務やGAPと関連づけます。',
-      '一覧で要求を整理・分類します。',
-      '重複や粒度を調整して要求を磨き込みます。',
+      '「要求を追加」で新しい要求を登録します。「AIで生成」に要望の文章を貼ると、親子の要求に分けて足せます。',
+      'タイトルと説明に、誰が何をできるようになればよいかを具体的に書き、タイプと優先度を選びます。',
+      '大きな要求は、行の「＋」で子要求に分けます。',
+      '行にカーソルを合わせて鉛筆を押すと、内容・優先度・状態（下書き→レビュー中→承認済→実装済→検証済）を直せます。',
+      '画面一覧や確認事項では、要求の番号（例: REQ-001）を書いて、この要求とつなげます。',
     ],
     Illustration: RequirementsIllustration,
   },
@@ -1199,6 +1284,36 @@ export const MANUAL_ENTRIES: Record<string, ManualEntry> = {
     ],
     Illustration: CharterIllustration,
   },
+  inquiries: {
+    key: 'inquiries',
+    title: '確認事項・ご意見',
+    purpose:
+      'お客様や関係者に聞くこと（質問・資料の依頼・決めてほしいこと）と、もらったご意見・要望を1つの表で管理します。',
+    steps: [
+      '「追加」で1件ずつ、「まとめて追加」で Excel・CSV の表や箇条書きから足します。番号（ref）が同じものは更新になります。',
+      '上のタブで種類を切り替え、状態や部署の件数を押して絞り込みます。「期限切れ」だけを出すこともできます。',
+      '状態と回答は一覧でそのまま書けます。欄の外を押すと保存され、回答を書くと「回答あり」になります。',
+      '「メールに貼る文」で、相手ごとの文を作ってコピーします。このアプリからメールは送られません。',
+      '回答が決まりごとになったら「決定の記録にする」を押すと、決定の記録に残せます。',
+      'ご意見は「対応の内容」を書きます。見送るときは状態を「見送り」にして理由を書きます。',
+      '「Excel」で、いま見えている内容を書き出します。ご意見のタブでは、お客様に見せる対応表になります。',
+    ],
+    Illustration: InquiriesIllustration,
+  },
+  decisions: {
+    key: 'decisions',
+    title: '決定の記録',
+    purpose:
+      '決めたことを、理由・やめた案・決めた人と一緒に残します。あとから「なぜこうなったか」をたどれます。',
+    steps: [
+      '「追加」で、決めたこと・理由・やめた案・決めた人・決めた日を残します。',
+      '確認事項の「決定の記録にする」や、実会議（議事録）の決定事項からも作れます。',
+      '一覧は新しい順です。状態（有効／仮／置き換え済み）と言葉で絞り込めます。',
+      '行を押すと、くわしい内容と、決定の移り変わり（前の決定・次の決定）が見られます。',
+      '決め直したときは「新しい決定で置き換える」を押します。前の決定は自動で「置き換え済み」になります。',
+    ],
+    Illustration: DecisionsIllustration,
+  },
   history: {
     key: 'history',
     title: '変更履歴',
@@ -1213,6 +1328,35 @@ export const MANUAL_ENTRIES: Record<string, ManualEntry> = {
       'グレーで打ち消し表示されている行は、失敗した（エラーになった）操作です。',
     ],
     Illustration: HistoryIllustration,
+  },
+  screens: {
+    key: 'screens',
+    title: '画面一覧',
+    purpose: 'システムの画面を一覧にし、1画面ごとに「何のための画面か・何があるか・何ができるか」を書きます。',
+    steps: [
+      '画面 ID（例: S-01）と画面名を入れて「追加」を押します。画面 ID を空にすると、次の番号が付きます。',
+      '画面名を押すと仕様が開きます。目的・項目・操作・決まりごとを書きます。入力欄から離れると保存されます。',
+      '「決まっていないこと」に書いた数が、一覧の「未決」に出ます。',
+      '「関係する資料」に、使う人・要求・業務フロー・表の名前を足します。この案件にある名前は、押すとその資料が開きます。',
+      '「画像をまとめて登録」で画像を選ぶと、ファイル名の頭の画面 ID（例: S-01_一覧.png）で自動で振り分けます。合わないものは、画面を選んでください。',
+      '一覧は、文字・状態・使う人で絞り込めます。見出しを押すと並べ替わります。',
+      'ファイルの書き出し・取り込みもできます。取り込み元の番号が同じ画面は、増えずに更新されます（画像は含みません）。',
+    ],
+    Illustration: ScreensIllustration,
+  },
+  'knowledge-documents': {
+    key: 'knowledge-documents',
+    title: '文書を読む',
+    purpose: '取り込んだ文書を、見出し・表・箇条書きのついた全文で読みます。資料の日付・版・出どころ・確かさも分かります。',
+    steps: [
+      '一覧で題名を押すと、全文が開きます。',
+      '目次の章を押すと、その章に移ります。URL をそのまま送ると、相手も同じ章を開けます。',
+      '一覧の「全文から探す」で、文書の中まで探せます。見つかった章を押すと、その場所が開きます。',
+      '「資料の情報を直す」で、日付・版・最新か旧版か・出どころ・確かさを書きます。',
+      '章の見出しの鉛筆を押すと、その章だけを直せます。全部を直すときは「全文を直す」を押します。',
+      'ほかの人が先に直していたときは、保存せずに知らせます。書いた内容は画面に残ります。',
+    ],
+    Illustration: KnowledgeDocumentsIllustration,
   },
 }
 

@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { KnowledgeLibraryItemType, Prisma } from '@prisma/client';
+import { findSectionMatches } from '../../domain';
 import { PrismaService } from '../persistence/prisma/prisma.service';
 import {
   KnowledgeLibraryResultItem,
@@ -125,11 +126,12 @@ export class KnowledgeLibraryService {
             title: row.title,
             excerpt: row.summary || row.contentText?.slice(0, 300) || '',
             occurredAt: row.updatedAt,
-            sourcePageUrl: `/dashboard/projects/${projectId}/knowledge/list?tab=documents&documentId=${row.id}`,
+            sourcePageUrl: `/dashboard/projects/${projectId}/knowledge/documents/${row.id}`,
             sourceFiles: row.blobUrl
               ? [{ label: row.title, url: row.blobUrl, filename: row.title, mimeType: row.mimeType }]
               : [],
             searchableText: `${row.title}\n${row.summary ?? ''}\n${row.contentText ?? ''}`,
+            ...(q ? { matches: findSectionMatches(row.contentText ?? '', q) } : {}),
           }));
         },
       });

@@ -46,6 +46,24 @@ test('種類ごとに正しいルートを更新・削除する', async () => {
   ]);
 });
 
+test('画面の仕様と、ナレッジ文書の全文を扱える', async () => {
+  const { calls, run } = setup();
+  await run('record_list', { type: 'screen', projectId: 'p1' });
+  await run('record_create', { type: 'screen', projectId: 'p1', data: { code: 'S-01', name: '受注一覧' } });
+  await run('record_update', { type: 'screen', id: 's1', patch: { status: 'BUILT' } });
+  await run('record_delete', { type: 'screen_image', id: 'i1' });
+  await run('record_list', { type: 'knowledge_document', projectId: 'p1' });
+  await run('record_get', { type: 'knowledge_document', id: 'd1' });
+  assert.deepEqual(calls, [
+    ['GET', '/projects/p1/screens', { query: undefined }],
+    ['POST', '/projects/p1/screens', { body: { code: 'S-01', name: '受注一覧' } }],
+    ['PATCH', '/screens/s1', { body: { status: 'BUILT' } }],
+    ['DELETE', '/screen-images/i1'],
+    ['GET', '/projects/p1/knowledge/documents', { query: undefined }],
+    ['GET', '/knowledge-documents/d1'],
+  ]);
+});
+
 test('patch / data が空なら、何も送らずに変更できる項目を返す', async () => {
   const { calls, run } = setup();
   const update = await run('record_update', { type: 'constraint', id: 'c1', patch: {} });

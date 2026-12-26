@@ -138,6 +138,8 @@ AIDATAFLOW_API_KEY=sk_... node index.mjs
 | `flow_node_link` | 工程から別フローへの入出力リンク | 一覧・作成・削除 | ノードID |
 | `flow_child_link` | 工程と子フローの紐付け（id はノードID。子フローは残る） | 削除 | フローID |
 | `page_screenshot` | 画面のスクリーンショット | 更新・削除 |  |
+| `screen` | 画面一覧の画面（目的・項目・操作・決まりごとなどの仕様） | 一覧・取得・作成・更新・削除 |  |
+| `screen_image` | 画面一覧の画像（登録は画面から） | 更新・削除 |  |
 | `dfd_node` | DFDのノード | 更新・削除 |  |
 | `dfd_dataflow` | DFDの矢印 | 更新・削除 |  |
 | `dfd_annotation` | DFDの付箋 | 一覧・作成・更新・削除 | DFD図ID |
@@ -163,6 +165,8 @@ AIDATAFLOW_API_KEY=sk_... node index.mjs
 | `interest_row` | 関心ごとマトリクスの行 | 一覧・作成・更新・削除 |  |
 | `meeting` | 会議体 | 更新・削除 |  |
 | `meeting_occurrence` | 実会議（議事録） | 取得・更新・削除 |  |
+| `inquiry` | 確認事項・ご意見（一覧は `inquiry_list`） | 取得・作成・更新・削除 |  |
+| `decision` | 決定の記録（一覧は `decision_list`） | 取得・作成・更新・削除 |  |
 | `report_calendar` | 報告カレンダー | 一覧・作成・更新・削除 |  |
 | `daily_digest` | 日次ダイジェスト | 更新・削除 |  |
 | `kpi` | KPI | 削除 |  |
@@ -186,7 +190,7 @@ AIDATAFLOW_API_KEY=sk_... node index.mjs
 | `information_type_attachment` | 情報種別の帳票（登録は外部リンクのみ） | 一覧・作成 | 情報種別ID |
 | `knowledge_node` | ナレッジノード | 取得・更新・削除 |  |
 | `knowledge_relation` | ナレッジの関係 | 更新・削除 |  |
-| `knowledge_document` | ナレッジ文書 | 更新・削除 |  |
+| `knowledge_document` | ナレッジ文書（全文は get の contentText） | 一覧・取得・更新・削除 |  |
 | `knowledge_document_page` | ナレッジ文書のページ | 一覧 | ナレッジ文書ID |
 | `knowledge_folder` | ナレッジライブラリのフォルダ | 一覧・作成・更新・削除 |  |
 | `ingestion_batch` | 取り込みバッチ | 一覧 |  |
@@ -357,6 +361,17 @@ Google のドキュメント・スプレッドシート・スライドの中身�
 | `meeting_document_get` / `meeting_document_update` / `meeting_document_delete` | GET / PATCH / DELETE /meeting-documents/:id（本文は `fetchedContent`） |
 | `meeting_document_fetch` | POST /meeting-documents/:id/{fetch\|google-tabs}（Google から本文 / タブの一覧を読み込む） |
 | `google_share_accounts_get` | GET /projects/:projectId/google-share-accounts（Google のファイルに閲覧者として招待するアカウント） |
+
+### 確認事項・ご意見と決定の記録（tools/inquiries.mjs）
+
+1件ずつの取得・作成・更新・削除は `record_*`（`type=inquiry` / `decision`）。まとめて入れるときは `feature_import`（`key=inquiries` / `decisions`）で、元の資料の番号 `ref` が同じものは更新になる。
+
+| ツール | エンドポイント |
+|---|---|
+| `inquiry_list` | GET /projects/:projectId/inquiries（種類・状態・優先度・相手・期限切れ・キーワードで絞り込み） |
+| `decision_list` | GET /projects/:projectId/decisions（新しい順。状態・キーワードで絞り込み） |
+| `decision_create_from_inquiry` | POST /projects/:projectId/decisions（確認事項の回答から作る） |
+| `decision_create_bulk` | POST /projects/:projectId/decisions/bulk（議事録の決定事項などをまとめて） |
 
 ### 日次ダイジェスト（tools/daily_digest.mjs）
 
@@ -532,6 +547,7 @@ mcp/
     ├── risks_stakeholders.mjs # リスク（RBS）・ステークホルダー（RACI）
     ├── masters.mjs            # 領域/情報種別/システム/制約/一次データ所在/ロール/用語集
     ├── meeting_documents.mjs  # 会議体・議事録・会議資料（Google の読み込み）
+    ├── inquiries.mjs          # 確認事項・ご意見と決定の記録（絞り込みの一覧・回答からの作成・まとめて作成）
     ├── daily_digest.mjs       # 日次ダイジェスト（projectId+dateで一意。sourceLinksで複数リンク）
     ├── data_objects_dfd.mjs   # DFD・データオブジェクト（領域紐付け/注釈/Mermaidインポート含む）
     ├── catalog.mjs            # テーブル/カラム/CRUD

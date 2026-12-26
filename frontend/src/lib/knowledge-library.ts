@@ -29,6 +29,8 @@ export interface KnowledgeLibraryResultItem {
   sourceFiles: KnowledgeLibrarySourceFile[]
   folderIds: string[]
   score: number
+  /** 検索語が見つかった章（文書の全文を検索したときだけ）。line は #L<行> で開く */
+  matches?: Array<{ line: number; heading: string | null; snippet: string }>
 }
 
 export interface KnowledgeLibrarySearchInput {

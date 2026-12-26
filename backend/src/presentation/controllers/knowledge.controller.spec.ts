@@ -81,6 +81,7 @@ describe('KnowledgeDocumentController page extraction endpoints', () => {
       prisma as never,
       projectAccess as never,
       {} as never,
+      {} as never,
     );
     const pageController = new KnowledgeDocumentPageController(
       prisma as never,

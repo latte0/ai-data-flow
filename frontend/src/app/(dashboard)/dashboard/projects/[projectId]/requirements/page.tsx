@@ -104,6 +104,26 @@ const statusLabels: Record<string, { label: string; color: string }> = {
   VERIFIED: { label: '検証済', color: 'text-emerald-600 bg-emerald-100' },
 };
 
+const EMPTY_FORM = {
+  title: '',
+  description: '',
+  type: 'FUNCTIONAL',
+  priority: 'MEDIUM',
+  status: 'DRAFT',
+  parentId: '',
+};
+
+/** ツリーの中の 1 件だけを書きかえる。 */
+function patchTree(items: Requirement[], id: string, patch: Partial<Requirement>): Requirement[] {
+  return items.map((r) =>
+    r.id === id
+      ? { ...r, ...patch }
+      : r.children?.length
+        ? { ...r, children: patchTree(r.children, id, patch) }
+        : r,
+  );
+}
+
 export default function RequirementsPage() {
   const params = useParams();
   const projectId = params.projectId as string;
@@ -125,19 +145,14 @@ export default function RequirementsPage() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
 
-  // 手動追加
+  // 手動追加・編集（同じ入力欄を使う。editing があれば編集）
+  const [editing, setEditing] = useState<Requirement | null>(null);
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   // 一覧の取得・削除の失敗
   const [listError, setListError] = useState<string | null>(null);
-  const [newRequirement, setNewRequirement] = useState({
-    title: '',
-    description: '',
-    type: 'FUNCTIONAL',
-    priority: 'MEDIUM',
-    parentId: '',
-  });
+  const [newRequirement, setNewRequirement] = useState(EMPTY_FORM);
 
   const getHeaders = useCallback(() => {
     const token = localStorage.getItem('accessToken');
@@ -276,7 +291,10 @@ export default function RequirementsPage() {
         headers,
         body: JSON.stringify({
           projectId,
-          ...newRequirement,
+          title: newRequirement.title,
+          description: newRequirement.description,
+          type: newRequirement.type,
+          priority: newRequirement.priority,
           parentId: newRequirement.parentId || undefined,
         }),
       });
@@ -284,19 +302,67 @@ export default function RequirementsPage() {
       if (res.ok) {
         await fetchRequirements();
         setIsAddDialogOpen(false);
-        setNewRequirement({
-          title: '',
-          description: '',
-          type: 'FUNCTIONAL',
-          priority: 'MEDIUM',
-          parentId: '',
-        });
+        setNewRequirement(EMPTY_FORM);
       } else {
         setAddError('要求の追加に失敗しました');
       }
     } catch (err) {
       console.error('Failed to add requirement:', err);
       setAddError('要求の追加に失敗しました');
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const openAdd = (parentId: string) => {
+    // 編集で入れた値を、新しい要求に持ち込まない
+    setNewRequirement((prev) => (editing ? { ...EMPTY_FORM, parentId } : { ...prev, parentId }));
+    setEditing(null);
+    setAddError(null);
+    setIsAddDialogOpen(true);
+  };
+
+  const openEdit = (req: Requirement) => {
+    setEditing(req);
+    setNewRequirement({
+      title: req.title,
+      description: req.description ?? '',
+      type: req.type,
+      priority: req.priority,
+      status: req.status,
+      parentId: '',
+    });
+    setAddError(null);
+    setIsAddDialogOpen(true);
+  };
+
+  // 編集の保存。変えた項目だけを送るので、同時に別の項目を直した人の入力は消えない。
+  const handleSaveEdit = async () => {
+    if (!editing || !newRequirement.title.trim() || adding) return;
+    const patch: Partial<Requirement> = {};
+    for (const key of ['title', 'description', 'type', 'priority', 'status'] as const) {
+      if (newRequirement[key] !== (editing[key] ?? '')) patch[key] = newRequirement[key];
+    }
+    if (Object.keys(patch).length === 0) {
+      setIsAddDialogOpen(false);
+      return;
+    }
+
+    setAdding(true);
+    setAddError(null);
+    try {
+      const res = await fetch(`${API_URL}/api/requirements/${editing.id}`, {
+        method: 'PUT',
+        headers: getHeaders(),
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) throw new Error(`status ${res.status}`);
+      // 読み直すと一覧の先頭に戻ってしまうので、その行だけを書きかえる
+      setRequirements((prev) => patchTree(prev, editing.id, patch));
+      setIsAddDialogOpen(false);
+    } catch (err) {
+      console.error('Failed to update requirement:', err);
+      setAddError('保存できませんでした。もう一度「保存」を押してください。');
     } finally {
       setAdding(false);
     }
@@ -347,10 +413,9 @@ export default function RequirementsPage() {
 
   const openManualAdd = useCallback(() => {
     if (!canEdit || dialogOpen) return;
-    setNewRequirement((prev) => ({ ...prev, parentId: '' }));
-    setAddError(null);
-    setIsAddDialogOpen(true);
-  }, [canEdit, dialogOpen]);
+    openAdd('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canEdit, dialogOpen, editing]);
 
   useKeyboardShortcuts([
     { combo: 'n', handler: openManualAdd },
@@ -378,6 +443,8 @@ export default function RequirementsPage() {
             <button
               onClick={() => toggleExpand(req.id)}
               className={`mt-1 p-0.5 rounded hover:bg-gray-200 ${!hasChildren ? 'invisible' : ''}`}
+              aria-expanded={hasChildren ? isExpanded : undefined}
+              aria-label={`${req.code} の子要求を${isExpanded ? '閉じる' : '開く'}`}
             >
               {isExpanded ? (
                 <ChevronDown className="h-4 w-4 text-gray-500" />
@@ -425,16 +492,22 @@ export default function RequirementsPage() {
 
             {/* アクション（閲覧専用時は出さない） */}
             {canEdit && (
-            <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+            <div className="flex gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity">
               <Button
                 variant="ghost"
                 size="sm"
                 className="h-8 w-8 p-0"
-                onClick={() => {
-                  setAddError(null);
-                  setNewRequirement({ ...newRequirement, parentId: req.id });
-                  setIsAddDialogOpen(true);
-                }}
+                onClick={() => openEdit(req)}
+                title="編集"
+                aria-label={`${req.code} を編集`}
+              >
+                <Edit className="h-4 w-4" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-8 w-8 p-0"
+                onClick={() => openAdd(req.id)}
                 title="子要求を追加"
               >
                 <Plus className="h-4 w-4" />
@@ -483,7 +556,7 @@ export default function RequirementsPage() {
           <div>
             <div className="flex items-center gap-1.5">
               <h1 className="text-3xl font-bold text-gray-900">要求定義</h1>
-              <HelpTooltip text="要求定義は「システムが満たすべきこと」を構造化したものです。機能要求・非機能要求・制約などを親子ツリーで整理し、業務フローやCRUD（データ操作）と紐付けて、なぜ必要か（なぜ型）と何を実装するか（打ち手）を明確にします。" />
+              <HelpTooltip text="要求定義は「システムが満たすべきこと」を構造化したものです。機能要求・非機能要求・制約などを親子ツリーで整理し、優先度と状態を付けて、何をどの順に実現するかを明確にします。" />
             </div>
             <p className="text-gray-500 mt-1">システム要求を定義・管理</p>
           </div>
@@ -494,8 +567,8 @@ export default function RequirementsPage() {
               steps={[
                 '「AIで生成」を押し、システムの要望を自然言語で入力すると、AIが要求ツリーに変換します。',
                 '手動で追加する場合は「要求を追加」からタイトル・説明・タイプ・優先度を入力します。',
-                '各行にカーソルを合わせると現れる「＋」で子要求を、ゴミ箱で削除ができます（子要求も一緒に削除）。',
-                'コード・優先度・ステータス・タイプのバッジで状態を確認し、フロー／CRUDの紐付け件数も把握できます。',
+                '各行にカーソルを合わせると出る鉛筆で内容・優先度・状態を直せます。「＋」で子要求を足し、ゴミ箱で削除します（子要求も一緒に削除）。',
+                '番号・優先度・状態・タイプは、各行の上に出ます。',
               ]}
               shortcuts={[
                 { keys: 'N', desc: '要求を手動追加するダイアログを開く' },
@@ -713,7 +786,7 @@ export default function RequirementsPage() {
             <DialogTitle className="text-gray-900 flex items-center gap-2">
               <Sparkles className="h-5 w-5 text-purple-600" />
               AIで要求を生成
-              <HelpTooltip text="自然言語の要望を、構造化された要求ツリーに自動変換します。生成後は各要求を業務フローやCRUD（Create=作成 / Read=参照 / Update=更新 / Delete=削除）と紐付けて、データ操作との対応を管理できます。" />
+              <HelpTooltip text="文章で書いた要望を、親子の要求に分けて一覧に足します。足したあとは、各行の鉛筆で内容や優先度を直せます。" />
             </DialogTitle>
             <DialogDescription className="text-gray-500">
               自然言語でシステムの要望を入力すると、要求定義に変換されます
@@ -767,20 +840,25 @@ export default function RequirementsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* 手動追加ダイアログ */}
+      {/* 手動追加・編集ダイアログ */}
       <Dialog open={isAddDialogOpen} onOpenChange={setIsAddDialogOpen}>
         <DialogContent className="bg-white border-gray-200">
           <DialogHeader>
-            <DialogTitle className="text-gray-900">要求を追加</DialogTitle>
+            <DialogTitle className="text-gray-900">{editing ? '要求を編集' : '要求を追加'}</DialogTitle>
             <DialogDescription className="text-gray-500">
-              {newRequirement.parentId ? '子要求として追加されます' : '新しい要求を追加します'}
+              {editing
+                ? `${editing.code} の内容と状態を直します`
+                : newRequirement.parentId
+                  ? '子要求として追加されます'
+                  : '新しい要求を追加します'}
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4 py-4">
             <div className="space-y-2">
-              <Label className="text-gray-700">タイトル</Label>
+              <Label htmlFor="req-title" className="text-gray-700">タイトル</Label>
               <Input
+                id="req-title"
                 placeholder="ユーザー登録機能"
                 value={newRequirement.title}
                 onChange={(e) => setNewRequirement({ ...newRequirement, title: e.target.value })}
@@ -789,8 +867,10 @@ export default function RequirementsPage() {
             </div>
 
             <div className="space-y-2">
-              <Label className="text-gray-700">説明</Label>
+              <Label htmlFor="req-description" className="text-gray-700">説明</Label>
               <Textarea
+                id="req-description"
+                rows={editing ? 8 : undefined}
                 placeholder="要求の詳細な説明..."
                 value={newRequirement.description}
                 onChange={(e) =>
@@ -810,7 +890,7 @@ export default function RequirementsPage() {
                   value={newRequirement.type}
                   onValueChange={(v) => setNewRequirement({ ...newRequirement, type: v })}
                 >
-                  <SelectTrigger className="bg-white border-gray-300">
+                  <SelectTrigger aria-label="タイプ" className="bg-white border-gray-300">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="bg-white">
@@ -832,7 +912,7 @@ export default function RequirementsPage() {
                   value={newRequirement.priority}
                   onValueChange={(v) => setNewRequirement({ ...newRequirement, priority: v })}
                 >
-                  <SelectTrigger className="bg-white border-gray-300">
+                  <SelectTrigger aria-label="優先度" className="bg-white border-gray-300">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="bg-white">
@@ -846,6 +926,27 @@ export default function RequirementsPage() {
               </div>
             </div>
 
+            {editing && (
+              <div className="space-y-2">
+                <Label className="text-gray-700">状態</Label>
+                <Select
+                  value={newRequirement.status}
+                  onValueChange={(v) => setNewRequirement({ ...newRequirement, status: v })}
+                >
+                  <SelectTrigger aria-label="状態" className="bg-white border-gray-300">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="bg-white">
+                    {Object.entries(statusLabels).map(([value, { label }]) => (
+                      <SelectItem key={value} value={value}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+
             {addError && (
               <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
                 {addError}
@@ -858,11 +959,11 @@ export default function RequirementsPage() {
               キャンセル
             </Button>
             <Button
-              onClick={handleAddRequirement}
+              onClick={editing ? handleSaveEdit : handleAddRequirement}
               disabled={!newRequirement.title.trim() || adding}
               className="bg-blue-600 hover:bg-blue-700"
             >
-              追加
+              {editing ? '保存' : '追加'}
             </Button>
           </DialogFooter>
         </DialogContent>

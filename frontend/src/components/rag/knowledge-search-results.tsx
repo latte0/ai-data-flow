@@ -2,6 +2,7 @@
 
 import { AlertTriangle, ArrowUpRight, FileDown, FileSearch, Folder, Loader2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
+import { SearchMatches } from '@/components/knowledge/search-matches'
 import type {
   KnowledgeLibraryResultItem,
   KnowledgeLibrarySearchResult,
@@ -113,6 +114,7 @@ export function KnowledgeSearchResults({
 
               <h2 className="font-semibold leading-6 text-slate-950">{item.title}</h2>
               <p className="mt-1.5 line-clamp-3 text-sm leading-6 text-slate-600">{item.excerpt}</p>
+              <SearchMatches item={item} />
 
               <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
                 <a

@@ -221,7 +221,8 @@ export function ExportImportButton({
               <ul className="space-y-1.5 text-muted-foreground">
                 <li>
                   <span className="font-medium text-foreground">追加（merge）</span>
-                  ：既存データを残したまま追加します。
+                  ：既存データを残したまま追加します。取り込み元の番号（ref）が同じ画面・文書は、
+                  増やさずにファイルの内容で上書きします。
                 </li>
                 <li>
                   <span className="font-medium text-destructive">置換（replace）</span>

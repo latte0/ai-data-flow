@@ -179,6 +179,8 @@ export class ProjectReadinessController {
       // 推進
       { key: 'tasks', label: 'タスク', group: '推進', target: 5, count: this.prisma.task.count({ where: { projectId: p } }) },
       { key: 'risks', label: 'リスク', group: '推進', target: 3, count: this.prisma.risk.count({ where: { projectId: p } }) },
+      { key: 'inquiries', label: '確認事項・ご意見', group: '推進', target: 3, count: this.prisma.inquiry.count({ where: { projectId: p } }) },
+      { key: 'decisions', label: '決定の記録', group: '推進', target: 3, count: this.prisma.decision.count({ where: { projectId: p } }) },
     ];
 
     const [project, counts] = await Promise.all([

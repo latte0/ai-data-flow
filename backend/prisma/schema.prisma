@@ -356,6 +356,10 @@ model Project {
   iproActivityMessages    IproActivityMessage[]
   iproActivityDocuments   IproActivityDocument[]
   knowledgeFolders        KnowledgeFolder[]
+  screens                 Screen[]
+  screenImages            ScreenImage[]
+  inquiries               Inquiry[]
+  decisions               Decision[]
 
   @@unique([organizationId, slug])
   @@map("projects")
@@ -2465,6 +2469,7 @@ model Stakeholder {
   approvedChangeRequests ChangeRequest[]        @relation("ChangeApprover")
   adoptionStatuses      AdoptionStatus[]
   flowAssignments       FlowStakeholder[]
+  inquiries             Inquiry[]
 
   @@map("stakeholders")
 }
@@ -2551,6 +2556,8 @@ model MeetingOccurrence {
 
   project Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
   meeting Meeting? @relation(fields: [meetingId], references: [id], onDelete: SetNull)
+  inquiries       Inquiry[]
+  decisionRecords Decision[]
 
   @@index([projectId])
   @@index([meetingId])
@@ -3314,6 +3321,13 @@ model KnowledgeDocument {
   positionY       Float?
   createdAt       DateTime            @default(now())
   updatedAt       DateTime            @updatedAt
+  // 資料としての情報。どれも未設定（null）でよい。
+  docDate         DateTime? // 資料の日付（時刻は使わない。UTC の 0 時で持つ）
+  version         String? // 版（例: 第3版）
+  isLatest        Boolean? // true=最新 / false=旧版 / null=未設定
+  externalRef     String? // 取り込み元の番号。同じ番号の再取り込みは更新になる
+  source          Json? // 出どころ { title, date, place }
+  confidence      String? // CONFIRMED / HYPOTHESIS / UNCONFIRMED
 
   project   Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
   mentions  KnowledgeMention[]
@@ -3322,6 +3336,8 @@ model KnowledgeDocument {
 
   @@unique([id, projectId])
   @@index([projectId])
+  // 既存の表に @@unique を足すと db push が確認を求めて止まるため、索引だけにする
+  @@index([projectId, externalRef])
 }
 
 // PDFページ / PPTXスライドごとの再開可能な抽出結果。
@@ -3781,4 +3797,201 @@ model GlossaryTermMapping {
   @@index([termId])
   @@index([termId, context])
   @@map("glossary_term_mappings")
+}
+
+// ========================================
+// 画面仕様（システムの画面一覧と、1画面ごとの仕様）
+// ========================================
+
+enum ScreenStatus {
+  PLANNED // 予定
+  DESIGNED // 設計済み
+  BUILT // 実装済み
+}
+
+/// 画面1枚の仕様。ロール・要求・業務フロー・データカタログの表とは、名前（番号）で結ぶ。
+/// 結び先が後から登録される・別の案件へ写す、のどちらでも切れないように id では持たない。
+model Screen {
+  id               String       @id @default(uuid())
+  projectId        String       @map("project_id")
+  /// 画面 ID（例: S-01）。画像をまとめて登録するとき、ファイル名の頭と突き合わせる。
+  code             String
+  name             String
+  path             String?
+  purpose          String?      @db.Text
+  status           ScreenStatus @default(PLANNED)
+  roleNames        String[]     @default([]) @map("role_names")
+  /// 項目 [{ name, type, required, description }]
+  items            Json         @default("[]")
+  /// 操作 [{ name, description }]
+  actions          Json         @default("[]")
+  rules            String[]     @default([])
+  openQuestions    String[]     @default([]) @map("open_questions")
+  requirementCodes String[]     @default([]) @map("requirement_codes")
+  flowNames        String[]     @default([]) @map("flow_names")
+  tableNames       String[]     @default([]) @map("table_names")
+  /// 取り込み元の番号。同じ番号の再取り込みは更新になる
+  externalRef      String?      @map("external_ref")
+  /// 出どころ { title, date, place }
+  source           Json?
+  /// CONFIRMED / HYPOTHESIS / UNCONFIRMED
+  confidence       String?
+  order            Int          @default(0)
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+
+  project Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  images  ScreenImage[]
+
+  @@unique([projectId, code])
+  @@unique([projectId, externalRef])
+  @@map("screens")
+}
+
+/// 画面の画像。本体は BlobStorageService の保存先に置き、ここには場所だけを持つ。
+model ScreenImage {
+  id        String   @id @default(uuid())
+  projectId String   @map("project_id")
+  screenId  String   @map("screen_id")
+  blobUrl   String   @map("blob_url")
+  filename  String
+  caption   String?
+  mimeType  String   @map("mime_type")
+  size      Int      @default(0)
+  order     Int      @default(0)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  screen  Screen  @relation(fields: [screenId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@index([screenId, order])
+  @@map("screen_images")
+}
+
+// ========================================
+// 確認事項・ご意見 / 決定の記録
+// ========================================
+
+enum InquiryKind {
+  QUESTION // 質問
+  DOCUMENT_REQUEST // 資料の依頼
+  DECISION_REQUEST // 決めてほしいこと
+  FEEDBACK // ご意見・要望（相手からもらったもの）
+}
+
+enum InquiryStatus {
+  DRAFT // 未送付（ご意見では「未対応」）
+  WAITING // 回答待ち
+  ANSWERED // 回答あり
+  IN_PROGRESS // 対応中
+  PARTIAL // 一部対応
+  DONE // 対応済
+  DECLINED // 見送り
+  NOT_NEEDED // 不要
+}
+
+enum InquiryPriority {
+  HIGH
+  MEDIUM
+  LOW
+}
+
+/// 確認事項・ご意見。こちらから聞くこと（質問・資料の依頼・決めてほしいこと）と、
+/// 相手からもらったこと（ご意見・要望）を kind で分けて 1 つの表で持つ。
+model Inquiry {
+  id                  String          @id @default(uuid())
+  projectId           String          @map("project_id")
+  kind                InquiryKind     @default(QUESTION)
+  title               String
+  body                String?         @db.Text
+  /// 聞く理由
+  reason              String?         @db.Text
+  /// こちらの想定
+  assumption          String?         @db.Text
+  category            String?
+  department          String?
+  person              String?
+  stakeholderId       String?         @map("stakeholder_id")
+  priority            InquiryPriority @default(MEDIUM)
+  /// 期限・回答日は「日」だけを持つ（その日の UTC 0 時。jst-date.ts の決まり）
+  dueDate             DateTime?       @map("due_date")
+  status              InquiryStatus   @default(DRAFT)
+  answer              String?         @db.Text
+  answeredAt          DateTime?       @map("answered_at")
+  /// 対応の内容
+  response            String?         @db.Text
+  declineReason       String?         @map("decline_reason") @db.Text
+  meetingOccurrenceId String?         @map("meeting_occurrence_id")
+  requirementCodes    String[]        @default([]) @map("requirement_codes")
+  screenCodes         String[]        @default([]) @map("screen_codes")
+  /// 取り込み元の番号。同じ番号の再取り込みは更新になる
+  externalRef         String?         @map("external_ref")
+  /// 出どころ { title, date, place }
+  source              Json?
+  /// CONFIRMED / HYPOTHESIS / UNCONFIRMED
+  confidence          String?
+  order               Int             @default(0)
+  createdAt           DateTime        @default(now()) @map("created_at")
+  updatedAt           DateTime        @updatedAt @map("updated_at")
+
+  project           Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  stakeholder       Stakeholder?       @relation(fields: [stakeholderId], references: [id], onDelete: SetNull)
+  meetingOccurrence MeetingOccurrence? @relation(fields: [meetingOccurrenceId], references: [id], onDelete: SetNull)
+  decisions         Decision[]
+
+  @@unique([projectId, externalRef])
+  @@index([projectId, kind])
+  @@index([meetingOccurrenceId])
+  @@map("inquiries")
+}
+
+enum DecisionStatus {
+  ACTIVE // 有効
+  SUPERSEDED // 置き換え済み
+  TENTATIVE // 仮
+}
+
+/// 決定の記録。置き換えたときは新しい決定が supersedesId で前の決定を指し、前の決定は SUPERSEDED になる。
+model Decision {
+  id                  String         @id @default(uuid())
+  projectId           String         @map("project_id")
+  title               String
+  detail              String?        @db.Text
+  reason              String?        @db.Text
+  /// やめた案と理由
+  rejected            String?        @db.Text
+  decidedBy           String?        @map("decided_by")
+  /// 決めた日（「日」だけを持つ）
+  decidedAt           DateTime?      @map("decided_at")
+  meetingOccurrenceId String?        @map("meeting_occurrence_id")
+  status              DecisionStatus @default(ACTIVE)
+  /// 前の決定
+  supersedesId        String?        @map("supersedes_id")
+  /// もとになった確認事項・ご意見
+  inquiryId           String?        @map("inquiry_id")
+  requirementCodes    String[]       @default([]) @map("requirement_codes")
+  screenCodes         String[]       @default([]) @map("screen_codes")
+  /// 取り込み元の番号。同じ番号の再取り込みは更新になる
+  externalRef         String?        @map("external_ref")
+  /// 出どころ { title, date, place }
+  source              Json?
+  /// CONFIRMED / HYPOTHESIS / UNCONFIRMED
+  confidence          String?
+  order               Int            @default(0)
+  createdAt           DateTime       @default(now()) @map("created_at")
+  updatedAt           DateTime       @updatedAt @map("updated_at")
+
+  project           Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  meetingOccurrence MeetingOccurrence? @relation(fields: [meetingOccurrenceId], references: [id], onDelete: SetNull)
+  inquiry           Inquiry?           @relation(fields: [inquiryId], references: [id], onDelete: SetNull)
+  supersedes        Decision?          @relation("DecisionSupersedes", fields: [supersedesId], references: [id], onDelete: SetNull)
+  supersededBy      Decision[]         @relation("DecisionSupersedes")
+
+  @@unique([projectId, externalRef])
+  @@index([projectId, status])
+  @@index([supersedesId])
+  @@index([inquiryId])
+  @@index([meetingOccurrenceId])
+  @@map("decisions")
 }

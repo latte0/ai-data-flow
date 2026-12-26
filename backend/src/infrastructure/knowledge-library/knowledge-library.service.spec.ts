@@ -130,3 +130,30 @@ describe('KnowledgeLibraryService', () => {
     expect(result.warnings).toEqual([{ source: 'RAG', message: 'rag temporarily unavailable' }]);
   });
 });
+
+describe('検索結果から文書の章へ', () => {
+  const at = new Date('2026-07-17T00:00:00.000Z');
+  const empty = { findMany: async () => [] };
+  const search = (q?: string) =>
+    new KnowledgeLibraryService({
+      knowledgeDocument: {
+        findMany: async () => [
+          {
+            id: 'd1', title: '業務メモ', summary: '要約', blobUrl: null, mimeType: null, updatedAt: at,
+            contentText: '# 全体\n\n## 1. 受付\n\n電話で受ける。\n\n## 2. 出荷\n\n出荷票を貼る。',
+          },
+        ],
+      },
+      knowledgeFolderItem: empty,
+    } as never).search('p1', { q, itemTypes: ['KNOWLEDGE_DOCUMENT'] });
+
+  it('文書を読む画面へのリンクと、検索語のある章を返す', async () => {
+    const [found] = (await search('出荷')).items;
+    expect(found.sourcePageUrl).toBe('/dashboard/projects/p1/knowledge/documents/d1');
+    expect(found.matches).toEqual([{ line: 7, heading: '2. 出荷', snippet: '2. 出荷' }]);
+  });
+
+  it('検索語が無ければ章は付けない', async () => {
+    expect((await search()).items[0].matches).toBeUndefined();
+  });
+});

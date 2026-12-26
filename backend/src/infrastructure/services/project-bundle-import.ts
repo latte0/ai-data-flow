@@ -60,6 +60,12 @@ export interface FkSpec {
  *              1 案件 1 行のモデルは、行があるだけで取り込みを丸ごと捨てると中身が黙って消えるため。
  *  - prepareCreate: 新規作成するデータの最終調整。取り込めない内容があれば警告文を返す
  *              （{n} は件数に置き換わる）
+ *  - refField: 取り込み元の番号を持つ列。ファイルでは `ref` と書く。同じ番号の行が取り込み先に
+ *              あれば merge でも更新する（ファイルにある項目だけ）。ref があれば id は省ける。
+ *  - sameKeyNote: merge で、番号の違う行が uniqueBy で既存の行とぶつかったときに出す警告文
+ *              （{n} は件数、{key} は uniqueBy の値）
+ *  - normalizeRow / exportRow: 読み込んだ直後・書き出す直前の行の整形
+ *  - rowSchema: JSON Schema に載せる項目の説明
  */
 export interface ModelSpec {
   model: string;
@@ -81,6 +87,27 @@ export interface ModelSpec {
     (current: unknown, incoming: unknown) => unknown
   >;
   prepareCreate?: (data: BundleRow, newId: string) => string | null;
+  refField?: string;
+  sameKeyNote?: string;
+  normalizeRow?: (row: BundleRow, warn: (key: string, text: string) => void) => BundleRow;
+  exportRow?: (row: BundleRow) => BundleRow;
+  rowSchema?: Record<string, unknown>;
+}
+
+/** 行の、取り込み元の番号。無ければ null。 */
+export function rowRef(spec: ModelSpec, row: BundleRow): string | null {
+  if (!spec.refField) return null;
+  const value = row.ref ?? row[spec.refField];
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  return String(value).trim() || null;
+}
+
+/** 書き出す行。DB の列名（externalRef）ではなく、取り込みファイルの名前（ref）で出す。 */
+export function toExportRow(spec: ModelSpec, row: BundleRow): BundleRow {
+  const out = spec.exportRow?.(row) ?? row;
+  if (!spec.refField) return out;
+  const { [spec.refField]: ref, ...rest } = out;
+  return { ...rest, ref: ref ?? null };
 }
 
 export interface ModelInput {
@@ -297,7 +324,7 @@ interface RowPlan {
   row: BundleRow;
   oldId: string;
   newId: string;
-  /** 更新する既存行（replace と、merge の fillEmptyOnMerge） */
+  /** 更新する既存行（replace と、merge で ref が同じ行・fillEmptyOnMerge） */
   existing?: BundleRow;
   /** 既存行の空いている列だけを埋める（merge の fillEmptyOnMerge） */
   fillOnly?: boolean;
@@ -322,6 +349,8 @@ export class BundleImporter {
   /** モデル -> 取り込み先プロジェクトに今ある id */
   private readonly idsInProject = new Map<string, Set<string>>();
   private readonly counts: Record<string, number> = {};
+  /** merge で、ref が同じため更新した行の件数 */
+  readonly updated: Record<string, number> = {};
 
   constructor(
     private readonly tx: ImportTx,
@@ -348,8 +377,9 @@ export class BundleImporter {
   // ---- 計画: ファイルの行と既存行の突き合わせ ----
 
   private async planModel(input: ModelInput): Promise<ModelPlan> {
-    const { spec, rows, label } = input;
+    const { spec, label } = input;
     const { model } = spec;
+    const rows = input.rows.map((row) => this.prepareRow(input, row));
     const replace = this.deps.mode === 'replace';
     const map = new Map<string, string>();
     this.idMap.set(model, map);
@@ -360,8 +390,17 @@ export class BundleImporter {
     const planned: RowPlan[] = [];
     const rest: Array<{ row: BundleRow; oldId: string }> = [];
     const seen = new Set<string>();
+    const byRef = await this.matchRefs(input, rows, existing);
 
     for (const row of rows) {
+      const ref = rowRef(spec, row);
+      const refHit = ref !== null ? byRef.get(ref) : undefined;
+      if (refHit && refHit.first !== row) {
+        this.warnSameKey(input, row);
+        // 紐づけは先の行に寄せる
+        if (typeof row.id === 'string' && refHit.newId) map.set(row.id, refHit.newId);
+        continue;
+      }
       const oldId = row.id;
       if (typeof oldId !== 'string' || !oldId) {
         this.warnings.add(
@@ -378,6 +417,12 @@ export class BundleImporter {
         continue;
       }
       seen.add(oldId);
+      if (refHit?.existing) {
+        claimed.add(refHit.newId!);
+        map.set(oldId, refHit.newId!);
+        planned.push({ row, oldId, newId: refHit.newId!, existing: refHit.existing });
+        continue;
+      }
       const same = byId.get(oldId);
       if (same && (replace || spec.matchById)) {
         claimed.add(oldId);
@@ -419,18 +464,17 @@ export class BundleImporter {
           planned.push({ ...item, newId: hit.id, existing: hit.row, fillOnly });
         } else if (!hit.row || replace) {
           // 取り込み先の行の使い回し（merge）ではなく、ファイルの中どうしで重なった行。
-          this.warnings.add(
-            `samekey:${model}`,
-            (n) =>
-              `${label}: 同じ値の行がファイル内に重なっていたため、${n} 件を先の行にまとめました（${model} / 例: ${this.rowName(
-                item.row,
-              )}）`,
-          );
+          this.warnSameKey(input, item.row);
+        } else if (spec.sameKeyNote && rowRef(spec, item.row) !== null) {
+          const note = spec.sameKeyNote.replace('{key}', (JSON.parse(key!) as unknown[]).join(' / '));
+          this.warnings.add(`existskey:${model}`, (n) => `${label}: ${note.replace('{n}', String(n))}`);
         }
         continue;
       }
       const newId = freeIds.has(item.oldId) ? item.oldId : randomUUID();
       map.set(item.oldId, newId);
+      const refSelf = byRef.get(rowRef(spec, item.row) ?? '');
+      if (refSelf) refSelf.newId = newId;
       // 同じ値の行がファイル内に 2 回出てきたら、2 回目は 1 回目に寄せる。
       if (key !== null) byKey.set(key, { id: newId });
       planned.push({ ...item, newId });
@@ -438,6 +482,69 @@ export class BundleImporter {
     }
 
     return { input, rows: planned, existing, saved: [] };
+  }
+
+  /** 読み込んだ行を整える。`ref` を列に移し、id が無ければ ref から仮の id を作る。 */
+  private prepareRow(input: ModelInput, raw: BundleRow): BundleRow {
+    const { spec, label } = input;
+    if (!spec.refField && !spec.normalizeRow) return raw;
+    const ref = rowRef(spec, raw);
+    let row = { ...raw };
+    if (spec.refField) {
+      if ('ref' in row || spec.refField in row) row[spec.refField] = ref;
+      delete row.ref;
+      if (!row.id && ref !== null) row.id = `ref:${ref}`;
+    }
+    row =
+      spec.normalizeRow?.(row, (key, text) =>
+        this.warnings.add(`value:${spec.model}.${key}`, (n) => `${label}: ${text.replace('{n}', String(n))}`),
+      ) ?? row;
+    return row;
+  }
+
+  /** ref ごとに、ファイルで最初の行と、取り込み先にある同じ ref の行を引けるようにする。 */
+  private async matchRefs(
+    { spec }: ModelInput,
+    rows: BundleRow[],
+    existing: BundleRow[],
+  ): Promise<Map<string, { first: BundleRow; newId?: string; existing?: BundleRow }>> {
+    const out = new Map<string, { first: BundleRow; newId?: string; existing?: BundleRow }>();
+    if (!spec.refField) return out;
+    for (const row of rows) {
+      const ref = rowRef(spec, row);
+      if (ref !== null && !out.has(ref)) out.set(ref, { first: row });
+    }
+    const hits = existing.filter((r) => out.has(String(r[spec.refField!] ?? '')));
+    // merge の既存行は突き合わせに使う列しか読んでいないので、更新する行だけ全部の列を読む。
+    let full = hits;
+    if (this.deps.mode === 'merge') {
+      full = [];
+      const select = this.deps.select(spec.model);
+      for (const part of chunks(hits, ID_CHUNK)) {
+        full.push(
+          ...((await this.table(spec.model).findMany({
+            where: { id: { in: part.map((r) => r.id) } },
+            ...(select ? { select } : {}),
+          })) as BundleRow[]),
+        );
+      }
+    }
+    for (const r of full) {
+      const hit = out.get(String(r[spec.refField]))!;
+      hit.newId ??= r.id as string;
+      hit.existing ??= r;
+    }
+    return out;
+  }
+
+  private warnSameKey({ spec, label }: ModelInput, row: BundleRow): void {
+    this.warnings.add(
+      `samekey:${spec.model}`,
+      (n) =>
+        `${label}: 同じ値の行がファイル内に重なっていたため、${n} 件を先の行にまとめました（${spec.model} / 例: ${this.rowName(
+          row,
+        )}）`,
+    );
   }
 
   private hasUniqueKey(spec: ModelSpec): boolean {
@@ -457,9 +564,10 @@ export class BundleImporter {
         ...(select ? { select } : {}),
       })) as BundleRow[];
     }
-    if (!this.hasUniqueKey(spec) && !spec.matchById) return [];
+    if (!this.hasUniqueKey(spec) && !spec.matchById && !spec.refField) return [];
     const select: Record<string, boolean> = { id: true };
     for (const f of spec.uniqueBy ?? []) select[f] = true;
+    if (spec.refField) select[spec.refField] = true;
     return (await this.table(spec.model).findMany({ where, select })) as BundleRow[];
   }
 
@@ -772,14 +880,17 @@ export class BundleImporter {
         continue;
       }
       plan.saved.push(u.plan);
-      if (!u.plan.fillOnly) this.counts[model]++;
-      else if (Object.keys(u.data).length > 0) {
+      if (u.plan.fillOnly) {
+        if (Object.keys(u.data).length === 0) continue;
         this.warnings.add(
           `filled:${model}`,
           () =>
             `${label}: すでにあるため、記入済みの項目は変えず、空いている項目だけを取り込みました`,
         );
-      }
+      } else if (this.deps.mode === 'merge') {
+        // merge の件数は「追加した行」なので、更新は別に数える。
+        this.updated[model] = (this.updated[model] ?? 0) + 1;
+      } else this.counts[model]++;
     }
 
     for (const part of chunks(creates, WRITE_CHUNK)) {

@@ -145,8 +145,17 @@ const PROJECT_ID_LOOKUPS: Record<string, ProjectIdLookup> = {
     null,
   meetings: async (p, id) =>
     (await p.meeting.findUnique({ where: { id }, select: { projectId: true } }))?.projectId ?? null,
+  inquiries: async (p, id) =>
+    (await p.inquiry.findUnique({ where: { id }, select: { projectId: true } }))?.projectId ?? null,
+  decisions: async (p, id) =>
+    (await p.decision.findUnique({ where: { id }, select: { projectId: true } }))?.projectId ?? null,
   systems: async (p, id) =>
     (await p.system.findUnique({ where: { id }, select: { projectId: true } }))?.projectId ?? null,
+  screens: async (p, id) =>
+    (await p.screen.findUnique({ where: { id }, select: { projectId: true } }))?.projectId ?? null,
+  'screen-images': async (p, id) =>
+    (await p.screenImage.findUnique({ where: { id }, select: { projectId: true } }))?.projectId ??
+    null,
   constraints: async (p, id) =>
     (await p.constraint.findUnique({ where: { id }, select: { projectId: true } }))?.projectId ??
     null,

@@ -295,6 +295,8 @@ import {
   MergeKnowledgeNodesUseCase,
   UpdateDocumentPositionUseCase,
   UpdateKnowledgeDocumentUseCase,
+  GetKnowledgeDocumentUseCase,
+  ListKnowledgeDocumentsUseCase,
   DeleteKnowledgeDocumentUseCase,
   UpdateKnowledgeRelationUseCase,
   DeleteKnowledgeRelationUseCase,
@@ -449,6 +451,12 @@ import {
   PageScreenshotController,
   PageScreenshotByIdController,
 } from './presentation/controllers/page-screenshot.controller';
+import {
+  ProjectScreenController,
+  ProjectScreenImageController,
+  ScreenByIdController,
+  ScreenImageByIdController,
+} from './presentation/controllers/screen.controller';
 import { CronController } from './presentation/controllers/cron.controller';
 import { CodeCatalogController } from './presentation/controllers/code-catalog.controller';
 import { DatabaseConnectionController } from './presentation/controllers/database-connection.controller';
@@ -502,6 +510,10 @@ import {
   MeetingOccurrenceController,
   MeetingOccurrenceByIdController,
 } from './presentation/controllers/meeting-occurrence.controller';
+import { InquiryController, InquiryByIdController } from './presentation/controllers/inquiry.controller';
+import { DecisionController, DecisionByIdController } from './presentation/controllers/decision.controller';
+import { InquiryService } from './infrastructure/services/inquiry.service';
+import { DecisionService } from './infrastructure/services/decision.service';
 import {
   DiagramElementController,
   DiagramElementByIdController,
@@ -526,6 +538,7 @@ import { LlmUsageRecorder } from './infrastructure/services/llm-usage-recorder.s
 import { AttachmentRegisterService } from './infrastructure/services/attachment-register.service';
 import { SyncService } from './infrastructure/services/sync.service';
 import { ScreenshotImportService } from './infrastructure/services/screenshot-import.service';
+import { ScreenService } from './infrastructure/services/screen.service';
 import { SyncSchedulerService } from './infrastructure/services/sync-scheduler.service';
 import { QStashService } from './infrastructure/services/qstash.service';
 import { JobService } from './infrastructure/services/job.service';
@@ -639,6 +652,10 @@ import { PromptService } from './infrastructure/prompts/prompt.service';
     GithubConnectionController,
     PageScreenshotController,
     PageScreenshotByIdController,
+    ProjectScreenController,
+    ProjectScreenImageController,
+    ScreenByIdController,
+    ScreenImageByIdController,
     CodeCatalogController,
     DatabaseConnectionController,
     AttachmentController,
@@ -658,6 +675,10 @@ import { PromptService } from './infrastructure/prompts/prompt.service';
     // 実会議（議事録）＝会議帯の1回分。議事録・決定・ネクストアクション。単発/例外会議は会議帯なしで作成可
     MeetingOccurrenceController,
     MeetingOccurrenceByIdController,
+    InquiryController,
+    InquiryByIdController,
+    DecisionController,
+    DecisionByIdController,
     // 図要素（FLOW/DFD/OBJECT_MAP 共通 movable canvas 要素）
     DiagramElementController,
     DiagramElementByIdController,
@@ -1195,6 +1216,8 @@ import { PromptService } from './infrastructure/prompts/prompt.service';
     MergeKnowledgeNodesUseCase,
     UpdateDocumentPositionUseCase,
     UpdateKnowledgeDocumentUseCase,
+    GetKnowledgeDocumentUseCase,
+    ListKnowledgeDocumentsUseCase,
     DeleteKnowledgeDocumentUseCase,
     UpdateKnowledgeRelationUseCase,
     DeleteKnowledgeRelationUseCase,
@@ -1215,6 +1238,8 @@ import { PromptService } from './infrastructure/prompts/prompt.service';
     IssueLiveblocksTokenUseCase,
     LiveblocksTokenService,
     ProjectBundleService,
+    InquiryService,
+    DecisionService,
     EntityJsonService,
     ClaudeService,
     IproBotGatewayService,
@@ -1229,6 +1254,7 @@ import { PromptService } from './infrastructure/prompts/prompt.service';
     AttachmentRegisterService,
     SyncService,
     ScreenshotImportService,
+    ScreenService,
     SyncSchedulerService,
     QStashService,
     JobService,

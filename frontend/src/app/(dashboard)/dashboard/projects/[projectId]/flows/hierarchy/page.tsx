@@ -362,7 +362,7 @@ function FlowHierarchyMap() {
       title="フロー階層マップの使い方"
       steps={[
         'カードはひとつの業務フローです。左から右へ depth（階層）が深くなり、親フロー → 子（詳細）フローを矢印で結びます。',
-        'フローのスイムレーン図でノードをダブルクリックすると、そのノードの詳細フロー（子）が作られ、ここに親子としてぶら下がります。',
+        'フローのスイムレーン図でノードを右クリックし「詳細フロー作成」を選ぶと、そのノードの詳細フロー（子）が作られ、ここに親子としてぶら下がります。',
         'カードにマウスを乗せると、その親子系統がハイライトされます。矢印ラベルは「どのノードから派生したか」を表します。',
         'カードをクリックすると、そのフローのスイムレーン図（編集画面）を開きます。',
         '右下のミニマップ・左下のコントロールで全体把握・ズーム・フィットができます。',
@@ -389,7 +389,7 @@ function FlowHierarchyMap() {
           </span>
         }
         description="業務フローの親子（ドリルダウン）関係を一望できます"
-        help="フローのノードをダブルクリックして作る「詳細フロー（子フロー）」が、親フローからぶら下がる親子ツリーとして可視化されます。ASIS（現状）／TOBE（あるべき姿）の系統を俯瞰し、目的のフローへすぐ移動できます。"
+        help="フローのノードの右クリックメニューで作る「詳細フロー（子フロー）」が、親フローからぶら下がる親子ツリーとして可視化されます。ASIS（現状）／TOBE（あるべき姿）の系統を俯瞰し、目的のフローへすぐ移動できます。"
         backHref={`/dashboard/projects/${projectId}/flows`}
         backLabel="業務フロー一覧に戻る"
         actions={howTo}
@@ -448,9 +448,9 @@ function FlowHierarchyMap() {
           <p className="leading-relaxed">
             まだ親子（ドリルダウン）関係がありません。フローのスイムレーン図で
             <span className="font-medium text-gray-800">
-              ノードをダブルクリック
+              ノードを右クリック
             </span>
-            すると、そのノードの<span className="font-medium text-gray-800">詳細フロー（子フロー）</span>
+            し「詳細フロー作成」を選ぶと、そのノードの<span className="font-medium text-gray-800">詳細フロー（子フロー）</span>
             が作成され、ここに親子としてつながって表示されます。
           </p>
         </div>
@@ -478,8 +478,8 @@ function EmptyState({
       <p className="text-base font-semibold text-gray-700">まだフローがありません</p>
       <p className="max-w-md text-sm leading-relaxed text-gray-500">
         まずは業務フローを作成しましょう。フローのスイムレーン図で
-        <span className="font-medium text-gray-700">ノードをダブルクリック</span>
-        すると、そのノードを掘り下げる<span className="font-medium text-gray-700">詳細フロー（子フロー）</span>
+        <span className="font-medium text-gray-700">ノードを右クリック</span>
+        し「詳細フロー作成」を選ぶと、そのノードを掘り下げる<span className="font-medium text-gray-700">詳細フロー（子フロー）</span>
         が作られ、ここに親子のドリルダウン関係として表示されます。
       </p>
       <Button

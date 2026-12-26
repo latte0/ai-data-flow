@@ -1,4 +1,5 @@
 import {
+  BookOpenText,
   Brain,
   DatabaseZap,
   FileStack,
@@ -43,6 +44,7 @@ export function buildKnowledgeNavigation(projectId: string): {
         { name: 'チャット履歴', href: `${base}/knowledge/chat-history`, icon: MessageSquareText },
         { name: 'リソース履歴', href: `${base}/knowledge/resource-history`, icon: LibraryBig },
         { name: 'フォルダ', href: `${base}/knowledge/folders`, icon: FolderTree },
+        { name: '文書を読む', href: `${base}/knowledge/documents`, icon: BookOpenText },
         { name: 'ナレッジ取り込み', href: `${base}/knowledge/ingestion`, icon: FileStack },
         { name: 'ナレッジグラフ', href: `${base}/knowledge/graph`, icon: Brain },
         {

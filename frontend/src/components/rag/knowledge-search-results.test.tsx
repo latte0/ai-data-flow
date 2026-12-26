@@ -37,6 +37,16 @@ describe('KnowledgeSearchResults', () => {
     expect(screen.getByText('要件')).toBeInTheDocument()
   })
 
+  it('文書の中で見つかった章へ、行番号つきのリンクを出す', () => {
+    const document: KnowledgeLibraryResultItem = {
+      ...items[0], itemType: 'KNOWLEDGE_DOCUMENT', itemId: 'd1', sourcePageUrl: '/knowledge/documents/d1',
+      matches: [{ line: 7, heading: '2. 出荷', snippet: '出荷票を貼る。' }, { line: 1, heading: null, snippet: '出荷の前に' }],
+    }
+    render(<KnowledgeSearchResults items={[document]} sourceFilter="ALL" onSourceFilterChange={() => undefined} folderNames={{}} />)
+    expect(screen.getByRole('link', { name: /2\. 出荷/ })).toHaveAttribute('href', '/knowledge/documents/d1#L7')
+    expect(screen.getByRole('link', { name: /文書のはじめ/ })).toHaveAttribute('href', '/knowledge/documents/d1#L1')
+  })
+
   it('keeps results visible with partial warnings', () => {
     render(<KnowledgeSearchResults items={items} sourceFilter="ALL" onSourceFilterChange={() => undefined} folderNames={{}} warnings={[{ source: 'CHAT', message: '一時停止' }]} />)
     expect(screen.getByRole('status')).toHaveTextContent('一部の検索元を取得できませんでした')

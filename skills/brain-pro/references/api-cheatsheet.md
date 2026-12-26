@@ -1,6 +1,6 @@
 # Brain Pro REST API 早見表（タグ別）
 
-`GET /api/docs-json`（OpenAPI 3, **512操作 / 346パス**）の全ルートをタグ別にまとめたもの。
+`GET /api/docs-json`（OpenAPI 3, **524操作 / 353パス**）の全ルートをタグ別にまとめたもの。
 機械で読むなら `/api/docs-json`、画面で見るなら `/api/docs`。食い違うときは `/api/docs-json` が正しい。
 長いので、タグの見出しかパスの一部で検索して、必要な所だけ読む。
 
@@ -251,6 +251,18 @@
 - POST /api/projects/{projectId}/page-screenshots/link  — 画像URL / Figma リンクをページに追加 body:{*source=IMAGE_URL|FIGMA, *slug, *linkUrl, caption}
 - POST /api/projects/{projectId}/page-screenshots/upload  — 画像を直接アップロードしてページに追加
 
+### 画面一覧 (10)
+- GET /api/projects/{projectId}/screens  — 画面の一覧（仕様と画像を含む）
+- POST /api/projects/{projectId}/screens  — 画面を追加（code を省くと次の番号） body:{code, *name, path|null, purpose|null, status=PLANNED|DESIGNED|BUILT, roleNames:[string], items:[{*name, type, required:boolean, description}], actions:[{*name, description}], rules:[string], openQuestions:[string], requirementCodes:[string], flowNames:[string], tableNames:[string], externalRef|null, source:{title, date, place}|null, confidence=CONFIRMED|HYPOTHESIS|UNCONFIRMED|null, order:number}
+- GET /api/projects/{projectId}/screens/link-options  — 画面から名前で結べるロール・要求・業務フロー・表
+- GET /api/screens/{id}  — 画面1件
+- PATCH /api/screens/{id}  — 画面を更新（送った項目だけ。配列は全置換） body:{追加と同じ}
+- DELETE /api/screens/{id}  — 画面を削除（画像も消える）
+- POST /api/projects/{projectId}/screen-images  — 画像を1枚登録（multipart: file, screenId, caption。4MB まで）
+- GET /api/screen-images/{id}/file  — 画像の中身
+- PATCH /api/screen-images/{id}  — 画像の説明・並び順・入れる画面を更新 body:{caption|null, order:number, screenId}
+- DELETE /api/screen-images/{id}  — 画像を削除
+
 ### エンティティJSON I/O (11)
 （本文は各エンティティの JSON そのもの。GET で得た形をそのまま使う）
 - GET /api/business-flows/{flowId}/dfd/json  — 第2レベルDFDを DfdBundle で取得（get-or-create）
@@ -432,6 +444,21 @@
 - GET /api/projects/{projectId}/meeting-occurrences  — 実会議（議事録）一覧・検索。会議帯ID / キーワード q / 開催日 from,to で絞り込み ?meetingId&q&from&to
 - POST /api/projects/{projectId}/meeting-occurrences  — 実会議（議事録）を作成。meetingId 省略で単発/例外会議 body:{title, meetingId, heldAt, attendees, agenda, minutes, decisions, nextActions, source, sourceRef}
 
+### 確認事項・ご意見 (5)
+- GET /api/projects/{projectId}/inquiries  — 一覧。複数指定はカンマ区切り ?kind&status&priority&department&person&overdue&q
+- POST /api/projects/{projectId}/inquiries  — 作成 body:{*title, kind:"QUESTION"|"DOCUMENT_REQUEST"|"DECISION_REQUEST"|"FEEDBACK", body|null, reason|null, assumption|null, category|null, department|null, person|null, stakeholderId|null, priority:"HIGH"|"MEDIUM"|"LOW", dueDate|null, status:"DRAFT"|"WAITING"|"ANSWERED"|"IN_PROGRESS"|"PARTIAL"|"DONE"|"DECLINED"|"NOT_NEEDED", answer|null, answeredAt|null, response|null, declineReason|null, meetingOccurrenceId|null, requirementCodes:[string], screenCodes:[string], externalRef|null, source:{title,date,place}|null, confidence:"CONFIRMED"|"HYPOTHESIS"|"UNCONFIRMED"|null, order:number}
+- GET /api/inquiries/{id}  — 1件
+- PATCH /api/inquiries/{id}  — 更新（送った項目だけ。未送付・回答待ちに answer を書くと「回答あり」になり回答日が入る）
+- DELETE /api/inquiries/{id}  — 削除（決定の記録は残る）
+
+### 決定の記録 (6)
+- GET /api/projects/{projectId}/decisions  — 一覧（新しく決まった順） ?status&q
+- POST /api/projects/{projectId}/decisions  — 作成 body:{*title（inquiryId があれば省略可）, detail|null, reason|null, rejected|null, decidedBy|null, decidedAt|null, meetingOccurrenceId|null, status:"ACTIVE"|"SUPERSEDED"|"TENTATIVE", supersedesId|null（前の決定。前の方は自動で SUPERSEDED）, inquiryId|null（回答から作る）, requirementCodes:[string], screenCodes:[string], externalRef|null, source|null, confidence|null, order:number}
+- POST /api/projects/{projectId}/decisions/bulk  — まとめて作成（1件でもだめなら全部やめる） body:{*items:[作成と同じ項目]}
+- GET /api/decisions/{id}  — 1件（前の決定 supersedes・次の決定 supersededBy つき）
+- PATCH /api/decisions/{id}  — 更新（送った項目だけ）
+- DELETE /api/decisions/{id}  — 削除（最新の決定を消すと、前の決定が「有効」に戻る）
+
 ### ミーティングドキュメント (7)
 - GET /api/meeting-documents/{id}  — 1件取得（取得済みの本文は fetchedContent）
 - PATCH /api/meeting-documents/{id}  — ドキュメント更新（title/googleDocUrl/meetingId/order） body:{title, googleDocUrl|null, meetingId, order:number}
@@ -571,9 +598,11 @@
 - POST /api/projects/{projectId}/rag/settings/reset  — RAG設定を既定値の新しい版として復元（非推奨: projects/:projectId/prompts/rag へ移行）
 - GET /api/projects/{projectId}/rag/status  — RAG索引の生成状態・鮮度を取得 ?*featureType=BUSINESS_FLOW|REQUIREMENT|ISSUE_TREE|TASK|STAKEHOLDER|RISK|KPI|SYSTEM|DATA_CATALOG|MEETING&targetId
 
-### ナレッジグラフ (14)
+### ナレッジグラフ (16)
 - POST /api/knowledge-document-pages/{id}/retry  — 失敗したページ／スライドだけを再実行
-- PATCH /api/knowledge-documents/{id}  — ナレッジ文書更新（title / summary） body:{title, summary|null}
+- GET /api/projects/{projectId}/knowledge/documents  — ナレッジ文書の一覧（全文は含まない。hasContent で有無が分かる）
+- GET /api/knowledge-documents/{id}  — ナレッジ文書1件（全文 contentText と contentHash を含む）
+- PATCH /api/knowledge-documents/{id}  — ナレッジ文書更新（送った項目だけ。contentText を直すときは、読んだときの contentHash を baseContentHash に入れると、先に直されていた場合に 409 になる） body:{title, summary|null, contentText|null, baseContentHash, docDate|null, version|null, isLatest:boolean|null, externalRef|null, source:{title, date, place}|null, confidence=CONFIRMED|HYPOTHESIS|UNCONFIRMED|null}
 - DELETE /api/knowledge-documents/{id}  — ナレッジ文書削除（mentions も削除・mentionCount 再計算）
 - POST /api/knowledge-documents/{id}/extract  — オンデマンドで添付文書を Claude 抽出し、実体をナレッジグラフへマージ
 - GET /api/knowledge-documents/{id}/pages  — 文書のページ／スライド抽出結果をページ順で取得

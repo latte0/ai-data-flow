@@ -9,13 +9,16 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
-import { Loader2, Plus, Trash2, X, Save, FileText, Search } from 'lucide-react';
+import { CheckCheck, ListTodo, Loader2, Plus, Trash2, X, Save, FileText, Search } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { GoogleShareGuide } from '@/components/google/GoogleShareGuide';
 import { HowToPanel } from '@/components/ui/how-to-panel';
 import { EditGate } from '@/components/edit-gate';
 import { Card, CardContent } from '@/components/ui/card';
+import { useReadOnly } from '@/components/read-only-context';
+import { MeetingLinesDialog } from '@/components/decisions/meeting-lines-dialog';
 import { toDateTimeLocal } from '@/lib/local-date';
+import { splitLines } from '@/lib/meeting-lines';
 import { listMeetings, type Meeting } from '@/lib/stakeholders';
 import {
   type MeetingOccurrence,
@@ -89,6 +92,8 @@ export default function MeetingOccurrencesPage() {
   const [draft, setDraft] = useState<Draft>(occToDraft(null));
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  // 決定事項・ネクストアクションを、決定の記録・タスクに変える画面
+  const [converting, setConverting] = useState<'decision' | 'task' | null>(null);
 
   // 会議帯（選択肢）は一度だけ取得。失敗しても一覧は壊さない。
   useEffect(() => {
@@ -209,7 +214,8 @@ export default function MeetingOccurrencesPage() {
               '「実会議を追加」から開催回を作成します。',
               '会議帯を選ぶと定例などに紐づきます。単発／例外会議は会議帯を未選択のままにします。',
               '議事録本文・決定事項・ネクストアクションを記録できます。',
-              'ネクストアクションは ipro-agent がタスクへ変換して自動追加します。',
+              '決定事項の「決定の記録にする」で、1 行ずつ選んで決定の記録に残せます。',
+              'ネクストアクションの「タスクにする」で、1 行ずつ選んでタスクに足せます。ipro-agent を使っているときは自動でもタスクになります。',
             ]}
           />
         }
@@ -462,6 +468,10 @@ export default function MeetingOccurrencesPage() {
                     rows={3}
                     className="w-full resize-y rounded-md border border-gray-300 px-2.5 py-1.5 text-sm focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                   />
+                  <ConvertButton text={draft.decisions} saved={!!editId} onClick={() => setConverting('decision')}>
+                    <CheckCheck className="h-3.5 w-3.5" />
+                    決定の記録にする
+                  </ConvertButton>
                 </Field>
                 <Field label="ネクストアクション（タスク化の元）">
                   <textarea
@@ -471,6 +481,10 @@ export default function MeetingOccurrencesPage() {
                     placeholder="担当・期限つきで箇条書き"
                     className="w-full resize-y rounded-md border border-gray-300 px-2.5 py-1.5 text-sm focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                   />
+                  <ConvertButton text={draft.nextActions} saved={!!editId} onClick={() => setConverting('task')}>
+                    <ListTodo className="h-3.5 w-3.5" />
+                    タスクにする
+                  </ConvertButton>
                 </Field>
 
                 {modalError && <p className="text-xs text-rose-600">{modalError}</p>}
@@ -493,8 +507,34 @@ export default function MeetingOccurrencesPage() {
             </div>
           </div>
         )}
+        {converting && editId && (
+          <MeetingLinesDialog
+            mode={converting}
+            projectId={projectId}
+            meeting={{ id: editId, title: draft.title, heldAt: draft.heldAt || null }}
+            text={converting === 'decision' ? draft.decisions : draft.nextActions}
+            onClose={() => setConverting(null)}
+          />
+        )}
       </EditGate>
     </div>
+  );
+}
+
+/** 書いてある文を 1 行ずつ変えるボタン。会議と結ぶため、保存した会議だけで使える。 */
+function ConvertButton({ text, saved, onClick, children }: { text: string; saved: boolean; onClick: () => void; children: React.ReactNode }) {
+  const { canEdit } = useReadOnly();
+  if (!canEdit || splitLines(text).length === 0) return null;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={!saved}
+      title={saved ? undefined : '会議を保存すると使えます'}
+      className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:underline disabled:text-gray-400 disabled:no-underline"
+    >
+      {children}
+    </button>
   );
 }
 

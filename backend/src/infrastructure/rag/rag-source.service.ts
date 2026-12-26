@@ -384,16 +384,38 @@ export class RagSourceService {
   }
 
   private async systems(projectId: string) {
-    const rows: any[] = await this.prisma.system.findMany({
-      where: { projectId }, orderBy: [{ order: 'asc' }, { name: 'asc' }],
-      include: { subProject: { select: { name: true } }, roles: { select: { name: true, type: true, responsibility: true } } },
-    } as any);
+    const [rows, screens]: [any[], any[]] = await Promise.all([
+      this.prisma.system.findMany({
+        where: { projectId }, orderBy: [{ order: 'asc' }, { name: 'asc' }],
+        include: { subProject: { select: { name: true } }, roles: { select: { name: true, type: true, responsibility: true } } },
+      } as any),
+      this.prisma.screen.findMany({ where: { projectId }, orderBy: [{ order: 'asc' }, { code: 'asc' }] }),
+    ]);
     const url = `${this.base(projectId)}/systems`;
     const facts = (row: any) => ({
       name: row.name, kind: row.kind, description: row.description,
       subProject: row.subProject?.name, roles: row.roles, updatedAt: row.updatedAt,
     });
-    return this.collection(rows, url, 'システム全体', facts, (row) => row.name);
+    const collection = this.collection(rows, url, 'システム全体', facts, (row) => row.name);
+    if (screens.length === 0) return collection;
+    // 画面仕様もシステムの一部として索引に入れる。全体の要約には画面の一覧だけを足す。
+    const screenItems = screens.map((row) =>
+      item(`screen:${row.id}`, `${this.base(projectId)}/screens/${row.id}`, `${row.code} ${row.name}`, {
+        kind: 'SCREEN', code: row.code, name: row.name, path: row.path, purpose: row.purpose,
+        status: row.status, roles: row.roleNames, items: row.items, actions: row.actions,
+        rules: row.rules, openQuestions: row.openQuestions, requirements: row.requirementCodes,
+        flows: row.flowNames, tables: row.tableNames, source: row.source, confidence: row.confidence,
+        updatedAt: row.updatedAt,
+      }),
+    );
+    return {
+      ...collection,
+      overviewFacts: {
+        ...collection.overviewFacts,
+        screens: screens.map((row) => ({ code: row.code, name: row.name, purpose: row.purpose, status: row.status })),
+      },
+      components: [...collection.components, ...screenItems],
+    };
   }
 
   private async dataCatalog(projectId: string) {

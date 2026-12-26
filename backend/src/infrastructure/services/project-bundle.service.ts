@@ -14,12 +14,26 @@ import {
   ModelSpec,
   PROJECT_REF,
   delegateOf,
+  rowRef,
+  toExportRow,
 } from './project-bundle-import';
 import {
   CHARTER_DETAILS_JSON_SCHEMA,
   fillEmptyCharterDetails,
   normalizeCharterDetails,
 } from '../../domain';
+import {
+  KNOWLEDGE_DOCUMENT_RECORD,
+  RECORD_DEPENDENTS,
+  SCREEN_RECORD,
+} from './project-bundle-records';
+import {
+  DECISION_RECORD,
+  INQUIRY_RECORD,
+  addLinkNames,
+  linkRecordsByName,
+  settleDecisions,
+} from './project-bundle-inquiries';
 
 /**
  * プロジェクト全体 export/import（独自 JSON バンドル）。
@@ -62,6 +76,8 @@ export interface ImportResult {
   mode: ImportMode;
   /** モデルごとの件数（replace=ファイルの内容を反映した行 / merge=追加した行）。確定した分だけ数える。 */
   counts: Record<string, number>;
+  /** merge で、取り込み元の番号（ref）が同じため更新した行の件数。無ければ付かない */
+  updated?: Record<string, number>;
   /** 飛ばした行・外れた紐づけ・持ち込めなかった内容の説明（日本語・最大50件） */
   warnings: string[];
 }
@@ -106,6 +122,7 @@ export interface SectionImportResult {
   section: string;
   mode: ImportMode;
   counts: Record<string, number>;
+  updated?: Record<string, number>;
   warnings: string[];
 }
 
@@ -777,6 +794,7 @@ export const SECTIONS: SectionSpec[] = [
         // optional FK として新規作成時は null へ落とす（@unique 衝突も回避）。
         // 既存の文書を更新するときは、取り込み元との紐づけを残す。
         fks: [{ field: 'ingestionFileId', required: false, keepOnUpdate: true }],
+        ...KNOWLEDGE_DOCUMENT_RECORD,
       },
       {
         model: 'knowledgeNode',
@@ -970,6 +988,9 @@ export const SECTIONS: SectionSpec[] = [
       },
     ],
   },
+  { key: 'screens', label: '画面一覧', models: [SCREEN_RECORD] },
+  { key: 'inquiries', label: '確認事項・ご意見', models: [INQUIRY_RECORD] },
+  { key: 'decisions', label: '決定の記録', models: [DECISION_RECORD] },
 ];
 
 /** SECTIONS に含めないプロジェクト配下のモデルと、その理由。 */
@@ -996,6 +1017,7 @@ export const EXCLUDED_PROJECT_MODELS: Record<string, string> = {
   knowledgeFolder: 'RAG・チャットなど対象外のデータも指すため',
   knowledgeFolderItem: 'RAG・チャットなど対象外のデータも指すため',
   pageScreenshot: '画像本体が別の保存先にある（GitHub 連携から取り込み直せる）',
+  screenImage: '画像本体が別の保存先にある（画面一覧でまとめて登録し直せる）',
   flowSnapshot: '編集履歴',
   dailyDigest: '自動生成',
   ragDocument: '自動生成の索引',
@@ -1094,6 +1116,9 @@ const FK_TARGET_MODEL: Record<string, string> = {
   sponsorStakeholderId: 'stakeholder',
   meetingId: 'meeting',
   reviewMeetingId: 'meeting',
+  meetingOccurrenceId: 'meetingOccurrence',
+  inquiryId: 'inquiry',
+  supersedesId: '__self__',
   categoryId: 'riskCategory',
   riskId: 'risk',
   // フェーズ / 要件 / イシュー / ギャップ / TOBE / KPI
@@ -1238,10 +1263,21 @@ export class ProjectBundleService {
   ): Promise<Record<string, Array<Record<string, unknown>>>> {
     const byModel: Record<string, Array<Record<string, unknown>>> = {};
     for (const m of section.models) {
-      byModel[m.model] = await this.readModelRows(m.model, projectId);
+      const rows = await this.readModelRows(m.model, projectId);
+      byModel[m.model] = m.refField || m.exportRow ? rows.map((r) => toExportRow(m, r)) : rows;
     }
     if (byModel.imageBoard) this.trimImageBoards(byModel.imageBoard, warnings);
+    if (byModel.screen?.length) await this.warnScreenImages(projectId, warnings);
+    await addLinkNames(this.prisma, projectId, byModel);
     return byModel;
+  }
+
+  private async warnScreenImages(projectId: string, warnings: string[]): Promise<void> {
+    const count = await this.prisma.screenImage.count({ where: { projectId } });
+    if (count === 0) return;
+    warnings.push(
+      `画面一覧: 画面の画像 ${count} 枚は含められませんでした。取り込んだ先で「画像をまとめて登録」から入れてください`,
+    );
   }
 
   /**
@@ -1451,8 +1487,8 @@ export class ProjectBundleService {
       await this.warnUntouchedSections(targetProjectId, entities, warnings);
     }
 
-    const counts = await this.runImport(targetProjectId, mode, inputs, warnings);
-    return { projectId: targetProjectId, mode, counts, warnings: warnings.list() };
+    const result = await this.runImport(targetProjectId, mode, inputs, warnings);
+    return { projectId: targetProjectId, mode, ...result, warnings: warnings.list() };
   }
 
   /**
@@ -1476,7 +1512,8 @@ export class ProjectBundleService {
         | string
         | null;
       const list = model ? byModel.get(model) : undefined;
-      if (list && row.id) {
+      const spec = section.models.find((m) => m.model === model);
+      if (list && spec && (row.id || rowRef(spec, row) !== null)) {
         list.push(row);
         continue;
       }
@@ -1532,23 +1569,33 @@ export class ProjectBundleService {
     mode: ImportMode,
     inputs: ModelInput[],
     warnings: ImportWarnings,
-  ): Promise<Record<string, number>> {
+  ): Promise<{ counts: Record<string, number>; updated?: Record<string, number> }> {
     const inFile = new Set(inputs.map((i) => i.spec.model));
     return this.prisma.$transaction(
-      (tx) =>
-        new BundleImporter(
+      async (tx) => {
+        const importer = new BundleImporter(
           tx,
           {
             projectId,
             mode,
             where: (model) => this.exportWhere(model, projectId),
             fkTarget: (model, field) => this.fkTargetModel(model, field),
-            dependents: (model) => this.dependentsOutside(model, inFile),
+            dependents: (model) => [
+              ...this.dependentsOutside(model, inFile),
+              ...(RECORD_DEPENDENTS[model] ?? []),
+            ],
             select: (model) => this.selectFor(model),
             attachmentSpec: ATTACHMENT_SPEC,
           },
           warnings,
-        ).run(inputs),
+        );
+        const counts = await importer.run(
+          await linkRecordsByName(tx, projectId, mode, inputs, warnings),
+        );
+        if (inFile.has('decision')) await settleDecisions(tx, projectId, warnings);
+        const { updated } = importer;
+        return Object.keys(updated).length > 0 ? { counts, updated } : { counts };
+      },
       { timeout: 120_000, maxWait: 20_000 },
     );
   }
@@ -1593,7 +1640,10 @@ export class ProjectBundleService {
       // multi-model section では __model を必須にし、許可値を enum で示す。
       // これにより、AI が生成したバンドルで __model 欠落行が「全モデルとして二重 create」される
       // 事故をスキーマレベルで防ぐ（import 側も欠落行を skip する）。
-      const itemRequired = multiModel ? ['id', '__model'] : ['id'];
+      // ref（取り込み元の番号）を持つモデルは id を省ける。
+      const refModels = section.models.filter((mm) => mm.refField);
+      const idRule = idRequirement(refModels.length > 0);
+      const itemRequired = [...(idRule.required ?? []), ...(multiModel ? ['__model'] : [])];
       const modelDescription = multiModel
         ? `REQUIRED Prisma model discriminator. This section contains multiple models, so every row MUST set "__model" to exactly one of: ${modelNames.join(
             ', ',
@@ -1622,8 +1672,10 @@ export class ProjectBundleService {
               description: modelDescription,
             },
             ...Object.assign({}, ...section.models.map(jsonColumnSchemas)),
+            ...Object.assign({}, ...refModels.map((mm) => mm.rowSchema)),
           },
-          required: itemRequired,
+          ...idRule,
+          ...(itemRequired.length > 0 ? { required: itemRequired } : {}),
           additionalProperties: true,
         },
       };
@@ -1634,7 +1686,7 @@ export class ProjectBundleService {
       $id: 'https://iplot.local/schemas/project-bundle.json',
       title: 'IPLoT Project Bundle',
       description:
-        'Self-contained export/import bundle of a single IPLoT project. Secrets (API keys, encrypted tokens/connection strings), audit logs, flow snapshots, page screenshots, share links and attachment binaries are excluded. On import, foreign keys are remapped old->new in dependency order.',
+        'Self-contained export/import bundle of a single IPLoT project. Secrets (API keys, encrypted tokens/connection strings), audit logs, flow snapshots, page screenshots, screen images, share links and attachment binaries are excluded. On import, foreign keys are remapped old->new in dependency order.',
       type: 'object',
       required: ['formatVersion', 'project', 'entities'],
       additionalProperties: false,
@@ -1778,8 +1830,8 @@ export class ProjectBundleService {
       );
     }
 
-    const counts = await this.runImport(projectId, mode, inputs, warnings);
-    return { projectId, section: key, mode, counts, warnings: warnings.list() };
+    const result = await this.runImport(projectId, mode, inputs, warnings);
+    return { projectId, section: key, mode, ...result, warnings: warnings.list() };
   }
 
   /** FK 列の参照先モデル名を返す（モデル別 override を優先、無ければ field 規約）。 */
@@ -1912,8 +1964,9 @@ export class ProjectBundleService {
                 'Original source DB id. mode=replace updates the row with the same id in place; otherwise a fresh uuid is assigned. Cross-section FKs are resolved against existing ids in the target project.',
             },
             ...jsonColumnSchemas(m),
+            ...m.rowSchema,
           },
-          required: ['id'],
+          ...idRequirement(!!m.refField),
           additionalProperties: true,
         },
       };
@@ -1949,6 +2002,13 @@ export class ProjectBundleService {
 const ATTACHMENT_SPEC = SECTIONS.flatMap((s) => s.models).find(
   (m) => m.model === 'attachment',
 );
+
+/** 行に id が要るか。ref を持てる行は、どちらか一方でよい。 */
+function idRequirement(hasRef: boolean): { required?: string[]; anyOf?: unknown[] } {
+  return hasRef
+    ? { anyOf: [{ required: ['id'] }, { required: ['ref'] }] }
+    : { required: ['id'] };
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);

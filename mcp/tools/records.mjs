@@ -64,6 +64,8 @@ export const RECORD_TYPES = {
     delete: 'DELETE /business-flows/:parentId/nodes/:id/child-flow',
   },
   page_screenshot: resource('画面のスクリーンショット', 'page-screenshots', EDIT),
+  screen: resource('画面一覧の画面（目的・項目・操作・決まりごとなどの仕様）', 'screens'),
+  screen_image: resource('画面一覧の画像（登録は画面から）', 'screen-images', EDIT),
 
   // DFD・関係性マップ・図
   dfd_node: resource('DFDのノード', 'dfd-nodes', EDIT),
@@ -114,6 +116,8 @@ export const RECORD_TYPES = {
   interest_row: resource('関心ごとマトリクスの行', 'interest-rows', LIST_CREATE_EDIT),
   meeting: resource('会議体', 'meetings', EDIT),
   meeting_occurrence: resource('実会議（議事録）', 'meeting-occurrences', ['get', ...EDIT]),
+  inquiry: resource('確認事項・ご意見', 'inquiries', ['get', 'create', ...EDIT]),
+  decision: resource('決定の記録', 'decisions', ['get', 'create', ...EDIT]),
   report_calendar: resource('報告カレンダー', 'report-calendars', LIST_CREATE_EDIT),
   daily_digest: resource('日次ダイジェスト', 'daily-digests', EDIT),
   kpi: resource('KPI', 'kpis', ['delete']),
@@ -152,7 +156,10 @@ export const RECORD_TYPES = {
   // ナレッジ
   knowledge_node: resource('ナレッジノード', 'knowledge-nodes', ['get', ...EDIT]),
   knowledge_relation: resource('ナレッジの関係', 'knowledge-relations', EDIT),
-  knowledge_document: resource('ナレッジ文書', 'knowledge-documents', EDIT),
+  knowledge_document: {
+    ...resource('ナレッジ文書（全文は get の contentText）', 'knowledge-documents', ['get', ...EDIT]),
+    list: 'GET /projects/:projectId/knowledge/documents',
+  },
   knowledge_document_page: {
     label: 'ナレッジ文書のページ',
     parent: 'ナレッジ文書ID',

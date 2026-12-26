@@ -275,6 +275,9 @@ importers:
       '@tiptap/suggestion':
         specifier: ^2.27.2
         version: 2.27.2(@tiptap/core@2.27.2(@tiptap/pm@2.27.2))(@tiptap/pm@2.27.2)
+      '@types/markdown-it':
+        specifier: ^14.1.2
+        version: 14.1.2
       '@types/node':
         specifier: ^20.10.0
         version: 20.19.27
@@ -305,12 +308,18 @@ importers:
       clsx:
         specifier: ^2.1.0
         version: 2.1.1
+      fflate:
+        specifier: ^0.8.3
+        version: 0.8.3
       html-to-image:
         specifier: ^1.11.13
         version: 1.11.13
       lucide-react:
         specifier: ^0.309.0
         version: 0.309.0(react@18.3.1)
+      markdown-it:
+        specifier: ^14.2.0
+        version: 14.2.0
       mermaid:
         specifier: ^11.12.2
         version: 11.12.2

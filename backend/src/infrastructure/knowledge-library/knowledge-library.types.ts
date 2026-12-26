@@ -3,6 +3,7 @@ import {
   RagFeatureType,
   RagScopeLevel,
 } from '@prisma/client';
+import type { SectionMatch } from '../../domain';
 
 export interface KnowledgeLibrarySourceFile {
   label: string;
@@ -21,6 +22,8 @@ export interface KnowledgeLibraryResultItem {
   sourceFiles: KnowledgeLibrarySourceFile[];
   folderIds: string[];
   score: number;
+  /** 検索語が見つかった章（文書の全文を検索したときだけ） */
+  matches?: SectionMatch[];
 }
 
 export interface KnowledgeLibrarySearchInput {

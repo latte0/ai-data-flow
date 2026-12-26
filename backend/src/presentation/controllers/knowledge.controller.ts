@@ -22,7 +22,7 @@ import {
   ApiProperty,
   ApiPropertyOptional,
 } from '@nestjs/swagger';
-import { IsString, IsOptional, IsNumber, IsIn } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsIn, IsBoolean, IsObject } from 'class-validator';
 import {
   GetKnowledgeGraphUseCase,
   GetKnowledgeNodeUseCase,
@@ -32,6 +32,8 @@ import {
   MergeKnowledgeNodesUseCase,
   UpdateDocumentPositionUseCase,
   UpdateKnowledgeDocumentUseCase,
+  GetKnowledgeDocumentUseCase,
+  ListKnowledgeDocumentsUseCase,
   DeleteKnowledgeDocumentUseCase,
   UpdateKnowledgeRelationUseCase,
   DeleteKnowledgeRelationUseCase,
@@ -39,6 +41,9 @@ import {
   KnowledgeNodeDetailOutput,
   KnowledgeNodeOutput,
   KnowledgeDocumentOutput,
+  KnowledgeDocumentContentOutput,
+  KnowledgeDocumentDetailOutput,
+  KnowledgeDocumentListItem,
   KnowledgeEdgeOutput,
   KnowledgeSearchOutput,
 } from '../../application';
@@ -52,7 +57,7 @@ import { PrismaService } from '../../infrastructure/persistence/prisma/prisma.se
 import { ProjectAccessService } from '../../infrastructure/services/project-access.service';
 import { KnowledgeDocumentExtractService } from '../../infrastructure/knowledge/knowledge-document-extract.service';
 import { JobService } from '../../infrastructure/services/job.service';
-import { EntityNotFoundError } from '../../domain';
+import { CONFIDENCES, EntityNotFoundError } from '../../domain';
 
 // ========== DTOs ==========
 
@@ -121,6 +126,48 @@ class UpdateKnowledgeDocumentDto {
   @IsOptional()
   @IsString()
   summary?: string | null;
+
+  @ApiPropertyOptional({ description: '全文（Markdown）', nullable: true })
+  @IsOptional()
+  @IsString()
+  contentText?: string | null;
+
+  @ApiPropertyOptional({
+    description: '直し始めたときの contentHash。違っていたら 409（ほかの人の変更を上書きしない）',
+  })
+  @IsOptional()
+  @IsString()
+  baseContentHash?: string;
+
+  @ApiPropertyOptional({ description: '資料の日付（YYYY-MM-DD）', nullable: true })
+  @IsOptional()
+  @IsString()
+  docDate?: string | null;
+
+  @ApiPropertyOptional({ description: '版（例: 第3版）', nullable: true })
+  @IsOptional()
+  @IsString()
+  version?: string | null;
+
+  @ApiPropertyOptional({ description: 'true=最新 / false=旧版 / null=未設定', nullable: true })
+  @IsOptional()
+  @IsBoolean()
+  isLatest?: boolean | null;
+
+  @ApiPropertyOptional({ description: '取り込み元の番号（案件の中で重ねられない）', nullable: true })
+  @IsOptional()
+  @IsString()
+  externalRef?: string | null;
+
+  @ApiPropertyOptional({ description: '出どころ { title, date, place }', nullable: true, type: Object })
+  @IsOptional()
+  @IsObject()
+  source?: Record<string, unknown> | null;
+
+  @ApiPropertyOptional({ description: '確認済み / 仮説 / 要確認', enum: CONFIDENCES, nullable: true })
+  @IsOptional()
+  @IsIn(CONFIDENCES as unknown as string[])
+  confidence?: string | null;
 }
 
 class UpdateKnowledgeRelationDto {
@@ -144,7 +191,18 @@ export class KnowledgeProjectController {
   constructor(
     private readonly getKnowledgeGraphUseCase: GetKnowledgeGraphUseCase,
     private readonly searchKnowledgeUseCase: SearchKnowledgeUseCase,
+    private readonly listKnowledgeDocumentsUseCase: ListKnowledgeDocumentsUseCase,
   ) {}
+
+  @Get('documents')
+  @ApiOperation({ summary: 'ナレッジ文書の一覧（全文は含まない。hasContent で有無が分かる）' })
+  @ApiParam({ name: 'projectId', description: 'プロジェクトID' })
+  async documents(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('projectId') projectId: string,
+  ): Promise<KnowledgeDocumentListItem[]> {
+    return this.listKnowledgeDocumentsUseCase.execute({ principal: user, projectId });
+  }
 
   @Get('graph')
   @ApiOperation({ summary: 'ナレッジグラフ取得（nodes + edges + documents）' })
@@ -288,7 +346,19 @@ export class KnowledgeDocumentController {
     private readonly prisma: PrismaService,
     private readonly projectAccess: ProjectAccessService,
     private readonly extractService: KnowledgeDocumentExtractService,
+    private readonly getKnowledgeDocumentUseCase: GetKnowledgeDocumentUseCase,
   ) {}
+
+  @Get(':id')
+  @ApiOperation({ summary: 'ナレッジ文書 1 件（全文つき）' })
+  @ApiParam({ name: 'id', description: '文書ID' })
+  @ApiResponse({ status: 404, description: '文書が見つかりません' })
+  async detail(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('id') id: string,
+  ): Promise<KnowledgeDocumentContentOutput> {
+    return this.getKnowledgeDocumentUseCase.execute({ principal: user, id });
+  }
 
   @Get(':id/pages')
   @ApiOperation({ summary: '文書のページ／スライド抽出結果をページ順で取得' })
@@ -359,21 +429,16 @@ export class KnowledgeDocumentController {
   }
 
   @Patch(':id')
-  @ApiOperation({ summary: 'ナレッジ文書更新（title / summary）' })
+  @ApiOperation({ summary: 'ナレッジ文書更新（題名・要約・全文・資料の情報。送った項目だけ）' })
   @ApiParam({ name: 'id', description: '文書ID' })
   @ApiResponse({ status: 404, description: '文書が見つかりません' })
+  @ApiResponse({ status: 409, description: 'ほかの人が先に全文を直した / 番号が重なっている' })
   async update(
     @CurrentUser() user: CurrentUserPayload,
     @Param('id') id: string,
     @Body() dto: UpdateKnowledgeDocumentDto,
-  ): Promise<KnowledgeDocumentOutput> {
-    return this.updateKnowledgeDocumentUseCase.execute({
-      userId: user.id,
-      principal: user,
-      id,
-      title: dto.title,
-      summary: dto.summary,
-    });
+  ): Promise<KnowledgeDocumentDetailOutput> {
+    return this.updateKnowledgeDocumentUseCase.execute({ ...dto, principal: user, id });
   }
 
   @Post(':id/extract')

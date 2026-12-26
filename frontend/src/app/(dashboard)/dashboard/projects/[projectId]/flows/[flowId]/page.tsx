@@ -2511,7 +2511,7 @@ export default function ProjectFlowDetailPage() {
           )}
           <span className="hidden items-center gap-1.5 whitespace-nowrap text-sm font-medium text-gray-700 sm:inline-flex">
             {flowData.parentId ? '詳細フロー編集' : '業務フロー編集'}
-            <HelpTooltip text="役割（ロール）ごとのスイムレーン上で処理を並べ、矢印でつなぐ図です。ノードのドラッグでロール移動・並び替えができ、ダブルクリックで子フロー（詳細フロー）に潜れます。" />
+            <HelpTooltip text="役割（ロール）ごとのスイムレーン上で処理を並べ、矢印でつなぐ図です。ノードのドラッグでロール移動・並び替えができ、右クリックのメニューから子フロー（詳細フロー）を作ったり開いたりできます。" />
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -2626,7 +2626,7 @@ export default function ProjectFlowDetailPage() {
                 'ノードのハンドルから別のノードへドラッグすると矢印（接続）を引けます。ノードを選ぶと右パネルでラベル・種別を編集できます。',
                 '右上のツールバーで縦／横の向きを切り替え、PNG出力で図を画像として保存できます。',
                 '「AIで生成」で Mermaid 記法の解析または自然言語の業務説明からフローを一括作成、「Mermaid出力」で図を Mermaid コードとして書き出せます。',
-                '「ロール」で表示するスイムレーンを絞り込み。ノードをダブルクリックすると子フローへ移動します。',
+                '「ロール」で表示するスイムレーンを絞り込み。子フローへは、ノードの右クリックメニューの「詳細フローを開く」で移動します。',
               ]}
               shortcuts={[
                 { keys: '⌘/Ctrl+S', desc: 'Mermaid出力を開く（自動保存のため上書き保存は不要）' },

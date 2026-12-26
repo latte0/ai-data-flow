@@ -58,6 +58,9 @@ function makePrisma() {
         { id: 'tbl1', name: 'orders', displayName: '注文', description: '注文台帳', tags: ['受注'], updatedAt: at, dataObject: { name: '注文' }, informationType: null, columns: [{ id: 'col1', name: 'id', displayName: 'ID', dataType: 'UUID', description: null, isPrimaryKey: true, isForeignKey: false, isNullable: false, isUnique: true, foreignKeyTable: null, foreignKeyColumn: null, order: 0 }], statuses: [] },
       ]),
     },
+    screen: {
+      findMany: jest.fn(async (): Promise<any[]> => []),
+    },
     dataObject: {
       findMany: jest.fn(async () => [
         { id: 'obj1', name: '注文', description: '注文情報', updatedAt: at, subProject: { name: '販売' }, outRelations: [], inRelations: [] },
@@ -106,6 +109,17 @@ describe('RagSourceService', () => {
     expect(bundle.components).toHaveLength(count);
     expect(bundle.components.some((component) => component.sourceUrl.includes(urlPart))).toBe(true);
     expect(bundle.sourceHash).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('画面仕様は、画面のページへのリンクつきでシステムの索引に入る', async () => {
+    const prisma = makePrisma();
+    prisma.screen.findMany.mockResolvedValue([
+      { id: 's1', code: 'S-01', name: '受注一覧', purpose: '注文を確かめる', status: 'BUILT', items: [{ name: '受注番号' }] },
+    ]);
+    const bundle = await new RagSourceService(prisma as any).build('p1', 'SYSTEM');
+    const screen = bundle.components.find((component) => component.sourceKey === 'screen:s1');
+    expect(screen).toMatchObject({ title: 'S-01 受注一覧', sourceUrl: '/dashboard/projects/p1/screens/s1' });
+    expect(JSON.stringify(bundle.overview.facts)).toContain('受注一覧');
   });
 
   it('同じ入力は順序によらず同じ sourceHash になる', async () => {

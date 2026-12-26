@@ -98,6 +98,8 @@ const ENTITY_LABELS: Record<string, string> = {
   RoadmapPhase: 'ロードマップのフェーズ',
   Role: 'ロール',
   SharedFlow: '共有された業務フロー',
+  Screen: '画面',
+  ScreenImage: '画面の画像',
   Stakeholder: 'ステークホルダー',
   SubProject: '領域',
   Supplier: '仕入先',
@@ -110,6 +112,9 @@ const ENTITY_LABELS: Record<string, string> = {
   TobeRoadmap: 'TOBEロードマップ',
   TobeVision: 'TOBEビジョン',
   User: 'ユーザー',
+  Inquiry: '確認事項・ご意見',
+  Decision: '決定の記録',
+  MeetingOccurrence: '実会議（議事録）',
 };
 
 const FORBIDDEN_MESSAGES: Record<string, string> = {

@@ -27,6 +27,12 @@ const EXPECTED_KEYS = [
   // PMBOK
   'charter',
   'history',
+  // 画面の仕様・文書
+  'screens',
+  'knowledge-documents',
+  // 確認事項・決定
+  'inquiries',
+  'decisions',
 ]
 
 describe('MANUAL_ENTRIES', () => {

@@ -209,6 +209,7 @@ AI を呼ぶ操作（同期・ジョブとも）には Anthropic APIキーの設
 | リスク・ステークホルダー（risks_stakeholders） | `risk_category_list` / `risk_create` / `stakeholder_create` / `stakeholder_domain_assign` |
 | マスタ（masters） | `sub_project_create`（領域） / `information_type_create` / `system_create` / `constraint_create` / `role_create` / `data_source_location_create` / `glossary_term_create` |
 | 会議・資料（meeting_documents） | `meeting_create` / `meeting_occurrence_create`（議事録） / `meeting_document_create` / `meeting_document_fetch` / `google_share_accounts_get` |
+| 確認事項・決定の記録（inquiries） | `inquiry_list` / `decision_list` / `decision_create_from_inquiry` / `decision_create_bulk` |
 | 日次ダイジェスト（daily_digest） | `daily_digest_list` / `daily_digest_create` |
 | DFD・データオブジェクト（data_objects_dfd） | `dfd_level1_sync` / `dfd_level2_sync` / `data_object_list` / `data_object_relation_create` / `data_object_import_from_dfd` / `data_object_import_mermaid` / `data_object_apply_scope_links` |
 | データカタログ（catalog） | `table_list` / `table_create` / `table_import` / `column_create` / `crud_mapping_create` / `role_permission_set` |
@@ -284,6 +285,8 @@ claude mcp add brain-pro \
 | 要件 | `GET /requirements/project/:projectId` | `POST /requirements`（*projectId,*title） | `PUT /requirements/:id`・`POST /requirements/:id/link-flow` |
 | タスク | `GET /projects/:projectId/tasks` | `POST /projects/:projectId/tasks`（*title） | `PUT`/`DELETE /tasks/:id`・`POST /tasks/:id/dependencies` |
 | リスク | `GET /projects/:projectId/risks` | `POST /projects/:projectId/risks` | `PATCH`/`DELETE /risks/:id` |
+| 確認事項・ご意見 | `GET /projects/:projectId/inquiries` | `POST /projects/:projectId/inquiries`（*title） | `GET`/`PATCH`/`DELETE /inquiries/:id` |
+| 決定の記録 | `GET /projects/:projectId/decisions` | `POST /projects/:projectId/decisions`（*title か *inquiryId）・`/decisions/bulk` | `GET`/`PATCH`/`DELETE /decisions/:id` |
 | ステークホルダー | `GET /projects/:projectId/stakeholders` | `POST /projects/:projectId/stakeholders`（*name） | `PATCH /stakeholders/:id`・`PUT /stakeholders/:id/domain-assignments` |
 | KPI | `GET /projects/:projectId/kpis` | `POST /projects/:projectId/kpis`（*name,category） | `PATCH /kpis/:id` |
 | データカタログ | `GET /tables/project/:projectId` | `POST /tables`（*projectId,*name）・`POST /tables/:tableId/columns` | `PUT /tables/:id`・`POST /tables/crud-mappings` |
