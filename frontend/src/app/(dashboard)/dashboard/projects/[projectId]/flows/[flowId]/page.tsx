@@ -641,9 +641,9 @@ export default function ProjectFlowDetailPage() {
   // SwimlaneCanvas/DfdCanvas は全コールバックを ?. で呼ぶため、undefined を渡せば編集不可になる。
   const ro = <T,>(fn: T): T | undefined => (canEdit ? fn : undefined);
 
-  // フロー図 / 業務定義 / 情報の地図(CRUOA) / DFD のタブ。
+  // フロー図 / 業務定義 / 情報の地図(CRUOA) のタブ（DFD は /dfd?flow= で開く）。
   // URL の ?tab= と双方向同期し、左サイドメニューのフロー子タブ（メニューダウン）から
-  // 各タブへ直接 deep-link できるようにする（?tab=definition / cruoa / dfd）。
+  // 各タブへ直接 deep-link できるようにする（?tab=definition / cruoa）。
   const [tabParam, setActiveTab] = useTabParam('flow');
   const activeTab: FlowTab = (FLOW_TAB_KEYS as readonly string[]).includes(tabParam)
     ? (tabParam as FlowTab)

@@ -1,8 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useParams, useRouter } from 'next/navigation';
-import { Boxes, Loader2, Network, Table2, Share2 } from 'lucide-react';
+import Link from 'next/link';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import { Boxes, ChevronRight, GitBranch, Loader2, Network, Table2, Share2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { PageHeader } from '@/components/ui/page-header';
@@ -30,14 +31,21 @@ import { ExportImportButton } from '@/components/io/ExportImportButton';
 import { entityJsonIo, type EntityBundle } from '@/lib/io';
 
 /**
- * 第1レベルDFD（プロジェクト全体）。
- * FUNCTION ノード = プロジェクトの業務フロー群、データフロー = フロー間連携(FlowNodeLink)。
- * FUNCTION ノードを開くと第2レベル（flows/[refFlowId]?tab=dfd）へドリルダウンする。
+ * DFD。?flow= が無ければ第1レベル（プロジェクト全体）、あればその業務フローの第2レベル。
+ * - 第1レベル: FUNCTION ノード = 業務フロー群、データフロー = フロー間連携(FlowNodeLink)。
+ *   FUNCTION ノードを開くと、同じ画面の第2レベル（?flow=refFlowId）へドリルダウンする。
+ * - 第2レベル: FUNCTION ノード = その業務フローのノード。
  */
 export default function ProjectDfdPage() {
-  const params = useParams();
+  const projectId = useParams().projectId as string;
+  const flowId = useSearchParams().get('flow');
+  // 図が変わったら状態（図・付箋・表示位置）を作り直す
+  return <DfdView key={flowId ?? 'project'} projectId={projectId} flowId={flowId} />;
+}
+
+function DfdView({ projectId, flowId }: { projectId: string; flowId: string | null }) {
   const router = useRouter();
-  const projectId = params.projectId as string;
+  const levelLabel = flowId ? 'DFD（第2レベル）' : 'DFD（第1レベル）';
   const { toast } = useToast();
   const { canEdit } = useReadOnly();
   // 閲覧専用時に編集系コールバックを無効化（DfdCanvas は全て ?. 呼び）。
@@ -56,18 +64,22 @@ export default function ProjectDfdPage() {
   // 未統合データストア → オブジェクト統合（import-from-dfd）の実行中フラグ。
   const [integrating, setIntegrating] = useState(false);
 
+  const fetchDiagram = useCallback(
+    () => (flowId ? dfdApi.getByFlow(flowId) : dfdApi.getByProject(projectId)),
+    [flowId, projectId],
+  );
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const d = await dfdApi.getByProject(projectId);
-      setDiagram(d);
+      setDiagram(await fetchDiagram());
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unknown error');
     } finally {
       setLoading(false);
     }
-  }, [projectId]);
+  }, [fetchDiagram]);
 
   // オブジェクト（共通マスタ）を取得（失敗してもDFD表示は継続）
   const loadDataObjects = useCallback(async () => {
@@ -98,11 +110,11 @@ export default function ProjectDfdPage() {
   // 保存に失敗したとき、画面を閉じずにサーバの状態へ戻す（失敗の通知は DfdCanvas が行う）
   const resync = useCallback(async () => {
     try {
-      setDiagram(await dfdApi.getByProject(projectId));
+      setDiagram(await fetchDiagram());
     } catch {
       /* 再取得も失敗したら現状維持 */
     }
-  }, [projectId]);
+  }, [fetchDiagram]);
 
   const diagramId = diagram?.id ?? null;
   useEffect(() => {
@@ -183,14 +195,13 @@ export default function ProjectDfdPage() {
   const handleRegenerate = useCallback(async () => {
     setBusy(true);
     try {
-      const d = await dfdApi.generateByProject(projectId);
-      setDiagram(d);
+      setDiagram(await (flowId ? dfdApi.generateByFlow(flowId) : dfdApi.generateByProject(projectId)));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unknown error');
     } finally {
       setBusy(false);
     }
-  }, [projectId]);
+  }, [flowId, projectId]);
 
   const handleAddNode = useCallback(
     async (body: Partial<DfdNodeModel> & { kind: DfdNodeKind; label: string }) => {
@@ -283,7 +294,7 @@ export default function ProjectDfdPage() {
   // 失敗時のみ再取得で巻き戻す。
   const handleReconnectFlow = useCallback(
     async (
-      flowId: string,
+      dataFlowId: string,
       next: {
         sourceNodeId: string;
         targetNodeId: string;
@@ -296,7 +307,7 @@ export default function ProjectDfdPage() {
           ? {
               ...prev,
               flows: prev.flows.map((f) =>
-                f.id === flowId
+                f.id === dataFlowId
                   ? {
                       ...f,
                       sourceNodeId: next.sourceNodeId,
@@ -310,7 +321,7 @@ export default function ProjectDfdPage() {
           : prev,
       );
       try {
-        await dfdApi.updateFlow(flowId, {
+        await dfdApi.updateFlow(dataFlowId, {
           sourceNodeId: next.sourceNodeId,
           targetNodeId: next.targetNodeId,
           sourceHandle: next.sourceHandle ?? null,
@@ -357,10 +368,10 @@ export default function ProjectDfdPage() {
     [diagram, resync],
   );
 
-  // FUNCTION ノード → 第2レベル（そのフローのDFDタブ）へドリルダウン
+  // FUNCTION ノード → 第2レベル（その業務フローのDFD）へドリルダウン
   const handleFunctionOpen = useCallback(
     (refFlowId: string) => {
-      router.push(`/dashboard/projects/${projectId}/flows/${refFlowId}?tab=dfd`);
+      router.push(`/dashboard/projects/${projectId}/dfd?flow=${encodeURIComponent(refFlowId)}`);
     },
     [projectId, router],
   );
@@ -370,21 +381,38 @@ export default function ProjectDfdPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="DFD（第1レベル）"
-        description="プロジェクト全体のデータフロー図。業務フローを「処理（FUNCTION）」として、フロー間の連携をデータフローで可視化します。"
-        help="第1レベルDFDは、プロジェクトの各業務フローを1つの処理として描き、フロー間の入出力連携（FlowNodeLink）をデータフローとして示します。FUNCTIONノードを開くと、その業務フロー単体のDFD（第2レベル）へドリルダウンできます。"
+        title={levelLabel}
+        description={
+          flowId
+            ? '1つの業務フローのデータフロー図。フローの作業を「処理（FUNCTION）」として、データの受け渡しと置き場所を可視化します。'
+            : 'プロジェクト全体のデータフロー図。業務フローを「処理（FUNCTION）」として、フロー間の連携をデータフローで可視化します。'
+        }
+        help={
+          flowId
+            ? '第2レベルDFDは、1つの業務フローの作業を処理として描き、外部実体・オブジェクトとのデータの受け渡しを示します。「プロジェクト全体のDFD」で第1レベルへ戻ります。'
+            : '第1レベルDFDは、プロジェクトの各業務フローを1つの処理として描き、フロー間の入出力連携（FlowNodeLink）をデータフローとして示します。FUNCTIONノードを開くと、その業務フロー単体のDFD（第2レベル）へドリルダウンできます。'
+        }
         backHref={`/dashboard/projects/${projectId}`}
         backLabel="プロジェクトへ戻る"
         actions={
           <>
             <HowToPanel
-              title="第1レベルDFDの使い方"
-              steps={[
-                '「再生成」で、プロジェクトの業務フローをFUNCTIONノードとして自動生成します（手動追加・位置は保持）。',
-                'フロー間のデータ連携（クロスフローリンク）は、源泉フロー → 宛先フローのデータフローとして描かれます。',
-                'FUNCTIONノードをダブルクリック（または「開く」）すると、その業務フロー単体のDFD（第2レベル）へドリルダウンします。',
-                '「図 / 一覧表」を切り替えて、データフロー一覧表でも確認できます。PNG出力で図を画像として保存できます。',
-              ]}
+              title={flowId ? '第2レベルDFDの使い方' : '第1レベルDFDの使い方'}
+              steps={
+                flowId
+                  ? [
+                      '「再生成」で、この業務フローのノードをFUNCTIONノードとして自動生成します（手動追加・位置は保持）。',
+                      '「外部実体」「オブジェクト」を追加し、4辺の点をドラッグしてデータの流れをつなぎます。',
+                      '矢印をダブルクリックすると、流れるデータの名前を書けます。矢印を選ぶと、情報種別を選べます。',
+                      '「プロジェクト全体のDFD」で第1レベルへ、「業務フローを開く」で元の業務フローへ移ります。',
+                    ]
+                  : [
+                      '「再生成」で、プロジェクトの業務フローをFUNCTIONノードとして自動生成します（手動追加・位置は保持）。',
+                      'フロー間のデータ連携（クロスフローリンク）は、源泉フロー → 宛先フローのデータフローとして描かれます。',
+                      'FUNCTIONノードをダブルクリック（または選んで「このフローを開く」）すると、その業務フロー単体のDFD（第2レベル）を同じ画面で開きます。',
+                      '「図 / 一覧表」を切り替えて、データフロー一覧表でも確認できます。PNG出力で図を画像として保存できます。',
+                    ]
+              }
             />
             <ManualButton feature="dfd" />
             {diagram && (
@@ -398,15 +426,19 @@ export default function ProjectDfdPage() {
               />
             )}
             <ExportImportButton
-              label="DFD（第1レベル）"
-              fileBaseName="dfd-level1"
+              label={levelLabel}
+              fileBaseName={flowId ? 'dfd-level2' : 'dfd-level1'}
               size="sm"
               canEdit={canEdit}
               withModeChoice={false}
-              importHint="選択した JSON でこの第1レベルDFDの中身（ノード・データフロー）を丸ごと置き換えます。JSON に無いノードは、手動で追加したものも自動生成したものも削除されます。機能ノードの refFlowId（業務フローへのリンク）は自動生成で同じノードを見つけるために使うので、書き換えないでください。このプロジェクトに無い業務フローへのリンクは外して取り込みます。"
-              getExport={() => entityJsonIo.exportProjectDfd(projectId)}
+              importHint={`選択した JSON でこの${flowId ? '第2' : '第1'}レベルDFDの中身（ノード・データフロー）を丸ごと置き換えます。JSON に無いノードは、手動で追加したものも自動生成したものも削除されます。機能ノードの ${flowId ? 'refNodeId（業務フローのノードへのリンク）' : 'refFlowId（業務フローへのリンク）'}は自動生成で同じノードを見つけるために使うので、書き換えないでください。このプロジェクトに無い業務フローへのリンクは外して取り込みます。`}
+              getExport={() =>
+                flowId ? entityJsonIo.exportFlowDfd(flowId) : entityJsonIo.exportProjectDfd(projectId)
+              }
               onImport={(parsed) =>
-                entityJsonIo.importProjectDfd(projectId, parsed as EntityBundle)
+                flowId
+                  ? entityJsonIo.importFlowDfd(flowId, parsed as EntityBundle)
+                  : entityJsonIo.importProjectDfd(projectId, parsed as EntityBundle)
               }
               onDone={() => void load()}
             />
@@ -414,11 +446,33 @@ export default function ProjectDfdPage() {
         }
       />
 
+      {flowId && (
+        <nav aria-label="DFDの階層" className="flex flex-wrap items-center gap-1.5 text-sm text-gray-500">
+          <Link
+            href={`/dashboard/projects/${projectId}/dfd`}
+            className="inline-flex items-center gap-1 text-blue-600 hover:underline"
+          >
+            <Share2 className="h-4 w-4" />
+            プロジェクト全体のDFD
+          </Link>
+          <ChevronRight className="h-4 w-4 text-gray-400" />
+          <span className="font-medium text-gray-700">{diagram?.title}</span>
+          <Link
+            href={`/dashboard/projects/${projectId}/flows/${flowId}`}
+            className="ml-2 inline-flex items-center gap-1 text-blue-600 hover:underline"
+          >
+            <GitBranch className="h-4 w-4" />
+            業務フローを開く
+          </Link>
+        </nav>
+      )}
+
       <div className="flex items-start gap-2 rounded-lg border border-indigo-200 bg-indigo-50 p-3">
         <Share2 className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600" />
         <p className="text-sm text-indigo-800">
-          プロジェクトの業務フロー群を「処理（FUNCTION）」として並べ、フロー間の連携をデータフローとして俯瞰します。
-          各FUNCTIONを開くと、そのフロー単体のDFD（第2レベル）に潜れます。
+          {flowId
+            ? 'この業務フローの作業を「処理（FUNCTION）」として並べ、外部実体やオブジェクトとのデータの受け渡しを表します。'
+            : 'プロジェクトの業務フロー群を「処理（FUNCTION）」として並べ、フロー間の連携をデータフローとして俯瞰します。各FUNCTIONをダブルクリックすると、その業務フロー単体のDFD（第2レベル）に潜れます。'}
         </p>
       </div>
 
@@ -441,7 +495,7 @@ export default function ProjectDfdPage() {
         <Card className="bg-white border-gray-200">
           <CardContent className="py-12 text-center space-y-3">
             <p className="text-gray-500">
-              第1レベルDFDはまだ生成されていません。{canEdit ? '「DFDを生成」でプロジェクトの業務フローから自動生成します。' : '編集権限がないため生成できません。'}
+              {levelLabel}はまだ生成されていません。{canEdit ? `「DFDを生成」で${flowId ? 'この業務フローのノード' : 'プロジェクトの業務フロー'}から自動生成します。` : '編集権限がないため生成できません。'}
             </p>
             {canEdit && (
             <Button onClick={handleRegenerate} disabled={busy}>
@@ -525,7 +579,7 @@ export default function ProjectDfdPage() {
                 onDeleteFlow={ro(handleDeleteFlow)}
                 onSavePositions={ro(handleSavePositions)}
                 onRegenerate={ro(handleRegenerate)}
-                onFunctionOpen={handleFunctionOpen}
+                onFunctionOpen={flowId ? undefined : handleFunctionOpen}
                 annotations={annotations}
                 onAddAnnotation={ro(handleAddAnnotation)}
                 onUpdateAnnotation={ro(handleUpdateAnnotation)}

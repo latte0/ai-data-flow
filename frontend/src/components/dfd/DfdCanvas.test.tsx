@@ -1,5 +1,6 @@
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactFlowProps } from '@xyflow/react';
+import { Children, isValidElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DfdDiagram } from '@/lib/dfd';
 import { DfdCanvas, type DfdCanvasProps } from './DfdCanvas';
@@ -13,13 +14,19 @@ vi.mock('next/navigation', () => ({ useParams: () => ({ projectId: 'p1' }) }));
 vi.mock('@/components/ui/use-toast', () => ({ toast, useToast: () => ({ toast }) }));
 vi.mock('@/lib/diagram-elements', () => ({ diagramElementApi: elements }));
 // jsdom では図を操作できないため、キャンバスに渡した内容を取り出して直接呼ぶ
-vi.mock('@xyflow/react', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@xyflow/react')>()),
-  ReactFlow: (props: Record<string, unknown>) => {
-    flow.props = props;
-    return null;
-  },
-}));
+vi.mock('@xyflow/react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@xyflow/react')>();
+  return {
+    ...actual,
+    ReactFlow: (props: Record<string, unknown>) => {
+      flow.props = props;
+      // ツールバー（Panel）だけは描く
+      return Children.toArray(props.children as ReactNode).filter(
+        (child) => isValidElement(child) && child.type === actual.Panel,
+      );
+    },
+  };
+});
 
 const canvas = () => flow.props as unknown as Required<ReactFlowProps>;
 const image = {
@@ -72,6 +79,14 @@ describe('DfdCanvas', () => {
   it('接続側が未保存の矢印は、向かい合う辺につなぐ', async () => {
     await setup();
     expect(canvas().edges[0]).toMatchObject({ sourceHandle: 'right', targetHandle: 'left' });
+  });
+
+  it('全画面にすると、画面いっぱいに固定される（位置指定が重ならない）', async () => {
+    await setup();
+    fireEvent.click(screen.getByTitle('全画面表示'));
+    const root = screen.getByTitle('全画面を終了（Esc）').closest('.bg-white.inset-0');
+    expect(root?.classList.contains('fixed')).toBe(true);
+    expect(root?.classList.contains('relative')).toBe(false);
   });
 
   it('まとめて動かしたノード・付箋・画像を、すべて保存する', async () => {

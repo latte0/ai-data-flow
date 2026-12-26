@@ -1442,7 +1442,7 @@ function DfdCanvasInner(props: DfdCanvasProps) {
   return (
     <div
       ref={wrapperRef}
-      className={`relative bg-white ${isFullscreen ? 'fixed inset-0 z-50 w-screen h-screen' : 'w-full h-full'}`}
+      className={`bg-white ${isFullscreen ? 'fixed inset-0 z-50 w-screen h-screen' : 'relative w-full h-full'}`}
     >
       {/* 帳票ヘッダ */}
       <div className="border-b-2 px-4 py-2 flex items-center justify-between gap-4" style={{ borderColor: NAVY }}>
