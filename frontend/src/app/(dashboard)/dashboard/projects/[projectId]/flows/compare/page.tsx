@@ -21,6 +21,7 @@ import { usePathname, useParams, useRouter, useSearchParams } from 'next/navigat
 import { Loader2, GitCompare, Maximize2, Minimize2 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { SwimlaneCanvas } from '@/components/flow-editor/SwimlaneCanvas';
+import { unusedRoleIds } from '@/components/flow-editor/flow-lane-visibility';
 import type { FlowData, FlowSummary, Role } from '@/components/flow-editor/flow-types';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5021';
@@ -75,7 +76,13 @@ function ComparePane({
         </div>
       ) : flowData ? (
         // 編集系コールバックは渡さない＝閲覧用途。embedded で自前ツールバー等を隠す。
-        <SwimlaneCanvas flowData={flowData} roles={roles} projectId={projectId} embedded />
+        <SwimlaneCanvas
+          flowData={flowData}
+          roles={roles}
+          hiddenRoleIds={unusedRoleIds({ nodes: flowData.nodes, roles, laneHeights: flowData.laneHeights })}
+          projectId={projectId}
+          embedded
+        />
       ) : (
         <div className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground">
           {emptyLabel}

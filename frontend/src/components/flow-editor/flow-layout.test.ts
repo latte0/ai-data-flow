@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   computeLayers,
   computeFlowLayout,
+  orientationFromPositions,
   computeLaneBands,
   resolveAutoHandles,
   resolveNodePositions,
@@ -595,10 +596,14 @@ describe('resolveAutoHandles', () => {
   it('斜めの矢印は、途中の工程の裏を通らない辺を選ぶ', () => {
     // a → c は、そのまま右から出すと b の裏を通って「b から出た矢印」に見える。
     const nodes = [at('a', 0, 200), at('b', 200, 200), at('c', 400, 0)];
-    expect(sides(nodes, 'a', 'c')).toBe('top>left');
+    const ac = resolveAutoHandles(nodes, [{ id: 'e', source: 'a', target: 'c' }]).get('e')!;
+    expect(`${ac.sourceHandle}>${ac.targetHandle}`).toBe('right>left');
+    // b の手前（100〜200 の間）で折れる
+    expect(ac.center!.x).toBeGreaterThan(100);
+    expect(ac.center!.x).toBeLessThan(200);
     expect(sides(nodes, 'b', 'c')).toBe('right>left');
-    // 上にも工程があれば、右から出て下から入る経路へ。
-    const above = [at('a', 0, 200), at('u', 0, 0), at('c', 400, 0), at('m', 230, 100, 40, 40)];
+    // 途中のどこで折れても工程に当たるなら、右から出て下から入る経路へ。
+    const above = [at('a', 0, 200), at('u', 0, 0), at('c', 400, 0), at('m', 110, 100, 280, 40)];
     expect(sides(above, 'a', 'c')).toBe('right>bottom');
   });
 
@@ -606,6 +611,41 @@ describe('resolveAutoHandles', () => {
     const nodes = [at('a', 0, 0), at('mid', 200, 0), at('b', 400, 0)];
     expect(sides(nodes, 'a', 'b')).toBe('top>top');
     expect(sides(nodes, 'b', 'a')).toBe('bottom>bottom');
+  });
+
+  it('別の矢印と同じ線の上を通らない（縦の図で、右の列へ行って戻る 2 本）', () => {
+    // a → r → b。どちらも横から出すと、真ん中の縦線と r の左の横線が重なって 1 本に見える。
+    const nodes = [at('a', 0, 0), at('r', 600, 140), at('b', 0, 280)];
+    const h = resolveAutoHandles(nodes, [
+      { id: 'go', source: 'a', target: 'r' },
+      { id: 'back', source: 'r', target: 'b' },
+    ]);
+    expect(h.get('go')).toEqual({ sourceHandle: 'right', targetHandle: 'left' });
+    expect(h.get('back')).toEqual({ sourceHandle: 'bottom', targetHandle: 'right' });
+  });
+
+  it('真ん中の折れ線が別の矢印と重なるときは、折れる場所をずらす', () => {
+    const nodes = [at('a', 0, 0), at('b', 400, 300), at('c', 0, 200), at('d', 400, 100)];
+    const h = resolveAutoHandles(nodes, [
+      { id: '1', source: 'a', target: 'b' },
+      { id: '2', source: 'c', target: 'd' },
+    ]);
+    expect(h.get('1')).toEqual({ sourceHandle: 'right', targetHandle: 'left' });
+    const { center, ...second } = h.get('2')!;
+    expect(second).toEqual({ sourceHandle: 'right', targetHandle: 'left' });
+    // 2 つの工程の間に収まり、1 本目の折れ線（x=250）から離れている
+    expect(center!.x).toBeGreaterThan(120);
+    expect(center!.x).toBeLessThan(380);
+    expect(Math.abs(center!.x! - 250)).toBeGreaterThan(20);
+  });
+
+  it('分岐・合流で同じ工程につながる矢印どうしは、まとまっていてよい', () => {
+    const nodes = [at('d', 0, 200), at('u', 400, 0), at('l', 400, 400), at('j', 800, 200)];
+    const h = resolveAutoHandles(nodes, [
+      { id: '1', source: 'd', target: 'u' }, { id: '2', source: 'd', target: 'l' },
+      { id: '3', source: 'u', target: 'j' }, { id: '4', source: 'l', target: 'j' },
+    ]);
+    expect(Array.from(h.values()).map((x) => `${x.sourceHandle}>${x.targetHandle}`)).toEqual(Array(4).fill('right>left'));
   });
 
   it('端点の無い矢印は返さない', () => {
@@ -696,6 +736,55 @@ describe('resolveNodePositions', () => {
 // ===========================================
 // computeFlowLayout — ノード個別サイズ対応
 // ===========================================
+describe('orientationFromPositions（保存された位置から図の向きを決める）', () => {
+  const roles = ['sales', 'buyer', 'system'].map((id) => ({ id, name: id }));
+  const ids = roles.map((r) => r.id);
+  const input = ['sales', 'sales', 'buyer', 'system', 'buyer', 'sales'].map((roleId, i) => ({ id: `n${i}`, roleId, order: i }));
+  const edges = input.slice(1).map((n, i) => ({ id: `e${i}`, source: `n${i}`, target: n.id }));
+  const laid = (orientation: 'horizontal' | 'vertical') =>
+    computeFlowLayout(input, edges, roles, { orientation }).nodes.map((n) => ({ roleId: n.roleId, x: n.x, y: n.y }));
+
+  it('整形した図は、並べたときの向きに戻る', () => {
+    expect(orientationFromPositions(laid('horizontal'), ids)).toBe('horizontal');
+    expect(orientationFromPositions(laid('vertical'), ids)).toBe('vertical');
+  });
+
+  it('少し手で動かしていても判定できる', () => {
+    const moved = laid('vertical').map((n, i) => ({ ...n, x: n.x + (i % 2 ? 12 : -9), y: n.y + i * 7 }));
+    expect(orientationFromPositions(moved, ids)).toBe('vertical');
+  });
+
+  it('決め手が無いときは null（レーンが1つ・全部同じ高さ・位置が未保存・知らないレーン）', () => {
+    expect(orientationFromPositions([{ roleId: 'sales', x: 0, y: 0 }, { roleId: 'sales', x: 200, y: 90 }], ids)).toBeNull();
+    expect(orientationFromPositions([{ roleId: 'sales', x: 0, y: 100 }, { roleId: 'buyer', x: 200, y: 100 }], ids)).toBeNull();
+    expect(orientationFromPositions([{ roleId: 'sales', x: 0, y: 0 }, { roleId: 'buyer', x: 0, y: 0 }], ids)).toBeNull();
+    expect(orientationFromPositions([{ roleId: 'x', x: 0, y: 0 }, { roleId: null, x: 9, y: 9 }], ids)).toBeNull();
+  });
+});
+
+describe('computeFlowLayout (分岐のひし形)', () => {
+  const roles = [{ id: 'r', name: '営業' }];
+  const two = (type: string) => [
+    { id: 'a', type, roleId: 'r', order: 0 },
+    { id: 'b', type, roleId: 'r', order: 1 },
+  ];
+
+  it.each([
+    ['horizontal', 'y', 76],
+    ['vertical', 'x', 184],
+  ] as const)('%s: 同じ列に並ぶ分岐どうしは、ひし形の先端が重ならない間隔を空ける', (orientation, axis, drawn) => {
+    const { nodes } = computeFlowLayout(two('DECISION'), [], roles, { orientation });
+    expect(Math.abs(nodes[0][axis] - nodes[1][axis])).toBeGreaterThanOrEqual(drawn + 18);
+    // 保存に使う枠の大きさは工程と同じまま
+    expect(nodes.map((n) => [n.width, n.height])).toEqual([[156, 52], [156, 52]]);
+  });
+
+  it('分岐でない工程の間隔は変わらない', () => {
+    const { nodes } = computeFlowLayout(two('PROCESS'), [], roles, { orientation: 'horizontal' });
+    expect(Math.abs(nodes[0].y - nodes[1].y)).toBe(52 + 18);
+  });
+});
+
 describe('computeFlowLayout (per-node sizes)', () => {
   it('先頭列ノードの左端は marginX 以上（レーンラベル帯に食い込まない）', () => {
     // 幅広にリサイズした先頭ノードでも、左端（縦なら上端）が marginX より
@@ -798,10 +887,7 @@ describe('computeFlowLayout (per-node sizes)', () => {
     const a = layout.nodes.find((n) => n.id === 'a')!;
     const b = layout.nodes.find((n) => n.id === 'b')!;
     expect(a.height).toBe(200);
-    const expectedPitch = Math.max(
-      DEFAULT_LAYOUT_OPTIONS.columnWidth,
-      200 / 2 + 52 / 2 + DEFAULT_LAYOUT_OPTIONS.edgeLabelGap,
-    );
+    const expectedPitch = 200 / 2 + 52 / 2 + DEFAULT_LAYOUT_OPTIONS.verticalLabelGap;
     // 主軸（y）方向の中心間ピッチが高さを考慮して広がる
     expect(b.y - a.y).toBeCloseTo(expectedPitch);
   });
@@ -1466,5 +1552,38 @@ describe('resolveNodePositions: 工程は必ず自分のロールの帯に出る
     const nodes = [node('a', '営業', 40), node('b', '購買', 180), node('c', 'システム', 700)];
     const { pos } = inOwnLane(nodes, ['営業', '購買', 'システム'].map(role));
     for (const n of nodes) expect(pos.get(n.id)).toEqual(n.position);
+  });
+});
+
+describe('整形した工程と、背景の帯が同じ場所に描かれる', () => {
+  const nodes: LayoutInputNode[] = [
+    { id: 's', type: 'START', roleId: 'r1', order: 0 },
+    { id: 'd', type: 'DECISION', roleId: 'r4', order: 1 },
+    { id: 'p', type: 'PROCESS', roleId: 'r4', order: 1 },
+    { id: 'q', type: 'PROCESS', roleId: 'r7', order: 2 },
+  ];
+  const many: LayoutRole[] = Array.from({ length: 8 }, (_, i) => ({
+    id: `r${i}`, name: `r${i}`, laneHeight: i === 5 ? 160 : 120,
+  }));
+  for (const orientation of ['horizontal', 'vertical'] as const) {
+    it(`${orientation}: 使っていない帯やひし形があってもずれない`, () => {
+      const layout = computeFlowLayout(nodes, [{ id: 'e', source: 's', target: 'd' }], many, {
+        orientation, laneHeightOverrides: { r2: 200 },
+      });
+      const bands = computeLaneBands(layout.nodes, many, orientation, { laneHeightOverrides: { r2: 200 } });
+      const spans = (lanes: typeof bands.lanes) =>
+        lanes.map((l) => (orientation === 'horizontal' ? [l.top, l.height] : [l.left, l.width]));
+      expect(spans(bands.lanes)).toEqual(spans(layout.lanes));
+    });
+  }
+});
+
+describe('整形した縦の図は、間延びしない', () => {
+  it('上下の工程の間は、矢印の札が 1 つ入る分だけ空ける', () => {
+    const { nodes } = computeFlowLayout(
+      [{ id: 'a', type: 'PROCESS', roleId: 'r-customer', order: 0 }, { id: 'b', type: 'PROCESS', roleId: 'r-customer', order: 1 }],
+      [{ id: 'e', source: 'a', target: 'b' }], roles, { orientation: 'vertical' },
+    );
+    expect(nodes[1].y - nodes[0].y).toBe(140);
   });
 });

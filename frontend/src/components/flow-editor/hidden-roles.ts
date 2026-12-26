@@ -8,24 +8,33 @@
 
 const storageKey = (flowId: string) => `flow-hidden-roles-${flowId}`;
 
-export function loadHiddenRoleIds(flowId: string): string[] {
+/** 覚えている「隠したロール」。まだ選んでいないフローは null（図で使っていないロールを隠して開く）。 */
+export function loadHiddenRoleIds(flowId: string): string[] | null {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(storageKey(flowId)) ?? '[]');
-    return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : [];
+    const saved: unknown = JSON.parse(localStorage.getItem(storageKey(flowId)) ?? 'null');
+    return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
-export function saveHiddenRoleIds(flowId: string, ids: string[]): void {
+/** null を渡すと「まだ選んでいない」に戻す。 */
+export function saveHiddenRoleIds(flowId: string, ids: string[] | null): void {
   try {
-    localStorage.setItem(storageKey(flowId), JSON.stringify(ids));
+    if (ids) localStorage.setItem(storageKey(flowId), JSON.stringify(ids));
+    else localStorage.removeItem(storageKey(flowId));
   } catch {
     /* localStorage が使えなくても、この画面の間は隠したままにできる */
   }
 }
 
-export function visibleRolesOf<T extends { id: string }>(roles: T[], hiddenIds: string[]): T[] {
+/** 表示するロール。隠したロールでも、工程が入っていれば（usedIds）表示する。 */
+export function visibleRolesOf<T extends { id: string }>(
+  roles: T[],
+  hiddenIds: readonly string[],
+  usedIds: readonly string[] = [],
+): T[] {
   const hidden = new Set(hiddenIds);
+  for (const id of usedIds) hidden.delete(id);
   return roles.filter((r) => !hidden.has(r.id));
 }

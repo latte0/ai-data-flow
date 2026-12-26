@@ -15,6 +15,7 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { SwimlaneCanvas } from '@/components/flow-editor/SwimlaneCanvas';
+import { unusedRoleIds } from '@/components/flow-editor/flow-lane-visibility';
 import type { FlowData, Role, FlowAnnotation } from '@/components/flow-editor/flow-types';
 import { SharedViewShell } from '@/components/share/SharedViewShell';
 import { fetchSharedView, SharedViewError } from '@/lib/share-view';
@@ -72,6 +73,12 @@ export default function SharedFlowPage() {
         <SwimlaneCanvas
           flowData={data.flow}
           roles={data.roles}
+          hiddenRoleIds={unusedRoleIds({
+            nodes: data.flow.nodes,
+            roles: data.roles,
+            notes: data.annotations,
+            laneHeights: data.flow.laneHeights,
+          })}
           annotations={data.annotations}
           embedded
         />

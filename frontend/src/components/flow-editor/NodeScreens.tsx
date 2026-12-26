@@ -17,7 +17,7 @@ export function NodeScreenBadge({ screens }: { screens: NodeScreen[] }) {
   if (screens.length === 0) return null;
   const preview = screens.find((s) => s.imageUrl);
   return (
-    <span className="group/screen nodrag relative flex min-w-0 items-center gap-0.5 text-[10px] text-blue-600">
+    <span className="group/screen relative flex min-w-0 items-center gap-0.5 text-[10px] text-blue-600">
       <Monitor className="h-2.5 w-2.5 shrink-0" />
       <span className="max-w-[96px] truncate">
         {screens.length === 1 ? screens[0].label || screens[0].slug : `画面 ${screens.length}`}

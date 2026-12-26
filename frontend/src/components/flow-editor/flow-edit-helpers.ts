@@ -3,6 +3,8 @@
  * React / @xyflow に依存しない（単体テスト可能）。SwimlaneCanvas とフローページが共有する。
  */
 
+import { DEFAULT_LANE_BANDS_OPTIONS } from './flow-layout';
+
 export type HelperOrientation = 'horizontal' | 'vertical';
 
 /** 整形（一括位置保存）の 1 ノード分。roleId は意図的に持たない。 */
@@ -168,7 +170,7 @@ export function supportsChildFlow(type: string): boolean {
 /** computeLaneBands が未割当レーンに付ける ID。 */
 const UNASSIGNED_LANE_ID = '__unassigned__';
 /** 未割当レーンがまだ無いときに見込む厚み（computeLaneBands の最小厚と同じ）。 */
-const NEW_LANE_THICKNESS = 110;
+const NEW_LANE_THICKNESS = DEFAULT_LANE_BANDS_OPTIONS.minLaneHeight;
 
 /**
  * ロール（null は未割当）のレーンがクロス軸方向に占める範囲。

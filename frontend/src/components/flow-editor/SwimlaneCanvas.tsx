@@ -65,6 +65,7 @@ import {
   Image as ImageIcon,
   Plus,
   Trash2,
+  Diamond,
   GitBranch,
   Cpu,
   Users,
@@ -118,6 +119,9 @@ import {
 import { Button } from '@/components/ui/button';
 import {
   computeFlowLayout,
+  DECISION_MIN_H,
+  DECISION_MIN_W,
+  orientationFromPositions,
   computeLaneBands,
   asHandleSide,
   resolveAutoHandles,
@@ -130,6 +134,14 @@ import {
   type BandInputNode,
   type LayoutRole,
 } from './flow-layout';
+import {
+  annotationSizeOf,
+  notesFollowingNodes,
+  notesToRealign,
+  type NotePatch,
+  type NoteRect,
+  type TidySide,
+} from './flow-notes-follow';
 import type {
   FlowAnnotation,
   FlowData,
@@ -155,7 +167,16 @@ import {
   type DiagramElementOp,
 } from '@/lib/diagram-elements';
 import { useImageOpLog, type ImageUndoApi } from '@/hooks/use-image-op-log';
-import { transposeFreeElement } from './flow-lane-transpose';
+import {
+  notePlaces,
+  restoreBeforeSwitch,
+  swapHandleSide,
+  switchNotes,
+  switchOrientation,
+  type SwitchMemo,
+} from './flow-orientation-switch';
+import { hideLanes, usedRoleIds } from './flow-lane-visibility';
+import { visibleRolesOf } from './hidden-roles';
 import { NodeScreenBadge, NodeScreensSection, type NodeScreenInput } from './NodeScreens';
 import {
   layoutToPositionPatches,
@@ -271,7 +292,12 @@ export interface NodeLinksResult {
 
 export interface SwimlaneCanvasProps {
   flowData: FlowData;
+  /** プロジェクトの全ロール。位置の計算は、隠した帯も含めた並びで行う。 */
   roles: Role[];
+  /** 図に出さないロールの id。工程が入っているロールは、ここにあっても必ず出す。 */
+  hiddenRoleIds?: readonly string[];
+  /** 「図に出すロール」を選ぶ画面を開く。 */
+  onOpenRoleVisibility?: () => void;
   /** 現在のプロジェクトID（連携先フロー絞り込み・子フロー遷移URL組み立てに使用）。 */
   projectId?: string;
   /** ノードID → 添付画像。ノード右上にバッジを出し、ホバーで拡大プレビューする。 */
@@ -459,7 +485,7 @@ export interface SwimlaneCanvasProps {
   canRedo?: boolean;
   // --- 注釈（付箋・コメント）。flowData.nodes/edges とは別系統。 ---
   /**
-   * フロー図に貼る注釈一覧（付箋・コメント）。整形/縦横転置/Undo-Redo の対象外。
+   * フロー図に貼る注釈一覧（付箋・コメント）。Undo-Redo の履歴には入らない（整形・縦横切替では工程に付いて動く）。
    * flow ノードとは別の専用ノード（type:'annotation'）として描画する。
    */
   annotations?: FlowAnnotation[];
@@ -609,8 +635,9 @@ function nearestSideOf(nodeEl: HTMLElement, clientX: number, clientY: number): H
   return dy >= 0 ? 'bottom' : 'top';
 }
 
-function ContentNode({ id, data, selected }: { id: string; data: ContentNodeData; selected?: boolean }) {
+export function ContentNode({ id, data, selected }: { id: string; data: ContentNodeData; selected?: boolean }) {
   const cls = NODE_STYLE[data.ntype] ?? NODE_STYLE.PROCESS;
+  const isDecision = data.ntype === 'DECISION';
   // ノード名のインライン編集。ダブルクリックは詳細フロー展開に使われるため、
   // 改名はホバー/選択時に出るペンシルから入る（onRename があるときだけ）。
   const [editing, setEditing] = useState(false);
@@ -627,16 +654,54 @@ function ContentNode({ id, data, selected }: { id: string; data: ContentNodeData
   };
   return (
     <div
-      className={`group/node px-3 py-2 rounded-lg border-2 shadow-sm w-full h-full flex flex-col items-center justify-center text-center transition-all ${cls} ${
-        selected ? 'ring-2 ring-blue-500 ring-offset-1' : ''
-      }`}
+      className={
+        isDecision
+          ? 'group/node absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center text-center text-amber-700'
+          : `group/node px-3 py-2 rounded-lg border-2 shadow-sm w-full h-full flex flex-col items-center justify-center text-center transition-all ${cls} ${
+              selected ? 'ring-2 ring-blue-500 ring-offset-1' : ''
+            }`
+      }
+      style={
+        isDecision
+          ? { width: `max(100%, ${DECISION_MIN_W}px)`, height: `max(100%, ${DECISION_MIN_H}px)` }
+          : undefined
+      }
     >
+      {isDecision && (
+        <svg
+          data-testid="decision-diamond"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 h-full w-full overflow-visible drop-shadow-sm"
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+        >
+          {selected && (
+            <polygon
+              points="50,0 100,50 50,100 0,50"
+              fill="none"
+              stroke="#3b82f6"
+              strokeWidth={8}
+              vectorEffect="non-scaling-stroke"
+              strokeLinejoin="round"
+            />
+          )}
+          <polygon
+            points="50,0 100,50 50,100 0,50"
+            // 画像出力（html-to-image）は SVG のクラスの色を引き継がず真っ黒になるので、属性で指定する
+            fill="#fffbeb"
+            stroke="#fbbf24"
+            strokeWidth={2}
+            vectorEffect="non-scaling-stroke"
+            strokeLinejoin="round"
+          />
+        </svg>
+      )}
       {/* マウスリサイズ（選択時のみハンドル表示。embedded=閲覧では onResizeEnd 未設定＝非表示）。
           確定(onResizeEnd)で width/height を親へ渡し永続化する。アスペクト比固定なし。 */}
       {data.onResizeEnd && (
         <NodeResizer
-          minWidth={120}
-          minHeight={40}
+          minWidth={isDecision ? DECISION_MIN_W : 120}
+          minHeight={isDecision ? DECISION_MIN_H : 40}
           isVisible={!!selected}
           keepAspectRatio={false}
           onResizeEnd={(_, params) => data.onResizeEnd?.(id, toResizeEnd(params))}
@@ -666,7 +731,7 @@ function ContentNode({ id, data, selected }: { id: string; data: ContentNodeData
       ))}
       {/* 画像添付バッジ（右上）。ホバーすると画像をポップアップで拡大プレビュー。 */}
       {data.attachmentImages && data.attachmentImages.length > 0 && (
-        <div className="group/att nodrag absolute -right-1.5 -top-1.5 z-10">
+        <div className={`group/att nodrag absolute z-10 ${isDecision ? 'right-[18%] top-[8%]' : '-right-1.5 -top-1.5'}`}>
           <div
             className="flex h-5 w-5 cursor-help items-center justify-center rounded-full border border-white bg-blue-600 text-white shadow"
             title={`画像 ${data.attachmentImages.length} 件`}
@@ -714,10 +779,17 @@ function ContentNode({ id, data, selected }: { id: string; data: ContentNodeData
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
           onDoubleClick={(e) => e.stopPropagation()}
-          className="nodrag w-full rounded border border-blue-300 px-1 py-0.5 text-center text-sm font-medium focus:outline-none focus:ring-1 focus:ring-blue-400"
+          className={`nodrag relative rounded border border-blue-300 px-1 py-0.5 text-center font-medium focus:outline-none focus:ring-1 focus:ring-blue-400 ${
+            isDecision ? 'w-[70%] text-xs' : 'w-full text-sm'
+          }`}
         />
       ) : (
-        <div className="font-medium text-sm leading-tight line-clamp-2">{data.label}</div>
+        <div
+          title={isDecision ? data.label : undefined}
+          className={`font-medium leading-tight line-clamp-2 ${isDecision ? 'relative max-w-[62%] text-xs' : 'text-sm'}`}
+        >
+          {data.label}
+        </div>
       )}
       {/* 名前を変更（ホバー/選択中に左上のペンシル）。ダブルクリックは詳細フロー展開のため別操作にする。 */}
       {data.onRename && !editing && (
@@ -730,7 +802,7 @@ function ContentNode({ id, data, selected }: { id: string; data: ContentNodeData
             setEditing(true);
           }}
           title="名前を変更"
-          className={`nodrag absolute -left-1.5 -top-1.5 z-10 h-5 w-5 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-500 shadow hover:text-gray-800 ${
+          className={`nodrag absolute z-10 ${isDecision ? 'left-[18%] top-[8%]' : '-left-1.5 -top-1.5'} h-5 w-5 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-500 shadow hover:text-gray-800 ${
             selected ? 'flex' : 'hidden group-hover/node:flex'
           }`}
         >
@@ -738,7 +810,14 @@ function ContentNode({ id, data, selected }: { id: string; data: ContentNodeData
         </button>
       )}
       {(data.hasChildFlow || data.hasLinks || !!data.screens?.length) && (
-        <div className="mt-0.5 flex max-w-full items-center justify-center gap-1.5">
+        <div
+          className={
+            // ひし形の中は狭いので、印は右下の斜辺の外に出す
+            isDecision
+              ? 'absolute left-[70%] top-[80%] flex items-center gap-1.5 whitespace-nowrap'
+              : 'mt-0.5 flex max-w-full items-center justify-center gap-1.5'
+          }
+        >
           <NodeScreenBadge screens={data.screens ?? []} />
           {data.hasChildFlow && (
             <span
@@ -896,6 +975,14 @@ function LaneNode({ data }: { data: LaneNodeData }) {
   );
 }
 
+/** 右クリックメニューが画面の右や下からはみ出すときに、内側へ寄せる。 */
+const keepInWindow = (el: HTMLElement | null) => {
+  if (!el) return;
+  const { right, bottom, left, top } = el.getBoundingClientRect();
+  if (right > window.innerWidth - 8) el.style.left = `${Math.max(8, left - (right - window.innerWidth + 8))}px`;
+  if (bottom > window.innerHeight - 8) el.style.top = `${Math.max(8, top - (bottom - window.innerHeight + 8))}px`;
+};
+
 const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
 
 function EditableEdge({
@@ -922,6 +1009,8 @@ function EditableEdge({
     onSelect?: (edgeId: string) => void;
     /** 線の形状（smoothstep|bezier|straight）。 */
     pathStyle?: string | null;
+    /** 直角の線が折れる場所（別の矢印と重ならないように決めたもの）。 */
+    center?: { x?: number; y?: number };
     /** ラベル・チップのパス上位置（0〜1）。 */
     labelT?: number | null;
     infoT?: number | null;
@@ -969,12 +1058,17 @@ function EditableEdge({
   const onMoveInfo = data?.onMoveInfo;
 
   // 形状に応じてパスを生成（既定は角ばった smoothstep）。
-  const pathParams = { sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition };
+  const pathParams = {
+    sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition,
+    centerX: data?.center?.x, centerY: data?.center?.y,
+  };
   let edgePath: string;
   let labelX: number;
   let labelY: number;
   if (data?.pathStyle === 'bezier') {
-    [edgePath, labelX, labelY] = getBezierPath(pathParams);
+    [edgePath, labelX, labelY] = getBezierPath({
+      sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition,
+    });
   } else if (data?.pathStyle === 'straight') {
     [edgePath, labelX, labelY] = getStraightPath({ sourceX, sourceY, targetX, targetY });
   } else {
@@ -1352,6 +1446,8 @@ function EditableEdge({
 // flow-layout の DEFAULT_LAYOUT_OPTIONS.nodeWidth/nodeHeight と揃える）。
 const NODE_W = 156;
 const NODE_H = 52;
+/** 「操作のヒント」の一覧の幅（w-80）。 */
+const HINT_WIDTH = 320;
 
 /**
  * 接続ドラッグ中のカスタム接続線（Whimsical風）。
@@ -1430,13 +1526,7 @@ type AnnotationNodeData = {
   ) => void;
 };
 
-const ANNOTATION_W = 200;
-const ANNOTATION_MIN_H = 96;
-// アイコン注釈ノードの一辺（透明背景の小ノード。h-8 w-8 のアイコンを中央に置く）。
-const ICON_ANNOTATION_SIZE = 40;
-// スコープ囲み（kind==='SCOPE'）の既定サイズ・色・塗り。ノード群を囲える広めの矩形で生成する。
-const SCOPE_DEFAULT_W = 320;
-const SCOPE_DEFAULT_H = 200;
+// スコープ囲み（kind==='SCOPE'）の既定の色・塗り。
 const SCOPE_DEFAULT_COLOR = '#6366f1';
 const SCOPE_DEFAULT_FILL_OPACITY = 0.08;
 // スコープの色プリセット（選択時の編集ポップ）。
@@ -1459,27 +1549,6 @@ function hexToRgba(hex: string, alpha: number): string {
   if (!m) return `rgba(99,102,241,${alpha})`;
   const n = parseInt(m[1], 16);
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
-}
-
-/**
- * 注釈の実効描画サイズ（保存済み width/height があればそれ、無ければ種別ごとの既定）。
- * 縦横切替の追従（アンカー相対の再配置）と SCOPE の内外判定で共通に使う。
- */
-function annotationSizeOf(
-  a: Pick<FlowAnnotation, 'kind' | 'width' | 'height'>,
-): { w: number; h: number } {
-  const defW =
-    a.kind === 'ICON' ? ICON_ANNOTATION_SIZE : a.kind === 'SCOPE' ? SCOPE_DEFAULT_W : ANNOTATION_W;
-  const defH =
-    a.kind === 'ICON'
-      ? ICON_ANNOTATION_SIZE
-      : a.kind === 'SCOPE'
-      ? SCOPE_DEFAULT_H
-      : ANNOTATION_MIN_H;
-  return {
-    w: typeof a.width === 'number' && a.width > 0 ? a.width : defW,
-    h: typeof a.height === 'number' && a.height > 0 ? a.height : defH,
-  };
 }
 
 // アイコン注釈で選べる固定パレット（lucide 名）。順序がパレットの並び。
@@ -1771,7 +1840,7 @@ function AnnotationNode({
       {data.onResizeEnd && (
         <NodeResizer
           minWidth={120}
-          minHeight={ANNOTATION_MIN_H}
+          minHeight={annotationSizeOf({ kind: data.kind }).h}
           isVisible={!!selected}
           keepAspectRatio={false}
           onResizeEnd={(_, params) => data.onResizeEnd?.(id, toResizeEnd(params))}
@@ -2287,6 +2356,8 @@ function RoleEditPanel({
 
 function AddRoleControl({
   roles,
+  visibleRoles,
+  onOpenRoleVisibility,
   onAddRole,
   systems = [],
   onUpdateRole,
@@ -2296,6 +2367,9 @@ function AddRoleControl({
   onOpenRoleOrder,
 }: {
   roles: Role[];
+  /** 図に出しているロール（一覧にはこれだけ並べる）。 */
+  visibleRoles: Role[];
+  onOpenRoleVisibility?: () => void;
   onAddRole?: (name: string, type: RoleType) => Promise<void>;
   systems?: SystemMaster[];
   onUpdateRole?: SwimlaneCanvasProps['onUpdateRole'];
@@ -2368,7 +2442,7 @@ function AddRoleControl({
           編集可能（onUpdateRole あり）なら、クリックで編集パネルを開く。 */}
       {roles.length > 0 && (
         <div className="flex flex-wrap gap-1">
-          {roles.map((r) => {
+          {visibleRoles.map((r) => {
             const RoleIcon = roleTypeIcon(r.type);
             const isEditing = canEditRoles && r.id === editingRoleId;
             const chipClass =
@@ -2469,6 +2543,15 @@ function AddRoleControl({
           ロール追加
         </button>
       )}
+      {visibleRoles.length < roles.length && onOpenRoleVisibility && (
+        <button
+          type="button"
+          onClick={onOpenRoleVisibility}
+          className="text-left text-[11px] text-blue-600 hover:underline"
+        >
+          ほかに {roles.length - visibleRoles.length} 件を隠しています
+        </button>
+      )}
       {/* レーン（ロール）の並び順を変更（保存すると自動で整形され、ノードが新順へ追従）。 */}
       {onOpenRoleOrder && roles.length > 1 && (
         <button
@@ -2493,7 +2576,7 @@ function AddRoleControl({
 
 const NODE_TYPE_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'PROCESS', label: '処理 (PROCESS)' },
-  { value: 'DECISION', label: '分岐 (DECISION)' },
+  { value: 'DECISION', label: '分岐・ひし形 (DECISION)' },
   { value: 'START', label: '開始 (START)' },
   { value: 'END', label: '終了 (END)' },
   { value: 'SYSTEM_INTEGRATION', label: 'システム連携 (SYSTEM_INTEGRATION)' },
@@ -2547,6 +2630,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   // アイコン注釈パレット（ツールバーの「アイコン」ボタンのポップオーバー）の開閉。
   const [iconPaletteOpen, setIconPaletteOpen] = useState(false);
+  const [hintAlign, setHintAlign] = useState<'left' | 'right'>('right');
   // クリック選択中の SCOPE 注釈。右サイドに「この囲みが何を受け取り何を出すか」
   // （境界をまたぐ INPUT/OUTPUT 矢印一覧）パネルを表示する。
   const [selectedScopeId, setSelectedScopeId] = useState<string | null>(null);
@@ -2702,6 +2786,26 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
     [roles],
   );
 
+  // 向きは各自のブラウザに、位置は全員で共有のデータに残る。ほかの人が縦横を切り替えたとき、
+  // 共有ページで開いたとき、切り替えを元に戻したときは両者が食い違うので、位置に合う向きで描く。
+  // 位置が変わるごとに 1 回だけ見る（ロールの並べ替えの途中では、位置がまだ古いので判定しない）。
+  const judgedNodesRef = useRef<unknown>(null);
+  useEffect(() => {
+    if (laneRoles.length === 0 || judgedNodesRef.current === flowData.nodes) return;
+    judgedNodesRef.current = flowData.nodes;
+    const fit = orientationFromPositions(
+      flowData.nodes
+        .filter((n) => !isUnpositioned(n))
+        .map((n) => ({
+          roleId: n.roleId ?? n.role?.id ?? null,
+          x: n.positionX + (n.width || NODE_W) / 2,
+          y: n.positionY + (n.height || NODE_H) / 2,
+        })),
+      laneRoles.map((r) => r.id),
+    );
+    if (fit) applyOrientation(fit);
+  }, [flowData.nodes, laneRoles, applyOrientation]);
+
   // --- レーン高さの手動オーバーライド（サーバ永続化 + ドラッグ中のローカル先取り） ---
   // サーバから来た flowData.laneHeights を基底に、ドラッグ中はローカル state を重ねて
   // 即時にプレビューする。ドラッグ完了時に onUpdateLaneHeight で永続化する。
@@ -2793,12 +2897,6 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
     () => new Map(nodeRects.map((r) => [r.id, { x: r.x, y: r.y }] as const)),
     [nodeRects],
   );
-  // 接続辺が未指定（自動）の矢印が、どの辺から出てどの辺へ入るか。
-  const autoHandles = useMemo(
-    () => resolveAutoHandles(nodeRects, layoutInputEdges),
-    [nodeRects, layoutInputEdges],
-  );
-
   // --- 背景レーン帯（ノードに追従して自動サイズ + 手動オーバーライド） ---
   const bands = useMemo(() => {
     const bandNodes: BandInputNode[] = flowData.nodes.map((n) => {
@@ -2814,12 +2912,46 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
         y: pos.y + h / 2,
         width: w,
         height: h,
+        type: n.type,
       };
     });
     return computeLaneBands(bandNodes, laneRoles, orientation, {
       laneHeightOverrides,
     });
   }, [flowData.nodes, effectivePositions, laneRoles, orientation, laneHeightOverrides]);
+
+  // --- 描く位置 ---
+  // 上の nodeRects / effectivePositions / bands は「全ロールの帯を出した図」の座標（= 保存する値・全員で共有）。
+  // 帯を隠すかどうかは見る人ごとに違うので、描くときだけ隠した帯の分を詰め、保存するときに戻す。
+  const hiddenRoleIds = props.hiddenRoleIds;
+  const visibleRoles = useMemo(
+    () => visibleRolesOf(roles, hiddenRoleIds ?? [], usedRoleIds(flowData.nodes)),
+    [roles, hiddenRoleIds, flowData.nodes],
+  );
+  const shown = useMemo(() => {
+    const visible = new Set(visibleRoles.map((r) => r.id));
+    return hideLanes(bands, new Set(roles.filter((r) => !visible.has(r.id)).map((r) => r.id)));
+  }, [bands, roles, visibleRoles]);
+  /** 工程の左上を、描く位置 → 保存する位置へ（roleId は保存後のロール）。 */
+  const toSavedNode = useCallback(
+    (p: { x: number; y: number }, roleId?: string | null) => {
+      const offset = shown.offsetOf(roleId);
+      return isVertical ? { x: p.x + offset, y: p.y } : { x: p.x, y: p.y + offset };
+    },
+    [shown, isVertical],
+  );
+  const drawnRects = useMemo(() => {
+    const roleOf = new Map(flowData.nodes.map((n) => [n.id, n.roleId ?? n.role?.id ?? null]));
+    return nodeRects.map((r) => {
+      const offset = shown.offsetOf(roleOf.get(r.id));
+      return isVertical ? { ...r, x: r.x - offset } : { ...r, y: r.y - offset };
+    });
+  }, [nodeRects, flowData.nodes, shown, isVertical]);
+  // 接続辺が未指定（自動）の矢印が、どの辺から出てどの辺へ入るか。
+  const autoHandles = useMemo(
+    () => resolveAutoHandles(drawnRects, layoutInputEdges),
+    [drawnRects, layoutInputEdges],
+  );
 
   // --- レーン境界ハンドルのドラッグ: レーン厚を手動リサイズ ---
   // レーンは順番に上→下（縦なら左→右）へ積まれるため、あるレーンの厚みを増やすと
@@ -2834,10 +2966,11 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
   const onUpdateLaneHeightProp = props.onUpdateLaneHeight;
   const handleLaneResizeStart = useCallback(
     (roleId: string, edge: 'top' | 'bottom' | 'left' | 'right', e: ReactPointerEvent) => {
-      const idx = bands.lanes.findIndex((l) => l.roleId === roleId);
+      const { lanes } = shown.bands;
+      const idx = lanes.findIndex((l) => l.roleId === roleId);
       if (idx < 0) return;
       const isStartEdge = edge === 'top' || edge === 'left'; // 手前側＝前レーンとの共有境界
-      const targetLane = isStartEdge ? bands.lanes[idx - 1] : bands.lanes[idx];
+      const targetLane = isStartEdge ? lanes[idx - 1] : lanes[idx];
       if (!targetLane) return; // 先頭レーンの手前側境界は触れない
       const targetRoleId = targetLane.roleId;
       const MIN_LANE_THICKNESS = 60;
@@ -2885,12 +3018,34 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onCancel);
     },
-    [bands, isVertical, getViewport, onUpdateLaneHeightProp],
+    [shown, isVertical, getViewport, onUpdateLaneHeightProp],
+  );
+
+  /** 付箋・囲みを、描いている場所から保存する場所へ。囲みは厚みも変わるので大きさも返す。 */
+  const savedNote = useCallback(
+    (
+      a: FlowAnnotation,
+      box: { x: number; y: number; width?: number; height?: number },
+      resized = false,
+    ): Omit<NotePatch, 'id'> => {
+      const { w, h } = annotationSizeOf(a);
+      const scope = a.kind === 'SCOPE';
+      const drawn = shown.toDrawn({ x: a.positionX, y: a.positionY, width: w, height: h }, scope);
+      const to = shown.toSaved({ ...drawn, ...box }, scope);
+      return {
+        positionX: to.x,
+        positionY: to.y,
+        ...(resized || (scope && (to.width !== w || to.height !== h)) ? { width: to.width, height: to.height } : {}),
+      };
+    },
+    [shown],
   );
 
   // --- React Flow ノード（背景レーン + コンテンツ） ---
   const rfNodes: Node[] = useMemo(() => {
-    const laneNodes: Node[] = bands.lanes.map((lane, idx) => {
+    const drawnBands = shown.bands;
+    const drawnAt = new Map(drawnRects.map((d) => [d.id, d] as const));
+    const laneNodes: Node[] = drawnBands.lanes.map((lane, idx) => {
       // 実ロールのみリサイズ可（未割当レーンは不可）。永続化ハンドラが無ければ無効。
       const realRole = roles.find((r) => r.id === lane.roleId);
       const resizable = !!props.onUpdateLaneHeight && !!realRole;
@@ -2899,7 +3054,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
         color: lane.color,
         orientation,
         roleId: lane.roleId,
-        // bands.lanes は type を持たないため、roles から id で引いて種別を渡す（最小変更）。
+        // 帯は type を持たないため、roles から id で引いて種別を渡す（最小変更）。
         roleType: realRole?.type,
         resizable,
         // 先頭レーンは前レーンが無いので手前側（上端/左端）ハンドルは出さない。
@@ -2916,44 +3071,43 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
         return {
           id: `lane-${lane.roleId}`,
           type: 'lane',
-          position: { x: left, y: bands.mainStart - LANE_LABEL_W },
+          position: { x: left, y: drawnBands.mainStart - LANE_LABEL_W },
           data: laneData,
           draggable: false,
           selectable: false,
           connectable: false,
           zIndex: 0,
           width,
-          height: LANE_LABEL_W + bands.height + 80,
+          height: LANE_LABEL_W + drawnBands.height + 80,
           // レーン背景ラッパーはクリックを奪わない（下層のエッジ線を選択できるように）。
           // 内部のリサイズハンドルだけ pointer-events:auto で操作可能。
-          style: { width, height: LANE_LABEL_W + bands.height + 80, pointerEvents: 'none' },
+          style: { width, height: LANE_LABEL_W + drawnBands.height + 80, pointerEvents: 'none' },
         } as Node;
       }
       return {
         id: `lane-${lane.roleId}`,
         type: 'lane',
-        position: { x: bands.mainStart - LANE_LABEL_W, y: lane.top },
+        position: { x: drawnBands.mainStart - LANE_LABEL_W, y: lane.top },
         data: laneData,
         draggable: false,
         selectable: false,
         connectable: false,
         zIndex: 0,
-        width: LANE_LABEL_W + bands.width + 80,
+        width: LANE_LABEL_W + drawnBands.width + 80,
         height: lane.height,
         // レーン背景ラッパーはクリックを奪わない（下層のエッジ線を選択できるように）。
-        style: { width: LANE_LABEL_W + bands.width + 80, height: lane.height, pointerEvents: 'none' },
+        style: { width: LANE_LABEL_W + drawnBands.width + 80, height: lane.height, pointerEvents: 'none' },
       } as Node;
     });
 
     const contentNodes: Node[] = flowData.nodes.map((src) => {
-      const pos = effectivePositions.get(src.id) ?? { x: 0, y: 0 };
+      const pos = drawnAt.get(src.id) ?? { x: 0, y: 0 };
       // 保存済みリサイズ値があればその寸法で描画、無ければ既定 NODE_W/H。
       const w = typeof src.width === 'number' && src.width > 0 ? src.width : NODE_W;
       const h = typeof src.height === 'number' && src.height > 0 ? src.height : NODE_H;
       return {
         id: src.id,
         type: 'content',
-        // 自由配置: 保存済み（またはシード）左上座標にそのまま置く
         position: { x: pos.x, y: pos.y },
         data: {
           label: src.label,
@@ -2967,13 +3121,15 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
           // embedded（閲覧）ではリサイズ不可（ハンドルを出さない）。
           onResizeEnd: props.embedded
             ? undefined
-            : (id, size) =>
+            : (id, size) => {
+                const to = toSavedNode(size, src.roleId ?? src.role?.id ?? null);
                 props.onUpdateNode?.(id, {
                   width: size.width,
                   height: size.height,
-                  positionX: size.x,
-                  positionY: size.y,
-                }),
+                  positionX: to.x,
+                  positionY: to.y,
+                });
+              },
           // ノード上で直接「名前を変更」できるようにする（embedded=閲覧では不可）。
           onRename: props.embedded
             ? undefined
@@ -3003,13 +3159,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
         // embedded（閲覧）ではリサイズ不可（ハンドルを出さない）。
         onResizeEnd: props.embedded
           ? undefined
-          : (id, size) =>
-              props.onUpdateAnnotation?.(id, {
-                width: size.width,
-                height: size.height,
-                positionX: size.x,
-                positionY: size.y,
-              }),
+          : (id, size) => props.onUpdateAnnotation?.(id, savedNote(a, size, true)),
         // スコープの枠スタイル/色/塗りの編集ポップ（選択時）。embedded では出さない。
         onUpdateStyle:
           props.embedded || a.kind !== 'SCOPE'
@@ -3021,30 +3171,20 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
       // スコープ囲みはノード群を覆う広い矩形（既定 320×200）。
       const isScopeAnnotation = a.kind === 'SCOPE';
       // 保存済みリサイズ値があればその寸法で描画、無ければ既定サイズ。
-      const defaultW = isIconAnnotation
-        ? ICON_ANNOTATION_SIZE
-        : isScopeAnnotation
-        ? SCOPE_DEFAULT_W
-        : ANNOTATION_W;
-      const defaultH = isIconAnnotation
-        ? ICON_ANNOTATION_SIZE
-        : isScopeAnnotation
-        ? SCOPE_DEFAULT_H
-        : ANNOTATION_MIN_H;
-      const w = typeof a.width === 'number' && a.width > 0 ? a.width : defaultW;
-      const h = typeof a.height === 'number' && a.height > 0 ? a.height : defaultH;
+      const { w, h } = annotationSizeOf(a);
+      const box = shown.toDrawn({ x: a.positionX, y: a.positionY, width: w, height: h }, isScopeAnnotation);
       return {
         id: a.id,
         type: 'annotation',
-        position: { x: a.positionX, y: a.positionY },
+        position: { x: box.x, y: box.y },
         data,
-        width: w,
-        height: h,
+        width: box.width,
+        height: box.height,
         // スコープはノード（zIndex 1）より背面（レーン帯と同じ 0。DOM 順でレーンより手前）。
         // さらにラッパは pointerEvents:none にし、内側のフローノード/エッジ操作を奪わない
         // （掴めるのは AnnotationNode 側で pointer-events を戻した枠帯・ラベルのみ）。
         style: isScopeAnnotation
-          ? { width: w, height: h, pointerEvents: 'none' as const }
+          ? { width: box.width, height: box.height, pointerEvents: 'none' as const }
           : { width: w, height: h },
         draggable: true,
         selectable: true,
@@ -3055,9 +3195,11 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
 
     return [...laneNodes, ...contentNodes, ...annotationNodes];
   }, [
-    bands,
+    shown,
+    drawnRects,
+    toSavedNode,
+    savedNote,
     flowData.nodes,
-    effectivePositions,
     orientation,
     isVertical,
     roles,
@@ -3072,6 +3214,21 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
     props.nodeImages,
   ]);
 
+  const drawnImageAt = useCallback(
+    (e: DiagramElementDto) => {
+      const { x, y } = shown.toDrawn({ x: e.positionX, y: e.positionY, width: e.width ?? 200, height: e.height ?? 150 });
+      return { x, y };
+    },
+    [shown],
+  );
+  const savedImageAt = useCallback(
+    (box: { x: number; y: number; width: number; height: number }) => {
+      const { x, y } = shown.toSaved(box);
+      return { positionX: x, positionY: y };
+    },
+    [shown],
+  );
+
   // 画像要素ノード（type:'imageElement'）— flow ノード/注釈とは別系統。connectable:false。
   // 整形（onTidyNodes）・縦横転置・Undo-Redo の対象外。zIndex 4 でコンテンツより上。
   const imageElementRfNodes: Node[] = useMemo(
@@ -3079,7 +3236,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
       imageElements.map((e) => ({
         id: e.id,
         type: 'imageElement',
-        position: { x: e.positionX, y: e.positionY },
+        position: drawnImageAt(e),
         width: e.width ?? 200,
         height: e.height ?? 150,
         style: { width: e.width ?? 200, height: e.height ?? 150 },
@@ -3098,7 +3255,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
               width: size.width,
               height: size.height,
               ...(typeof size.x === 'number' && typeof size.y === 'number'
-                ? { positionX: size.x, positionY: size.y }
+                ? savedImageAt({ x: size.x, y: size.y, width: size.width, height: size.height })
                 : {}),
             };
             void diagramElementApi.patch(id, np);
@@ -3112,7 +3269,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
           },
         },
       } as Node)),
-    [imageElements],
+    [imageElements, drawnImageAt, savedImageAt],
   );
 
   // 全ノード = レーン背景 + コンテンツ + 注釈 + 画像要素。
@@ -3157,6 +3314,8 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
           apiLinkCount: e.apiLinks?.length ?? 0,
           // 線の形状・ラベル/チップのパス上位置。
           pathStyle: e.pathStyle ?? null,
+          // 手で辺を決めた矢印は、折れる場所の計算の前提と違うので使わない
+          center: e.sourceHandle || e.targetHandle ? undefined : autoHandles.get(e.id)?.center,
           labelT: e.labelT ?? null,
           infoT: e.infoT ?? null,
           // ラベル/チップなど線以外をクリックしても選択できるように。
@@ -3395,11 +3554,11 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
         sourceNodeId: start.nodeId,
         sourceHandle,
         targetHandle,
-        position: { x: flowPos.x - NODE_W / 2, y: flowPos.y - NODE_H / 2 },
+        position: toSavedNode({ x: flowPos.x - NODE_W / 2, y: flowPos.y - NODE_H / 2 }, roleId),
         roleId,
       });
     },
-    [props, screenToFlowPosition, isVertical, flowData.nodes],
+    [props, screenToFlowPosition, isVertical, flowData.nodes, toSavedNode],
   );
 
   // --- エッジ端点ドラッグで付け替え（再ルーティング） ---
@@ -3493,10 +3652,9 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
   // 取得できなければ固定オフセットにフォールバック。複数追加で重ならないよう少しずつずらす。
   const handleAddAnnotation = useCallback(
     (kind: FlowAnnotation['kind'], icon?: string) => {
-      // アイコン注釈は小ノード（ICON_ANNOTATION_SIZE）、スコープは広い矩形、
+      // アイコン注釈は小ノード、スコープは広い矩形、
       // 付箋/コメントは箱サイズで左上補正する。
-      const w = kind === 'ICON' ? ICON_ANNOTATION_SIZE : kind === 'SCOPE' ? SCOPE_DEFAULT_W : ANNOTATION_W;
-      const h = kind === 'ICON' ? ICON_ANNOTATION_SIZE : kind === 'SCOPE' ? SCOPE_DEFAULT_H : ANNOTATION_MIN_H;
+      const { w, h } = annotationSizeOf({ kind });
       let cx = 80;
       let cy = 80;
       const root = wrapperRef.current;
@@ -3516,13 +3674,14 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
       }
       // 既存注釈数に応じて少しずらし、新規が重ならないようにする。
       const jitter = (props.annotations?.length ?? 0) % 6;
+      const to = shown.toSaved({ x: cx + jitter * 16, y: cy + jitter * 16, width: w, height: h });
       props.onAddAnnotation?.(kind, {
-        positionX: cx + jitter * 16,
-        positionY: cy + jitter * 16,
+        positionX: to.x,
+        positionY: to.y,
         ...(icon ? { icon } : {}),
       });
     },
-    [screenToFlowPosition, props],
+    [screenToFlowPosition, props, shown],
   );
 
   // --- 画像ファイルのドラッグ＆ドロップ: キャンバスへ画像を貼り付ける ---
@@ -3545,8 +3704,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
         diagramId: flowId,
         type: 'IMAGE',
         attachmentId: att.id,
-        positionX: pos.x,
-        positionY: pos.y,
+        ...savedImageAt({ x: pos.x, y: pos.y, width: 200, height: 150 }),
         width: 200,
         height: 150,
       });
@@ -3559,7 +3717,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
     } catch {
       /* 作成失敗は致命ではない */
     }
-  }, [props.projectId, flowId, screenToFlowPosition]);
+  }, [props.projectId, flowId, screenToFlowPosition, savedImageAt]);
 
   // --- ドロップ先レーン（ロール）判定の共通ロジック ---
   // content ノードの左上座標とサイズ・現在の roleId を受け取り、ドロップ位置が含まれる
@@ -3571,20 +3729,21 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
   // 単一ドラッグ・複数選択ドラッグの双方で同じ判定を使い、挙動を一致させる。
   const resolveDroppedRoleId = useCallback(
     (left: number, top: number, w: number, h: number, currentRoleId: string | null): string | undefined => {
-      if (bands.lanes.length === 0) return undefined;
+      const { lanes } = shown.bands;
+      if (lanes.length === 0) return undefined;
       const centerX = left + w / 2;
       const centerY = top + h / 2;
       const cross = isVertical ? centerX : centerY;
-      let hit = bands.lanes.find((lane) => {
+      let hit = lanes.find((lane) => {
         const start = isVertical ? lane.left ?? 0 : lane.top;
         const size = isVertical ? lane.width ?? 0 : lane.height;
         return cross >= start && cross <= start + size;
       });
       if (!hit) {
         // どの帯にも入っていなければ最近傍の帯中心へ
-        let best = bands.lanes[0];
+        let best = lanes[0];
         let bestDist = Infinity;
-        for (const lane of bands.lanes) {
+        for (const lane of lanes) {
           const center = isVertical
             ? lane.centerX ?? (lane.left ?? 0) + (lane.width ?? 0) / 2
             : lane.centerY;
@@ -3602,7 +3761,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
       }
       return undefined;
     },
-    [bands, isVertical, roles],
+    [shown, isVertical, roles],
   );
 
   // --- ロール変更（右クリックメニュー / プロパティパネル）でノードを対象レーン帯へ移す ---
@@ -3675,11 +3834,11 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
       const roleId = resolveDroppedRoleId(left, top, NODE_W, NODE_H, null);
       onCreateNodeProp?.({
         type,
-        position: { x: left, y: top },
+        position: toSavedNode({ x: left, y: top }, roleId),
         ...(roleId ? { roleId } : {}),
       });
     },
-    [screenToFlowPosition, resolveDroppedRoleId, onCreateNodeProp],
+    [screenToFlowPosition, resolveDroppedRoleId, onCreateNodeProp, toSavedNode],
   );
 
   // 動かしたノードを保存する。まだ配置が保存されていないノード（取り込み / MCP で作った直後）が
@@ -3709,6 +3868,40 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
     [flowData.nodes, effectivePositions, props],
   );
 
+  const annotationsProp = props.annotations;
+  const onUpdateAnnotationProp = props.onUpdateAnnotation;
+  /** 落とした工程の保存内容。別の帯に入っていればロールも変える。 */
+  const droppedNodePatch = useCallback(
+    (id: string, left: number, top: number, w: number, h: number): NodeUpdatePatch => {
+      const src = flowData.nodes.find((n) => n.id === id);
+      const currentRoleId = src?.roleId ?? src?.role?.id ?? null;
+      const nextRoleId = resolveDroppedRoleId(left, top, w, h, currentRoleId);
+      const to = toSavedNode({ x: left, y: top }, nextRoleId ?? currentRoleId);
+      return {
+        positionX: to.x,
+        positionY: to.y,
+        ...(nextRoleId !== undefined ? { roleId: nextRoleId } : {}),
+      };
+    },
+    [flowData.nodes, resolveDroppedRoleId, toSavedNode],
+  );
+  const saveMovedNote = useCallback(
+    (node: Node) => {
+      const a = (annotationsProp ?? []).find((x) => x.id === node.id);
+      if (a) onUpdateAnnotationProp?.(node.id, savedNote(a, node.position));
+    },
+    [annotationsProp, onUpdateAnnotationProp, savedNote],
+  );
+  const movedImagePatch = useCallback(
+    (node: Node, before?: DiagramElementDto) =>
+      savedImageAt({
+        ...node.position,
+        width: before?.width ?? node.width ?? 200,
+        height: before?.height ?? node.height ?? 150,
+      }),
+    [savedImageAt],
+  );
+
   // --- ドラッグ停止: 自由配置座標を保存 + ドロップ先レーンへロール再割当 ---
   // 旧実装は order/roleId だけ保存していたため位置がスナップバックしていた。
   // 新実装はドロップした左上座標を positionX/positionY としてそのまま保存する。
@@ -3716,19 +3909,16 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
     (_evt: unknown, node: Node) => {
       // 注釈ノード（付箋・コメント）は別系統。位置だけ保存して以降の flow ノード処理には進めない。
       if (node.type === 'annotation') {
-        props.onUpdateAnnotation?.(node.id, {
-          positionX: node.position.x,
-          positionY: node.position.y,
-        });
+        saveMovedNote(node);
         return;
       }
       // 画像要素ノードは DiagramElement API へ位置を保存する（flow ノード系とは独立）。
       // 整形バッチ（onTidyNodes）には渡さず、常にこのブランチで完結する。
       if (node.type === 'imageElement') {
-        const np = { positionX: node.position.x, positionY: node.position.y };
-        void diagramElementApi.patch(node.id, np);
         // 逆操作のため移動前座標を ref から同期取得。
         const before = imageElementsRef.current.find((el) => el.id === node.id);
+        const np = movedImagePatch(node, before);
+        void diagramElementApi.patch(node.id, np);
         // ローカル state も更新する。さもないと imageElementRfNodes が旧座標のままになり、
         // 次の allRfNodes 再同期(setDragNodes)でドラッグ位置が巻き戻る（スナップバック）。
         setImageElements((prev) => prev.map((el) => (el.id === node.id ? { ...el, ...np } : el)));
@@ -3745,27 +3935,15 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
 
       const w = node.width ?? NODE_W;
       const h = node.height ?? NODE_H;
-      // ドロップした左上座標（= サーバ保存値）
+      // ドロップした左上座標
       const left = node.position.x;
       const top = node.position.y;
 
-      const patch: NodeUpdatePatch = {
-        positionX: left,
-        positionY: top,
-      };
-
-      const src = flowData.nodes.find((n) => n.id === node.id);
-      const currentRoleId = src?.roleId ?? src?.role?.id ?? null;
-      const nextRoleId = resolveDroppedRoleId(left, top, w, h, currentRoleId);
-      if (nextRoleId !== undefined) {
-        patch.roleId = nextRoleId;
-      }
-
-      saveMovedNodes([{ id: node.id, patch }]);
+      saveMovedNodes([{ id: node.id, patch: droppedNodePatch(node.id, left, top, w, h) }]);
       // ローカル位置はドラッグ済みの座標のまま。保存後の再取得で同座標に戻るため
       // スナップバックは起きない。
     },
-    [resolveDroppedRoleId, flowData.nodes, props, saveMovedNodes],
+    [droppedNodePatch, movedImagePatch, saveMovedNote, saveMovedNodes],
   );
 
   // 複数選択ドラッグの保存。React Flow は複数ノードを (event, nodes) で渡すので、
@@ -3785,27 +3963,14 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
           const h = node.height ?? NODE_H;
           const left = node.position.x;
           const top = node.position.y;
-          const patch: NodeUpdatePatch = {
-            positionX: left,
-            positionY: top,
-          };
-          const src = flowData.nodes.find((n) => n.id === node.id);
-          const currentRoleId = src?.roleId ?? src?.role?.id ?? null;
-          const nextRoleId = resolveDroppedRoleId(left, top, w, h, currentRoleId);
-          if (nextRoleId !== undefined) {
-            patch.roleId = nextRoleId;
-          }
-          moved.push({ id: node.id, patch });
+          moved.push({ id: node.id, patch: droppedNodePatch(node.id, left, top, w, h) });
         } else if (node.type === 'annotation') {
-          props.onUpdateAnnotation?.(node.id, {
-            positionX: node.position.x,
-            positionY: node.position.y,
-          });
+          saveMovedNote(node);
         } else if (node.type === 'imageElement') {
           // 画像要素は DiagramElement API へ位置を保存する（flow バッチとは独立）。
-          const np = { positionX: node.position.x, positionY: node.position.y };
-          void diagramElementApi.patch(node.id, np);
           const before = imageElementsRef.current.find((el) => el.id === node.id);
+          const np = movedImagePatch(node, before);
+          void diagramElementApi.patch(node.id, np);
           setImageElements((prev) => prev.map((el) => (el.id === node.id ? { ...el, ...np } : el)));
           if (before) {
             const beforeInput = toRestoreInput(before);
@@ -3822,7 +3987,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
         );
       }
     },
-    [resolveDroppedRoleId, flowData.nodes, props, saveMovedNodes],
+    [droppedNodePatch, movedImagePatch, saveMovedNote, saveMovedNodes],
   );
 
   // 与えられたレイアウト（computeFlowLayout の結果）を一括保存ペイロードへ変換する。
@@ -3830,12 +3995,9 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
   // （辺を保存してしまうと、後でノードを動かしたときに向きが合わなくなるため）。
   // 現在値と変わらない行は送らない（既に整形済みのフローで再度「整形」しても no-op で即完了）。
   const persistLayout = useCallback(
-    (layout: FlowLayoutView) => {
+    (layout: Pick<FlowLayoutView, 'nodes'>, edges: EdgeHandlePatch[] = edgesToAutoHandles(flowData.edges)) => {
       // 中心→左上変換＋無変化行の除外。roleId は送らない（整形はロールを変えない）。
-      // `roles` は表示フィルタ後のロールなので、「roles に無い＝未割当」とみなして null を
-      // 送ると、隠しているだけのロールのノードが DB 上で未割当に書き換わってしまう。
       const positions: NodePositionPatch[] = layoutToPositionPatches(layout.nodes, flowData.nodes);
-      const edges: EdgeHandlePatch[] = edgesToAutoHandles(flowData.edges);
       if (positions.length === 0 && edges.length === 0) return; // 変更なし＝保存不要
 
       // 保存往復の完了まで layoutSaving を立て、整形/縦横の連打（PUT の競合）を防ぐ。
@@ -3849,276 +4011,183 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
     [props, flowData.nodes, flowData.edges],
   );
 
+  /** 直前の整形・縦横切替の [前, 後]。元に戻す・やり直しで注釈をそろえるために使う。 */
+  const tidySidesRef = useRef<[TidySide, TidySide] | null>(null);
+
+  /** 工程と一緒に動かした注釈の、動かす前と後を覚えておく。 */
+  const rememberNoteMoves = useCallback(
+    (moved: NotePatch[], after: ReadonlyMap<string, { x: number; y: number }>) => {
+      const byId = new Map((annotationsProp ?? []).map((a) => [a.id, a]));
+      const known = moved.filter((m) => byId.has(m.id));
+      tidySidesRef.current = known.length
+        ? [
+            {
+              nodes: flowData.nodes.map((n) => ({ id: n.id, x: n.positionX, y: n.positionY })),
+              notes: known.map((m) => {
+                const a = byId.get(m.id)!;
+                const { w, h } = annotationSizeOf(a);
+                return {
+                  id: a.id,
+                  positionX: a.positionX,
+                  positionY: a.positionY,
+                  ...(m.width !== undefined ? { width: w, height: h } : {}),
+                };
+              }),
+            },
+            { nodes: Array.from(after, ([id, p]) => ({ id, ...p })), notes: known },
+          ]
+        : null;
+    },
+    [annotationsProp, flowData.nodes],
+  );
+
   // --- 「整形」: computeFlowLayout で綺麗な座標を作り、一括保存して再取得 ---
   // ぐちゃぐちゃになった自由配置を、ロール×前後関係の決定的レイアウトへ戻す安全網。
   const handleTidy = useCallback(() => {
     if (layoutSaving) return; // 前回の整形/切替の保存往復が完了するまで受け付けない
     setMenu(null);
+    // 工程だけ動かすと付箋が置き去りになり、別の工程に重なる。一番近い工程に付いて行かせる。
+    const after = new Map(
+      tidyLayout.nodes.map((n) => [n.id, { x: n.x - n.width / 2, y: n.y - n.height / 2 }]),
+    );
+    const notes = annotationsProp ?? [];
+    const moved = onUpdateAnnotationProp
+      ? notesFollowingNodes(
+          notes.map((a) => {
+            const { w, h } = annotationSizeOf(a);
+            return { id: a.id, x: a.positionX, y: a.positionY, width: w, height: h, scope: a.kind === 'SCOPE' };
+          }),
+          nodeRects,
+          after,
+        )
+      : [];
+    rememberNoteMoves(moved, after);
+    for (const { id, ...patch } of moved) onUpdateAnnotationProp?.(id, patch);
     persistLayout(tidyLayout);
-  }, [tidyLayout, persistLayout, layoutSaving]);
+  }, [tidyLayout, persistLayout, layoutSaving, annotationsProp, onUpdateAnnotationProp, nodeRects, rememberNoteMoves]);
 
-  // --- 向きトグル: 「整形」ではなく座標変換（転置）で手動配置を保持する ---
-  // 縦↔横の切替で再整形すると、手で並べた配置が毎回潰れてしまう。
-  // そこで各ノード中心の x↔y を入れ替えて図を転置し、相対配置をそのまま新しい向きへ移す。
-  // （横ではロール帯が上下／縦では左右に並ぶため、中心の入替でロール順・前後関係が保たれる）
-  // 矢印の接続辺は「自動」に戻し、新しい向きの位置関係から描画時に決める。
-  // localStorage 永続化は applyOrientation が担う。
-  const toggleOrientation = useCallback(() => {
-    // 前回の切替/整形の保存往復（PUT + 再取得）が完了するまで受け付けない。
-    // 完了前に実行すると effectivePositions（flowData 由来＝旧世代）と
-    // 楽観更新済みの注釈座標（新世代）を突き合わせ、壊れた注釈配置を永続化してしまう。
-    if (layoutSaving) return;
-    const next: FlowOrientation = orientation === 'horizontal' ? 'vertical' : 'horizontal';
-    applyOrientation(next);
-    // 縦横切替は「ノード実サイズ＋矢印前後関係を考慮した再整形」で並べ直す。
-    // 単純な座標転置だとノードは回転せず幅×高さのままのため、サイズの違うノードや
-    // 並列分岐が重なってしまう。computeFlowLayout は layoutInputNodes の width/height と
-    // 運ぶ情報チップ幅を考慮するので、新しい向きでも重なりなく配置できる。
-    const relaid = computeFlowLayout(layoutInputNodes, layoutInputEdges, laneRoles, {
-      orientation: next,
-      laneHeightOverrides,
-    } as Parameters<typeof computeFlowLayout>[3]) as unknown as FlowLayoutView;
-
-    // --- 自由配置要素（画像 / ICON注釈）をレーン相対で新しい向きへ移し替える ---
-    // 旧/新のレーン帯（横断方向）＋ time軸コンテンツ範囲（ノード中心の最小〜最大）を用意し、
-    // 「どのロールのどこにいたか」の相対位置を新しい向きのレーン幾何へ写像する。
-    const oldLaneBands = bands.lanes.map((l) => ({
-      roleId: l.roleId,
-      crossStart: (orientation === 'horizontal' ? l.top : l.left) ?? 0,
-      crossThickness: (orientation === 'horizontal' ? l.height : l.width) ?? 0,
-    }));
-    const newLaneBands = relaid.lanes.map((l) => ({
-      roleId: l.roleId,
-      crossStart: (next === 'horizontal' ? l.top : l.left) ?? 0,
-      crossThickness: (next === 'horizontal' ? l.height : l.width) ?? 0,
-    }));
-    let oldMainMin = Infinity;
-    let oldMainMax = -Infinity;
-    for (const n of flowData.nodes) {
-      const pos = effectivePositions.get(n.id) ?? { x: 0, y: 0 };
-      const w = typeof n.width === 'number' && n.width > 0 ? n.width : NODE_W;
-      const h = typeof n.height === 'number' && n.height > 0 ? n.height : NODE_H;
-      const c = orientation === 'horizontal' ? pos.x + w / 2 : pos.y + h / 2;
-      oldMainMin = Math.min(oldMainMin, c);
-      oldMainMax = Math.max(oldMainMax, c);
-    }
-    let newMainMin = Infinity;
-    let newMainMax = -Infinity;
-    for (const pn of relaid.nodes) {
-      const c = next === 'horizontal' ? pn.x : pn.y;
-      newMainMin = Math.min(newMainMin, c);
-      newMainMax = Math.max(newMainMax, c);
-    }
-    const transposeFree = (center: { x: number; y: number }, w: number, h: number) =>
-      transposeFreeElement({
-        center,
-        size: { w, h },
-        fromOrientation: orientation,
-        toOrientation: next,
-        oldLanes: oldLaneBands,
-        newLanes: newLaneBands,
-        oldMain: { min: oldMainMin, max: oldMainMax },
-        newMain: { min: newMainMin, max: newMainMax },
-      });
-
-    // 画像要素: レーン相対で移し替えて patch（レーンが取れなければ据え置き）。
-    if (imageElements.length > 0) {
-      const tDoEls: DiagramElementRestoreInput[] = [];
-      const tUndoEls: DiagramElementRestoreInput[] = [];
-      const movedImages = imageElements.map((el) => {
-        const w = el.width ?? 200;
-        const h = el.height ?? 150;
-        const np = transposeFree({ x: el.positionX + w / 2, y: el.positionY + h / 2 }, w, h);
-        if (!np) return el;
-        void diagramElementApi.patch(el.id, np);
-        const beforeInput = toRestoreInput(el);
-        tDoEls.push({ ...beforeInput, ...np });
-        tUndoEls.push(beforeInput);
-        return { ...el, ...np };
-      });
-      setImageElements(movedImages);
-      // 転置で実際に動いた画像だけを 1 op に束ねる（1 回の ⌘Z でまとめて戻す）。
-      if (tDoEls.length > 0) {
-        recordImageOpRef.current(
-          { type: 'upsert', elements: tDoEls },
-          { type: 'upsert', elements: tUndoEls },
-        );
-      }
-    }
-
-    // --- 注釈（付箋/コメント/アイコン/スコープ）のアンカー相対追従 ---
-    // flowData.nodes は再整形で動くが annotations は絶対座標のため置き去りになる。
-    // 切替の直前に各注釈の「アンカー」＝最寄りのノード（矩形中心）またはエッジ（両端
-    // ノード中心の中点）を決め、アンカーからの相対オフセット (dx,dy) を記録 →
-    // 切替後のアンカー新座標に、縦横転置へ合わせて入れ替えたオフセット (dy,dx) を足して
-    // 再配置する（オフセットが極端に大きい場合は方向を保ったまま 200px 程度にクランプ）。
-    // SCOPE 囲みは「切替前に矩形へ中心が入っていたノード集合」の新バウンディングボックス
-    // ＋元のパディング（転置で 左右↔上下 を入替）で再配置・リサイズする。
-    // 各注釈は onUpdateAnnotation（楽観更新＋PATCH を並列 fire）で即時反映・永続化する。
-    // 注釈は従来どおり Undo/Redo の対象外。
-    const annos = props.annotations ?? [];
-    if (annos.length > 0 && props.onUpdateAnnotation) {
-      // 切替前のノード中心・半サイズ（保存座標 or シード座標 + 実サイズ）
-      const oldCenter = new Map<string, { x: number; y: number }>();
-      const oldHalf = new Map<string, { hw: number; hh: number }>();
-      for (const n of flowData.nodes) {
-        const pos = effectivePositions.get(n.id) ?? { x: 0, y: 0 };
-        const w = typeof n.width === 'number' && n.width > 0 ? n.width : NODE_W;
-        const h = typeof n.height === 'number' && n.height > 0 ? n.height : NODE_H;
-        oldCenter.set(n.id, { x: pos.x + w / 2, y: pos.y + h / 2 });
-        oldHalf.set(n.id, { hw: w / 2, hh: h / 2 });
-      }
-      // 切替後のノード中心・半サイズ（computeFlowLayout は中心座標を返す）
-      const newCenter = new Map<string, { x: number; y: number }>();
-      const newHalf = new Map<string, { hw: number; hh: number }>();
-      for (const pn of relaid.nodes) {
-        newCenter.set(pn.id, { x: pn.x, y: pn.y });
-        newHalf.set(pn.id, { hw: pn.width / 2, hh: pn.height / 2 });
-      }
-      // アンカー候補 = 全ノード中心 + 全エッジ中点。旧/新座標のペアで持つ。
-      const anchors: Array<{ ox: number; oy: number; nx: number; ny: number }> = [];
-      for (const [id, oc] of Array.from(oldCenter.entries())) {
-        const nc = newCenter.get(id);
-        if (nc) anchors.push({ ox: oc.x, oy: oc.y, nx: nc.x, ny: nc.y });
-      }
-      for (const e of flowData.edges) {
-        const so = oldCenter.get(e.sourceNodeId);
-        const to = oldCenter.get(e.targetNodeId);
-        const sn = newCenter.get(e.sourceNodeId);
-        const tn = newCenter.get(e.targetNodeId);
-        if (so && to && sn && tn) {
-          anchors.push({
-            ox: (so.x + to.x) / 2,
-            oy: (so.y + to.y) / 2,
-            nx: (sn.x + tn.x) / 2,
-            ny: (sn.y + tn.y) / 2,
-          });
-        }
-      }
-      if (anchors.length > 0) {
-        // アンカーから離れすぎた注釈は、方向を保ったまま 200px 程度に寄せる。
-        const MAX_ANNOTATION_OFFSET = 200;
-        // SCOPE 再配置時に最低限確保するパディング（元が負でも枠がノード群を覆う）。
-        const SCOPE_MIN_PAD = 12;
-        for (const a of annos) {
+  // 整形・縦横切替を「元に戻す / やり直し」したとき、注釈（履歴の対象外）も工程と同じ側へそろえる。
+  useEffect(() => {
+    if (!tidySidesRef.current) return;
+    const fixes = notesToRealign(
+      tidySidesRef.current,
+      new Map(flowData.nodes.map((n) => [n.id, { x: n.positionX, y: n.positionY }])),
+      new Map(
+        (annotationsProp ?? []).map((a) => {
           const { w, h } = annotationSizeOf(a);
-          if (a.kind !== 'SCOPE') {
-            // ICON(DB/人/アイコン)・付箋(STICKY)・コメント(COMMENT)はレーン相対で移し替える。
-            // レーンが取れない場合のみ下の最寄りアンカー追従へフォールバックする。
-            // （SCOPE 囲みは下の専用ロジック＝メンバーノードの新バウンディングボックスで再配置。）
-            const np = transposeFree({ x: a.positionX + w / 2, y: a.positionY + h / 2 }, w, h);
-            if (np) {
-              props.onUpdateAnnotation(a.id, np);
-              continue;
-            }
-          }
-          if (a.kind === 'SCOPE') {
-            // 囲みノード集合 = 切替前に SCOPE 矩形へ中心が入っていたノード
-            const memberIds: string[] = [];
-            for (const [id, c] of Array.from(oldCenter.entries())) {
-              if (
-                c.x >= a.positionX &&
-                c.x <= a.positionX + w &&
-                c.y >= a.positionY &&
-                c.y <= a.positionY + h
-              ) {
-                memberIds.push(id);
-              }
-            }
-            if (memberIds.length > 0) {
-              // 旧/新バウンディングボックス（メンバーノード矩形の外接）
-              let oL = Infinity;
-              let oT = Infinity;
-              let oR = -Infinity;
-              let oB = -Infinity;
-              let nL = Infinity;
-              let nT = Infinity;
-              let nR = -Infinity;
-              let nB = -Infinity;
-              let complete = true;
-              for (const id of memberIds) {
-                const oc = oldCenter.get(id)!;
-                const oh = oldHalf.get(id)!;
-                const nc = newCenter.get(id);
-                const nh = newHalf.get(id);
-                if (!nc || !nh) {
-                  complete = false;
-                  break;
-                }
-                oL = Math.min(oL, oc.x - oh.hw);
-                oT = Math.min(oT, oc.y - oh.hh);
-                oR = Math.max(oR, oc.x + oh.hw);
-                oB = Math.max(oB, oc.y + oh.hh);
-                nL = Math.min(nL, nc.x - nh.hw);
-                nT = Math.min(nT, nc.y - nh.hh);
-                nR = Math.max(nR, nc.x + nh.hw);
-                nB = Math.max(nB, nc.y + nh.hh);
-              }
-              if (complete) {
-                // 元のパディング（負なら最小値へクランプ）。転置に合わせて 左右↔上下 を入れ替える。
-                const padL = Math.max(SCOPE_MIN_PAD, oL - a.positionX);
-                const padT = Math.max(SCOPE_MIN_PAD, oT - a.positionY);
-                const padR = Math.max(SCOPE_MIN_PAD, a.positionX + w - oR);
-                const padB = Math.max(SCOPE_MIN_PAD, a.positionY + h - oB);
-                const newLeft = nL - padT;
-                const newTop = nT - padL;
-                const newRight = nR + padB;
-                const newBottom = nB + padR;
-                props.onUpdateAnnotation(a.id, {
-                  positionX: Math.round(newLeft),
-                  positionY: Math.round(newTop),
-                  width: Math.round(newRight - newLeft),
-                  height: Math.round(newBottom - newTop),
-                });
-                continue;
-              }
-            }
-            // メンバー 0 件の SCOPE は付箋と同じ最寄りアンカー追従（サイズ維持）へフォールバック
-          }
-          // 最寄りアンカー（ノード中心 or エッジ中点のうち、注釈中心に最も近いもの）
-          const cx = a.positionX + w / 2;
-          const cy = a.positionY + h / 2;
-          let best = anchors[0];
-          let bestD = Infinity;
-          for (const an of anchors) {
-            const d = (an.ox - cx) * (an.ox - cx) + (an.oy - cy) * (an.oy - cy);
-            if (d < bestD) {
-              bestD = d;
-              best = an;
-            }
-          }
-          // 相対オフセット (dx,dy) を縦横転置に合わせて (dy,dx) に入れ替える
-          let offX = cy - best.oy;
-          let offY = cx - best.ox;
-          const len = Math.hypot(offX, offY);
-          if (len > MAX_ANNOTATION_OFFSET) {
-            offX = (offX / len) * MAX_ANNOTATION_OFFSET;
-            offY = (offY / len) * MAX_ANNOTATION_OFFSET;
-          }
-          props.onUpdateAnnotation(a.id, {
-            positionX: Math.round(best.nx + offX - w / 2),
-            positionY: Math.round(best.ny + offY - h / 2),
-          });
-        }
-      }
-    }
+          return [a.id, { id: a.id, positionX: a.positionX, positionY: a.positionY, width: w, height: h }];
+        }),
+      ),
+    );
+    for (const { id, ...patch } of fixes) onUpdateAnnotationProp?.(id, patch);
+    // 注釈だけが動いたとき（手で動かした直後など）には働かせない
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flowData.nodes]);
 
-    persistLayout(relaid);
+  // --- 縦横の切り替え: 並びを保ったまま向きだけ変える ---
+  // 矢印から並べ直すと手で作った配置が失われるため、列と段の順番・間隔を保って移す
+  // （計算は flow-orientation-switch）。切り替えてすぐ戻したときは、元の場所へそのまま戻す。
+  /** 直前の切り替えで、何をどこからどこへ動かしたか。 */
+  const switchMemoRef = useRef<{ flowId: string; memo: SwitchMemo } | null>(null);
+  const toggleOrientation = useCallback(() => {
+    // 前回の切替/整形の保存往復（PUT + 再取得）が終わる前に実行すると、
+    // 動かす前の工程と動かしたあとの付箋を突き合わせてしまう。
+    if (layoutSaving) return;
+    const next: FlowOrientation = isVertical ? 'horizontal' : 'vertical';
+    const nodeById = new Map(flowData.nodes.map((n) => [n.id, n]));
+    const nodes = nodeRects.map((r) => {
+      const n = nodeById.get(r.id)!;
+      return { ...r, type: n.type, roleId: n.roleId ?? n.role?.id ?? null };
+    });
+    const annos = onUpdateAnnotationProp ? annotationsProp ?? [] : [];
+    const notes: NoteRect[] = [
+      ...annos.map((a) => {
+        const { w, h } = annotationSizeOf(a);
+        return { id: a.id, x: a.positionX, y: a.positionY, width: w, height: h, scope: a.kind === 'SCOPE' };
+      }),
+      ...imageElements.map((e) => ({
+        id: e.id, x: e.positionX, y: e.positionY, width: e.width ?? 200, height: e.height ?? 150,
+      })),
+    ];
+    const notesNow = notePlaces(notes);
+
+    const switched = switchOrientation({
+      nodes, roles: laneRoles, laneHeights: laneHeightOverrides, from: orientation, to: next,
+    });
+    const last = switchMemoRef.current;
+    const restored = restoreBeforeSwitch(
+      last?.flowId === flowData.id ? last.memo : null, orientation, nodes, notesNow,
+    );
+    const positions = restored?.positions ?? switched.positions;
+    const back = new Map((restored?.notes ?? []).map((n) => [n.id, n]));
+    const movedNotes = switchNotes(notes, nodes, { ...switched, positions }).map((n) => back.get(n.id) ?? n);
+
+    const nowById = new Map(notesNow.map((n) => [n.id, n]));
+    switchMemoRef.current = {
+      flowId: flowData.id,
+      memo: {
+        to: next,
+        nodes: nodes.map((n) => ({
+          id: n.id, roleId: n.roleId, before: { x: n.x, y: n.y }, after: positions.get(n.id)!,
+        })),
+        notes: movedNotes.map((after) => ({ before: nowById.get(after.id)!, after })),
+      },
+    };
+    applyOrientation(next);
+
+    // 画像: 1 回の ⌘Z でまとめて戻せるよう 1 つの操作にする。
+    const imageMoves = new Map(movedNotes.map((n) => [n.id, n]));
+    if (imageElements.length > 0) {
+      const moved = imageElements.map((el) => {
+        const { positionX, positionY } = imageMoves.get(el.id)!;
+        void diagramElementApi.patch(el.id, { positionX, positionY });
+        return { ...el, positionX, positionY };
+      });
+      recordImageOpRef.current(
+        { type: 'upsert', elements: moved.map(toRestoreInput) },
+        { type: 'upsert', elements: imageElements.map(toRestoreInput) },
+      );
+      setImageElements(moved);
+    }
+    // 付箋・囲みは「元に戻す」の履歴に入らないので、動かした前後を覚えておき、工程が戻ったときにそろえる。
+    const annoIds = new Set(annos.map((a) => a.id));
+    const annoMoves = movedNotes.filter((n) => annoIds.has(n.id));
+    rememberNoteMoves(annoMoves, positions);
+    for (const { id, ...patch } of annoMoves) onUpdateAnnotationProp?.(id, patch);
+
+    // 手で決めた矢印の辺も一緒に回す（自動のものは、新しい位置から描くときに決まる）。
+    const sizeById = new Map(nodes.map((n) => [n.id, n]));
+    persistLayout(
+      {
+        nodes: Array.from(positions, ([id, p]) => {
+          const { width, height } = sizeById.get(id)!;
+          return { id, x: p.x + width / 2, y: p.y + height / 2, width, height };
+        }) as FlowLayoutView['nodes'],
+      },
+      flowData.edges
+        .filter((e) => e.sourceHandle || e.targetHandle)
+        .map((e) => ({
+          id: e.id,
+          sourceHandle: swapHandleSide(e.sourceHandle),
+          targetHandle: swapHandleSide(e.targetHandle),
+        })),
+    );
   }, [
+    layoutSaving,
+    isVertical,
     orientation,
-    applyOrientation,
-    layoutInputNodes,
-    layoutInputEdges,
-    laneRoles,
-    laneHeightOverrides,
-    persistLayout,
+    flowData.id,
     flowData.nodes,
     flowData.edges,
-    effectivePositions,
-    bands,
+    nodeRects,
+    annotationsProp,
+    onUpdateAnnotationProp,
     imageElements,
-    props,
-    layoutSaving,
+    laneRoles,
+    laneHeightOverrides,
+    applyOrientation,
+    rememberNoteMoves,
+    persistLayout,
   ]);
 
   return (
@@ -4135,7 +4204,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
     >
       {/* 上の帯: フロー名 + ツールバー。図に重ねず、幅が足りなければ折り返す */}
       {!props.embedded && (
-        <div className="z-30 flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-gray-200 bg-white px-3 py-2">
+        <div data-flow-toolbar className="z-30 flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-gray-200 bg-white px-3 py-2">
           <div className="flex items-center gap-2">
             {flowData.breadcrumbs.length > 1 && props.onBack && (
               <Button variant="ghost" size="sm" onClick={props.onBack} className="text-gray-600">
@@ -4357,12 +4426,23 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
               )}
               {isFullscreen ? '縮小' : '全画面'}
             </Button>
-            <details className="group relative">
+            <details
+              className="group relative"
+              onToggle={(e) => {
+                // ツールバーが折り返して左端に来たときは、右寄せだと図の枠の左へはみ出して切れるので左寄せにする
+                const el = e.currentTarget;
+                const bar = el.closest('[data-flow-toolbar]');
+                if (!el.open || !bar) return;
+                const { left, right } = el.getBoundingClientRect();
+                const box = bar.getBoundingClientRect();
+                setHintAlign(right - HINT_WIDTH < box.left && left + HINT_WIDTH <= box.right ? 'left' : 'right');
+              }}
+            >
               <summary className="flex h-8 cursor-pointer list-none items-center rounded-md px-2 text-xs text-gray-500 hover:bg-gray-100 [&::-webkit-details-marker]:hidden">
                 <HelpCircle className="mr-1 h-4 w-4" />
                 操作のヒント
               </summary>
-              <ul className="absolute right-0 top-full z-40 mt-1 w-80 list-disc space-y-1 rounded-lg border border-gray-200 bg-white py-3 pl-7 pr-4 text-xs text-gray-600 shadow-lg">
+              <ul className={`absolute ${hintAlign === 'left' ? 'left-0' : 'right-0'} top-full z-40 mt-1 w-80 list-disc space-y-1 rounded-lg border border-gray-200 bg-white py-3 pl-7 pr-4 text-xs text-gray-600 shadow-lg`}>
                 <li>ノードはドラッグで自由に配置できます（位置は保存されます）</li>
                 <li>別のレーンへ落とすと、担当のロールが変わります</li>
                 <li>配置が乱れたら「整形」で自動整列します</li>
@@ -4488,6 +4568,8 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
           <Panel position="top-left">
             <AddRoleControl
               roles={roles}
+              visibleRoles={visibleRoles}
+              onOpenRoleVisibility={props.onOpenRoleVisibility}
               onAddRole={props.onAddRole}
               systems={props.systems}
               onUpdateRole={props.onUpdateRole}
@@ -4512,6 +4594,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
       {/* コンテキストメニュー */}
       {menu && (
         <div
+          ref={keepInWindow}
           className="fixed bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-50 min-w-[180px]"
           style={{ left: menu.x, top: menu.y }}
           onMouseLeave={closeMenu}
@@ -4587,7 +4670,7 @@ function SwimlaneCanvasInner(props: SwimlaneCanvasProps) {
               </button>
               <button className="w-full px-3 py-2 text-sm text-left hover:bg-gray-100 flex items-center gap-2"
                 onClick={() => { createNodeAt('DECISION', { x: menu.x, y: menu.y }); closeMenu(); }}>
-                <GitBranch className="h-4 w-4 text-amber-500" />分岐ノード追加
+                <Diamond className="h-4 w-4 text-amber-500" />分岐（ひし形）を追加
               </button>
               <button className="w-full px-3 py-2 text-sm text-left hover:bg-gray-100 flex items-center gap-2"
                 onClick={() => { createNodeAt('SYSTEM_INTEGRATION', { x: menu.x, y: menu.y }); closeMenu(); }}>

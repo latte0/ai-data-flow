@@ -266,7 +266,7 @@ describe('laneSlotFor（ロールのレーンが占める範囲）', () => {
   });
 
   it('未割当レーンがまだ無ければ、最後のレーンの次に現れる場所を返す', () => {
-    expect(laneSlotFor(lanes, null, 'horizontal')).toEqual({ start: 310, thickness: 110 });
+    expect(laneSlotFor(lanes, null, 'horizontal')).toEqual({ start: 310, thickness: 120 });
   });
 
   it('未割当レーンがあればその範囲、知らないロールなら null', () => {

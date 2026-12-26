@@ -69,6 +69,7 @@ import {
   saveHiddenRoleIds,
   visibleRolesOf,
 } from '@/components/flow-editor/hidden-roles';
+import { unusedRoleIds, usedRoleIds } from '@/components/flow-editor/flow-lane-visibility';
 import {
   edgesToAutoHandles,
   layoutToPositionPatches,
@@ -715,7 +716,7 @@ export default function ProjectFlowDetailPage() {
   const [mermaidCode, setMermaidCode] = useState<string | null>(null);
   const [showMermaid, setShowMermaid] = useState(false);
 
-  // 表示ロール選択（フローごとに localStorage 永続化）
+  // 図に出さないロール（選んだ内容はフローごとに localStorage へ。選んでいなければ、使っていないロール）
   const [hiddenRoleIds, setHiddenRoleIds] = useState<string[]>([]);
   const [showRolePanel, setShowRolePanel] = useState(false);
   // ロール選択モーダルの検索クエリ。
@@ -2082,24 +2083,27 @@ export default function ProjectFlowDetailPage() {
   // ===========================================
   // 表示ロール選択（フローごと localStorage 永続化）
   // ===========================================
+  // まだ選んでいないフローは、図で使っていないロールの帯を隠して開く。
+  const unusedRoles = () =>
+    flowData ? unusedRoleIds({ nodes: flowData.nodes, roles, notes: annotations, laneHeights: flowData.laneHeights }) : [];
+  // 決めるのは開いたときだけ（ロールと付箋は flowData より先に読み終えている）。作業の途中で帯が
+  // 消えたり、足したばかりのロールが隠れたりしないよう、編集のたびには決め直さない。
   useEffect(() => {
-    setHiddenRoleIds(loadHiddenRoleIds(flowId));
-  }, [flowId]);
+    setHiddenRoleIds(loadHiddenRoleIds(flowId) ?? unusedRoles());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flowId, flowData?.id, roles.length > 0]);
 
   // 表示対象のロール
   const visibleRoles = useMemo(
-    () => visibleRolesOf(roles, hiddenRoleIds),
-    [roles, hiddenRoleIds],
+    () => visibleRolesOf(roles, hiddenRoleIds, usedRoleIds(flowData?.nodes ?? [])),
+    [roles, hiddenRoleIds, flowData?.nodes],
   );
 
-  // 非表示のロールを保存しつつ更新
-  const updateHiddenRoles = useCallback(
-    (ids: string[]) => {
-      setHiddenRoleIds(ids);
-      saveHiddenRoleIds(flowId, ids);
-    },
-    [flowId],
-  );
+  // 非表示のロールを保存しつつ更新（null は「図で使うロールだけ」に戻す）
+  const updateHiddenRoles = (ids: string[] | null) => {
+    setHiddenRoleIds(ids ?? unusedRoles());
+    saveHiddenRoleIds(flowId, ids);
+  };
 
   // フロー途中でロールを追加（名前 + 人/システム区分）
   // 既存の getHeaders() ベース fetch で POST /api/roles する。
@@ -2688,7 +2692,7 @@ export default function ProjectFlowDetailPage() {
                     <div className="flex items-center gap-1.5 text-sm font-semibold text-gray-800">
                       <Users className="h-4 w-4 text-gray-500" />
                       表示するロール
-                      <HelpTooltip text="ロールはスイムレーン（担当者・部署）です。チェックを外すと、そのレーンを図から非表示にできます（割り当て済みノードは再割当を求められます）。" />
+                      <HelpTooltip text="ロールはスイムレーン（担当者・部署）です。最初は、この図で使っているロールだけを出します。チェックを付けると帯が出て、外すと隠れます（工程が入っているロールを外すときは、工程の移し先を選びます）。この選択は、このブラウザだけに残ります。" />
                     </div>
                     <button
                       type="button"
@@ -2741,7 +2745,7 @@ export default function ProjectFlowDetailPage() {
                           );
                         }
                         return list.map((r) => {
-                          const checked = !hiddenRoleIds.includes(r.id);
+                          const checked = visibleRoles.includes(r);
                           const typeLabel =
                             r.type === 'SYSTEM'
                               ? 'システム'
@@ -2794,9 +2798,14 @@ export default function ProjectFlowDetailPage() {
                       <button
                         type="button"
                         className="text-xs text-blue-600 hover:underline"
-                        onClick={() =>
-                          updateHiddenRoles([])
-                        }
+                        onClick={() => updateHiddenRoles(null)}
+                      >
+                        図で使うロールだけ
+                      </button>
+                      <button
+                        type="button"
+                        className="text-xs text-blue-600 hover:underline"
+                        onClick={() => updateHiddenRoles([])}
                       >
                         すべて表示
                       </button>
@@ -2934,7 +2943,9 @@ export default function ProjectFlowDetailPage() {
         />
         <SwimlaneCanvas
           flowData={flowData}
-          roles={visibleRoles}
+          roles={roles}
+          hiddenRoleIds={hiddenRoleIds}
+          onOpenRoleVisibility={() => setShowRolePanel(true)}
           projectId={projectId}
           nodeImages={nodeImages}
           onImageUndoStateChange={handleImageUndoState}

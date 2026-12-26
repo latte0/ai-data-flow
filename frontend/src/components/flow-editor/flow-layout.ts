@@ -70,7 +70,7 @@ export interface LayoutRole {
 export interface LayoutOptions {
   /** 描画の向き。horizontal=時間が左→右 / vertical=時間が上→下。 */
   orientation: FlowOrientation;
-  /** 時間軸 1 ステップ分の長さ（horizontal: 列幅 / vertical: 行高） */
+  /** 時間軸 1 ステップ分の最低の長さ（横の図の列幅）。縦の図は verticalLabelGap で決まる。 */
   columnWidth: number;
   /** ノードの描画幅（個別 width を持たないノードのデフォルト） */
   nodeWidth: number;
@@ -82,9 +82,11 @@ export interface LayoutOptions {
    * 隣接タイムライン列の「ノード端どうしの間」に最低限確保する主軸方向の余白。
    * エッジ中間に表示される「運ぶ情報」チップが隣接ノードに隠れないよう、概ね
    * チップ 1 個分が収まる余白をここで確保する。隣接列の主軸中心間ピッチは
-   * max(columnWidth, 前ノード半分 + 後ノード半分 + edgeLabelGap) になる。
+   * max(columnWidth, 前ノード半分 + 後ノード半分 + edgeLabelGap) になる（横の図）。
    */
   edgeLabelGap: number;
+  /** 縦の図で、上下に並ぶノードの端どうしの間に空ける長さ。 */
+  verticalLabelGap: number;
   /** 時間軸先頭マージン（最初のステップ中心までのオフセット） */
   marginX: number;
   /** レーン内のクロス軸方向パディング */
@@ -105,6 +107,55 @@ export interface LayoutOptions {
   unassignedLaneName: string;
 }
 
+/**
+ * 保存されている工程の位置から、図が横向き・縦向きのどちらで並べられたかを判定する。
+ *
+ * 向きは各自のブラウザにしか残らないが、位置は全員で共有している。位置に合わない向きで
+ * 描くと、工程がレーンから外れて図が崩れる。横向きならレーンの順番と Y の順番が、
+ * 縦向きなら X の順番がそろうので、どちらにそろっているかを見る。
+ * はっきりしないとき（レーンが 1 つ、位置がばらばら等）は null。
+ */
+export function orientationFromPositions(
+  nodes: ReadonlyArray<{ roleId?: string | null; x: number; y: number }>,
+  laneIds: readonly string[],
+): 'horizontal' | 'vertical' | null {
+  const lane = new Map(laneIds.map((id, i) => [id, i] as const));
+  const placed = nodes.filter((n) => n.roleId && lane.has(n.roleId));
+  const score = (axis: 'x' | 'y'): number | null => {
+    let inOrder = 0;
+    let total = 0;
+    for (let i = 0; i < placed.length; i++) {
+      for (let j = i + 1; j < placed.length; j++) {
+        const lanes = lane.get(placed[i].roleId!)! - lane.get(placed[j].roleId!)!;
+        const pos = placed[i][axis] - placed[j][axis];
+        if (lanes === 0 || pos === 0) continue;
+        total++;
+        if (lanes > 0 === pos > 0) inOrder++;
+      }
+    }
+    return total === 0 ? null : inOrder / total;
+  };
+  const h = score('y');
+  const v = score('x');
+  if (h === null || v === null) return null;
+  if (h >= 0.95 && v < 0.95) return 'horizontal';
+  if (v >= 0.95 && h < 0.95) return 'vertical';
+  return null;
+}
+
+/**
+ * 分岐のひし形の最小の描画サイズ。工程と同じ 156×52 では文字が入らないため、一回り大きく描く。
+ * 工程の枠（保存する位置・大きさ）は変えず中心を合わせて広げるので、既存の図の位置も矢印もずれない。
+ */
+export const DECISION_MIN_W = 184;
+export const DECISION_MIN_H = 76;
+
+/** 図に描く大きさ。ひし形だけ、枠（保存する大きさ）より大きくなることがある。 */
+export function drawnNodeSize(n: { type?: string; width: number; height: number }): { width: number; height: number } {
+  if (n.type !== 'DECISION') return { width: n.width, height: n.height };
+  return { width: Math.max(n.width, DECISION_MIN_W), height: Math.max(n.height, DECISION_MIN_H) };
+}
+
 export const DEFAULT_LAYOUT_OPTIONS: LayoutOptions = {
   orientation: 'horizontal',
   columnWidth: 210,
@@ -112,6 +163,7 @@ export const DEFAULT_LAYOUT_OPTIONS: LayoutOptions = {
   nodeHeight: 52,
   verticalGap: 18,
   edgeLabelGap: 120,
+  verticalLabelGap: 88,
   marginX: 70,
   lanePadding: 22,
   defaultLaneHeight: 120,
@@ -460,8 +512,12 @@ export function computeFlowLayout(
   const nodeHeightOf = (n: LayoutInputNode): number =>
     typeof n.height === 'number' && n.height > 0 ? n.height : opt.nodeHeight;
   // クロス軸 / 主軸方向のノード実効サイズ（向きで入れ替わる）。
-  const crossSizeOf = (n: LayoutInputNode): number =>
-    isHorizontal ? nodeHeightOf(n) : nodeWidthOf(n);
+  // 分岐のひし形は枠より大きく描くので、積み上げの場所取りだけ描画サイズで見る
+  // （PositionedNode の width/height は枠のまま。中心→左上の変換がずれないようにするため）。
+  const crossSizeOf = (n: LayoutInputNode): number => {
+    const size = drawnNodeSize({ type: n.type, width: nodeWidthOf(n), height: nodeHeightOf(n) });
+    return isHorizontal ? size.height : size.width;
+  };
   const mainSizeOf = (n: LayoutInputNode): number =>
     isHorizontal ? nodeWidthOf(n) : nodeHeightOf(n);
 
@@ -596,10 +652,11 @@ export function computeFlowLayout(
       columnCenter[0] = mainCursor;
       continue;
     }
-    const pitch = Math.max(
-      opt.columnWidth,
-      columnMainSize[t - 1] / 2 + columnMainSize[t] / 2 + opt.edgeLabelGap,
-    );
+    const halves = columnMainSize[t - 1] / 2 + columnMainSize[t] / 2;
+    // 縦の図では札が線の途中に横向きで載るので、間隔は札の高さ分でよい。
+    const pitch = isHorizontal
+      ? Math.max(opt.columnWidth, halves + opt.edgeLabelGap)
+      : halves + opt.verticalLabelGap;
     mainCursor += pitch;
     columnCenter[t] = mainCursor;
   }
@@ -688,6 +745,8 @@ export interface BandInputNode {
   id: string;
   /** 所属ロール。未指定/不明なら「未割当」レーンへ。 */
   roleId?: string | null;
+  /** 分岐のひし形は枠より大きく描くので、その大きさで帯に収める。 */
+  type?: string;
   /** ノード中心X。 */
   x: number;
   /** ノード中心Y。 */
@@ -718,8 +777,9 @@ export interface LaneBandsOptions {
 }
 
 export const DEFAULT_LANE_BANDS_OPTIONS: LaneBandsOptions = {
-  minLaneHeight: 110,
-  lanePadding: 24,
+  // 整形（DEFAULT_LAYOUT_OPTIONS）と同じ値。違うと、空の帯の分だけ工程と帯がずれていく。
+  minLaneHeight: DEFAULT_LAYOUT_OPTIONS.defaultLaneHeight,
+  lanePadding: DEFAULT_LAYOUT_OPTIONS.lanePadding,
   contentMargin: 120,
   unassignedLaneId: '__unassigned__',
   unassignedLaneName: '未割当',
@@ -816,6 +876,10 @@ export function computeLaneBands(
   // 「所属ノードが thickness 内に収まらない」場合は laneEnd を naturalEnd まで
   // 必ず延長する。これにより override で前レーンが押し下がっても、後続レーンの
   // ノードが帯の外（上/下）へはみ出すことが構造的に起きない（band ⊇ content を保証）。
+  const crossHalf = (n: BandInputNode) => {
+    const size = drawnNodeSize(n);
+    return (isHorizontal ? size.height : size.width) / 2;
+  };
   const lanes: Lane[] = [];
   // 先頭レーンは通常 0 から始まるが、先頭レーンのノードが原点より手前（負のクロス座標）に
   // 置かれている場合は、そのノード上端 - パディングまで始点を引き上げる（帯の外へ出さない）。
@@ -823,7 +887,7 @@ export function computeLaneBands(
   let crossOrigin = 0;
   if (roleOrder.length > 0) {
     for (const n of byRole.get(roleOrder[0].id)!) {
-      const half = (isHorizontal ? n.height : n.width) / 2;
+      const half = crossHalf(n);
       const center = isHorizontal ? n.y : n.x;
       if (center - half < 0) crossOrigin = Math.min(crossOrigin, center - half - opt.lanePadding);
     }
@@ -833,6 +897,7 @@ export function computeLaneBands(
     const members = byRole.get(r.id)!;
     const override = opt.laneHeightOverrides[r.id];
     const hasOverride = typeof override === 'number' && override > 0;
+    const minThickness = Math.max(opt.minLaneHeight, r.laneHeight ?? 0);
 
     // レーンは前レーンの下端から連続して始まる（ordered, non-overlapping）。
     const laneStart = cursor;
@@ -841,13 +906,13 @@ export function computeLaneBands(
     if (members.length > 0) {
       let maxCross = -Infinity;
       for (const n of members) {
-        const half = (isHorizontal ? n.height : n.width) / 2;
+        const half = crossHalf(n);
         const center = isHorizontal ? n.y : n.x;
         maxCross = Math.max(maxCross, center + half);
       }
       const naturalEnd = maxCross + opt.lanePadding;
       // 内容スパン（laneStart からノード下端 + パディングまで）と最小厚の大きい方。
-      laneEnd = Math.max(laneStart + opt.minLaneHeight, naturalEnd);
+      laneEnd = Math.max(laneStart + minThickness, naturalEnd);
       // 手動オーバーライドがあれば自動厚と override の大きい方まで拡張。
       if (hasOverride) {
         const autoThickness = laneEnd - laneStart;
@@ -857,7 +922,7 @@ export function computeLaneBands(
       // （override 等で厚みが決まった後も、内容がそれを超えるなら帯を延長する）
       laneEnd = Math.max(laneEnd, naturalEnd);
     } else {
-      laneEnd = laneStart + (hasOverride ? Math.max(opt.minLaneHeight, override) : opt.minLaneHeight);
+      laneEnd = laneStart + (hasOverride ? Math.max(minThickness, override) : minThickness);
     }
 
     const thickness = laneEnd - laneStart;
@@ -918,6 +983,8 @@ export interface NodeRect {
 export interface EdgeHandles {
   sourceHandle: HandleSide;
   targetHandle: HandleSide;
+  /** 向かい合う辺を結ぶとき、途中で折れる場所（未指定なら真ん中）。 */
+  center?: { x?: number; y?: number };
 }
 
 const HANDLE_SIDE_VALUES: readonly string[] = ['top', 'right', 'bottom', 'left'];
@@ -934,7 +1001,8 @@ export function asHandleSide(value: string | null | undefined): HandleSide | nul
  * 常に相手のいる側から出て向かい合う辺へ入る。
  *
  * - 横（縦）にだけ離れていれば左右（上下）の辺。両方に離れていれば差の大きい軸。
- * - 斜めの矢印は、途中の工程の裏を通らない辺の組み合わせを選ぶ。
+ * - 斜めの矢印は、途中の工程の裏を通らず、つながりの無い別の矢印と同じ線の上を通らない
+ *   辺の組み合わせを選ぶ（重なると、どこから出た矢印か読めなくなる）。
  * - まっすぐ結ぶと別の工程を突き抜ける、または行き来する 2 本が重なるときは回り込ませる
  *   （横並び: 進む矢印は上・戻る矢印は下 / 縦並び: 進む矢印は左・戻る矢印は右）。
  */
@@ -945,6 +1013,13 @@ export function resolveAutoHandles(
   const rectById = new Map(nodes.map((n) => [n.id, n] as const));
   const pairs = new Set(edges.map((e) => `${e.source}>${e.target}`));
   const out = new Map<string, EdgeHandles>();
+  /** 通り道が決まった矢印。 */
+  const drawn: Array<{ edge: LayoutInputEdge; path: Point[] }> = [];
+  const diagonals: Array<{ edge: LayoutInputEdge; a: NodeRect; b: NodeRect; candidates: EdgeHandles[] }> = [];
+  const settle = (edge: LayoutInputEdge, a: NodeRect, b: NodeRect, sides: EdgeHandles) => {
+    out.set(edge.id, sides);
+    drawn.push({ edge, path: elbowPath(a, b, sides) });
+  };
 
   for (const e of edges) {
     const a = rectById.get(e.source);
@@ -964,18 +1039,17 @@ export function resolveAutoHandles(
       const byX = facingSides(true, dx > 0);
       const byY = facingSides(false, dy > 0);
       const [first, last] = useHorizontal ? [byX, byY] : [byY, byX];
-      // 途中の工程の裏を通ると、その工程から出た矢印に見えてしまう。通らない経路を順に探す。
-      const candidates: EdgeHandles[] = [
-        first,
-        { sourceHandle: last.sourceHandle, targetHandle: first.targetHandle },
-        { sourceHandle: first.sourceHandle, targetHandle: last.targetHandle },
-        last,
-      ];
-      const clear = candidates.find((c) => {
-        const path = elbowPath(a, b, c);
-        return !nodes.some((n) => n !== a && n !== b && pathCrosses(path, n));
+      diagonals.push({
+        edge: e,
+        a,
+        b,
+        candidates: [
+          first,
+          { sourceHandle: last.sourceHandle, targetHandle: first.targetHandle },
+          { sourceHandle: first.sourceHandle, targetHandle: last.targetHandle },
+          last,
+        ],
       });
-      out.set(e.id, clear ?? first);
       continue;
     }
 
@@ -990,10 +1064,32 @@ export function resolveAutoHandles(
         : forward
           ? 'left'
           : 'right';
-      out.set(e.id, { sourceHandle: side, targetHandle: side });
+      settle(e, a, b, { sourceHandle: side, targetHandle: side });
       continue;
     }
-    out.set(e.id, facingSides(horizontal, forward));
+    settle(e, a, b, facingSides(horizontal, forward));
+  }
+
+  // まっすぐな矢印の道が決まってから、斜めの矢印の道を選ぶ（先の候補ほど自然な出方）。
+  for (const { edge, a, b, candidates } of diagonals) {
+    let best = candidates[0];
+    let bestCost = Infinity;
+    for (const c of candidates.flatMap((sides) => bendOptions(a, b, sides))) {
+      const path = elbowPath(a, b, c);
+      const behind = nodes.filter((n) => n !== a && n !== b && pathCrosses(path, n)).length;
+      let shared = 0;
+      for (const d of drawn) {
+        // 分岐・合流でまとまるのは自然なので数えない
+        if (d.edge.source === edge.source || d.edge.target === edge.target) continue;
+        shared += sharedLength(path, d.path);
+      }
+      const cost = behind * 1e6 + (shared > 8 ? shared : 0);
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = c;
+      }
+    }
+    settle(edge, a, b, best);
   }
   return out;
 }
@@ -1011,7 +1107,24 @@ function facingSides(horizontal: boolean, forward: boolean): EdgeHandles {
 
 type Point = { x: number; y: number };
 
-/** 斜めに離れた 2 ノードを結ぶ折れ線（xyflow の直角の矢印と同じ曲がり方）。 */
+/** 向かい合う辺を結ぶ Z 字の矢印は、折れる場所を真ん中からずらした形も候補にする。 */
+function bendOptions(a: NodeRect, b: NodeRect, sides: EdgeHandles): EdgeHandles[] {
+  const path = elbowPath(a, b, sides);
+  if (path.length !== 4) return [sides];
+  const horizontal = path[1].x === path[2].x;
+  const [from, to] = horizontal ? [path[0].x, path[3].x] : [path[0].y, path[3].y];
+  // 辺から 20px は必ずまっすぐ出る（xyflow と同じ）。その間に余裕が無ければ真ん中だけ。
+  const room = Math.abs(to - from) - 40;
+  if (room < 40) return [sides];
+  const start = from + Math.sign(to - from) * 20;
+  const at = (t: number) => Math.round(start + (to - Math.sign(to - from) * 20 - start) * t);
+  return [
+    sides,
+    ...[0.3, 0.7, 0.1, 0.9].map((t) => ({ ...sides, center: horizontal ? { x: at(t) } : { y: at(t) } })),
+  ];
+}
+
+/** 2 ノードを結ぶ折れ線（xyflow の直角の矢印と同じ曲がり方）。 */
 function elbowPath(a: NodeRect, b: NodeRect, sides: EdgeHandles): Point[] {
   const anchor = (r: NodeRect, side: HandleSide): Point => ({
     x: side === 'left' ? r.x : side === 'right' ? r.x + r.width : r.x + r.width / 2,
@@ -1019,13 +1132,39 @@ function elbowPath(a: NodeRect, b: NodeRect, sides: EdgeHandles): Point[] {
   });
   const from = anchor(a, sides.sourceHandle);
   const to = anchor(b, sides.targetHandle);
+  if (sides.sourceHandle === sides.targetHandle) {
+    // 同じ辺どうし = 外へ 20px 出てから回り込む
+    const out = { left: [-20, 0], right: [20, 0], top: [0, -20], bottom: [0, 20] }[sides.sourceHandle];
+    if (out[0]) {
+      const x = out[0] < 0 ? Math.min(from.x, to.x) + out[0] : Math.max(from.x, to.x) + out[0];
+      return [from, { x, y: from.y }, { x, y: to.y }, to];
+    }
+    const y = out[1] < 0 ? Math.min(from.y, to.y) + out[1] : Math.max(from.y, to.y) + out[1];
+    return [from, { x: from.x, y }, { x: to.x, y }, to];
+  }
   const isX = (side: HandleSide) => side === 'left' || side === 'right';
   const [outX, inX] = [isX(sides.sourceHandle), isX(sides.targetHandle)];
   if (outX !== inX) return [from, outX ? { x: to.x, y: from.y } : { x: from.x, y: to.y }, to];
-  const mid = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+  const mid = { x: sides.center?.x ?? (from.x + to.x) / 2, y: sides.center?.y ?? (from.y + to.y) / 2 };
   return outX
     ? [from, { x: mid.x, y: from.y }, { x: mid.x, y: to.y }, to]
     : [from, { x: from.x, y: mid.y }, { x: to.x, y: mid.y }, to];
+}
+
+/** 2 本の折れ線（縦横の線だけ）が、同じ線の上に重なっている長さ。 */
+function sharedLength(p: Point[], q: Point[]): number {
+  const segments = (path: Point[]) => path.slice(1).map((b, i) => [path[i], b] as const);
+  const overlap = (a: number, b: number, c: number, d: number) =>
+    Math.max(0, Math.min(Math.max(a, b), Math.max(c, d)) - Math.max(Math.min(a, b), Math.min(c, d)));
+  let total = 0;
+  for (const [a, b] of segments(p)) {
+    for (const [c, d] of segments(q)) {
+      const near = (v: number, w: number) => Math.abs(v - w) < 4;
+      if (near(a.x, b.x) && near(c.x, d.x) && near(a.x, c.x)) total += overlap(a.y, b.y, c.y, d.y);
+      else if (near(a.y, b.y) && near(c.y, d.y) && near(a.y, c.y)) total += overlap(a.x, b.x, c.x, d.x);
+    }
+  }
+  return total;
 }
 
 /** 縦横の線だけでできた折れ線が、矩形の内側を通るか。 */

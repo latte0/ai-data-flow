@@ -1,3 +1,4 @@
+import { Transform } from 'class-transformer';
 import {
   Controller, Get, Post, Patch, Put, Delete, Body, Param, Query, HttpCode,
   UseGuards,
@@ -29,9 +30,12 @@ import { CurrentUser, CurrentUserPayload } from '../decorators';
 import { ProjectScopedAccess } from '../decorators/project-scoped-access.decorator';
 import { ProjectAccessGuard } from '../guards/project-access.guard';
 
-class CreateKpiDto {
+/** 空文字は「指定なし」として扱う（外部連携は、選ばなかった区分を空文字で送ってくる）。 */
+const EmptyAsUnset = () => Transform(({ value }) => (value === '' ? undefined : value));
+
+export class CreateKpiDto {
   @IsString() name!: string;
-  @IsOptional() @IsIn([...KPI_CATEGORIES]) category?: KpiCategoryValue;
+  @EmptyAsUnset() @IsOptional() @IsIn([...KPI_CATEGORIES]) category?: KpiCategoryValue;
   @IsOptional() @IsString() flowId?: string | null;
   @IsOptional() @IsString() asisFlowId?: string | null;
   @IsOptional() @IsString() tobeFlowId?: string | null;
@@ -56,9 +60,9 @@ class CreateKpiDto {
   @IsOptional() @IsNumber() order?: number;
 }
 
-class UpdateKpiDto {
+export class UpdateKpiDto {
   @IsOptional() @IsString() name?: string;
-  @IsOptional() @IsIn([...KPI_CATEGORIES]) category?: KpiCategoryValue;
+  @EmptyAsUnset() @IsOptional() @IsIn([...KPI_CATEGORIES]) category?: KpiCategoryValue;
   @IsOptional() @IsString() flowId?: string | null;
   @IsOptional() @IsString() asisFlowId?: string | null;
   @IsOptional() @IsString() tobeFlowId?: string | null;
